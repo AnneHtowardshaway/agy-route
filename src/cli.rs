@@ -1,0 +1,2696 @@
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+
+use crate::bridge::probe::probe_node_via_bridge;
+use crate::bridge::{BridgeManager, detect_local_proxy_candidates};
+use crate::cli_style::{ColumnSpec, Table, Theme, format_bytes, pad_right_visible, truncate_plain};
+use crate::core::autostart::autostart_status;
+use crate::core::browser::{
+    APPEAL_URL, detect_camoufox, install_camoufox_from_github, list_running_browser_profiles,
+    sync_browser_profiles_from_registry,
+};
+use crate::core::cli_shims::{
+    clean_legacy_ps_profile_agy_wrapper, inspect_cli_shim_status, install_cli_shims,
+    sync_cli_shims_if_installed, uninstall_cli_shims,
+};
+use crate::core::discovery::detect_antigravity;
+use crate::core::fingerprint::restore_baseline;
+use crate::core::ide_ui::{dispose_page_overlay_surfaces, probe_and_inject_once_cli};
+use crate::core::importer::{
+    commit_imported_accounts, import_from_browser_registry, import_proxies_from_text,
+    parse_accounts_from_path,
+};
+use crate::core::keyring_win::capture_current_keyring_account;
+use crate::core::models::{AppSettings, BridgeMode, SwitchTarget};
+use crate::core::process::{
+    exec_agy_inline, format_powershell_env_snippet, ide_shortcut_path,
+    ide_start_menu_shortcut_path, inspect_ide_runtime, install_ide_shortcut,
+    is_ide_shortcut_installed, launch_desktop_with_proxy, remove_ide_shortcut,
+};
+use crate::core::storage::Store;
+use crate::core::switcher::{
+    SwitchOptions, detect_active_system_state, perform_account_switch, resolve_account_query,
+    resolve_bound_proxy,
+};
+
+/// 判断参数是否属于 CLI 子命令；返回 `Some(exit_code)` 表示已作为 CLI 处理完毕。
+pub fn try_run_cli(args: &[String]) -> Option<i32> {
+    if args.len() < 2 {
+        return None;
+    }
+    let sub = args[1].as_str();
+    if sub == "--minimized" || sub == "--hidden" || sub == "--launch-ide" {
+        return None;
+    }
+
+    // 同步快速路径：供 `agy` CLI 每 300ms 调用的原生 statusLine 渲染器（跳过 Tokio 建堆，<5ms 返回）
+    if sub == "statusline" && args.len() == 2 {
+        return Some(crate::core::cli_statusline::run_statusline_from_stdin());
+    }
+
+    // 对 stdio 协议子命令（mcp / statusline）跳过 AttachConsole，避免绑定父终端控制台组后被 Ctrl+C 误杀
+    if sub != "mcp" && sub != "statusline" {
+        attach_parent_console_if_windows();
+    }
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[agy-route] 初始化异步运行时失败: {e}");
+            return Some(1);
+        }
+    };
+
+    match rt.block_on(dispatch_cli(sub, &args[2..])) {
+        Ok(code) => Some(code),
+        Err(e) => {
+            let err_theme = Theme::stderr();
+            eprintln!("{}", err_theme.err_line(&format!("错误: {e}")));
+            Some(1)
+        }
+    }
+}
+
+fn attach_parent_console_if_windows() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+async fn dispatch_cli(sub: &str, rest: &[String]) -> Result<i32> {
+    match sub {
+        "help" | "-h" | "--help" => {
+            print_help();
+            Ok(0)
+        }
+        "-V" | "--version" | "version" => {
+            let theme = Theme::stdout();
+            println!(
+                "{} {}",
+                theme.bold("agy-route"),
+                theme.cyan(concat!("v", env!("CARGO_PKG_VERSION")))
+            );
+            Ok(0)
+        }
+        "ls" | "list" => cmd_list(rest),
+        "current" | "whoami" => cmd_current(rest),
+        "env" => cmd_env(rest),
+        "use" | "switch" => cmd_use(rest).await,
+        "run-agy" | "agyr" => cmd_run_agy(rest).await,
+        "statusline" => cmd_statusline(rest),
+        "cli" => cmd_cli_shims(rest),
+        "mcp" => {
+            crate::core::mcp_server::run_stdio_mcp_server().await?;
+            Ok(0)
+        }
+        "mcp-config" => cmd_mcp_config(rest),
+        "launch-ide" => cmd_launch_ide(rest),
+        "ide" => cmd_ide(rest).await,
+        "bind" => cmd_bind(rest),
+        "refresh" => cmd_refresh(rest).await,
+        "probe-ban" => cmd_probe_ban(rest).await,
+        "oauth-url" => cmd_oauth_url(),
+        "oauth-exchange" => cmd_oauth_exchange(rest).await,
+        "add-rt" => cmd_add_rt(rest).await,
+        "browser" => cmd_browser(rest).await,
+        "proxy" => cmd_proxy(rest).await,
+        "import" => cmd_import(rest),
+        "capture" => cmd_capture(),
+        "autostart" => cmd_autostart(rest),
+        "restore-baseline" => cmd_restore_baseline(),
+        other => {
+            let err_theme = Theme::stderr();
+            eprintln!(
+                "{}",
+                err_theme.err_line(&format!(
+                    "未知子命令: {other}（运行 `agy-route-cli --help` 查看完整帮助）"
+                ))
+            );
+            Ok(2)
+        }
+    }
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn print_help() {
+    let theme = Theme::stdout();
+    theme.print_header(
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        Some("Antigravity 多账号隔离切换与免 TUN 路由工具"),
+    );
+
+    let groups: &[(&str, &[(&str, &str)])] = &[
+        (
+            "常用切换与查询",
+            &[
+                ("agy-route", "启动 GPUI 桌面窗口"),
+                ("ls [--ok] [--json]", "列出账号、配额摘要、专属出口与健康状态"),
+                ("current [--json]", "查看当前系统 Keyring、指纹与绑定出口"),
+                ("use <序号|邮箱> [选项] [-- agy参数]", "切换账号并带专属代理运行客户端"),
+                ("env <序号|邮箱>", "输出该账号的 PowerShell 代理环境变量片段"),
+                ("bind <序号|邮箱> <出口名|端口|none>", "绑定或解绑账号代理出口（支持多号共用）"),
+                ("refresh <序号|邮箱>", "经专属桥接单号刷新 Token 与配额档位"),
+                ("probe-ban <序号|邮箱>", "经专属桥接单号验封探活（测推理入口）"),
+            ],
+        ),
+        (
+            "IDE 免 TUN 托管",
+            &[
+                ("launch-ide [目录/参数...]", "确保 18921 动态路由在线并免 TUN 启动 IDE"),
+                ("ide status [--json]", "查看 18921 动态路由、流量统计与自动换号状态"),
+                ("ide doctor [--json]", "跨机器环境体检（客户端路径、托管、端口、快捷方式）"),
+                ("ide next [--group ...] [--dry-run]", "智能推荐或一键切换至最佳下一 Pro 号并重启"),
+                ("ide takeover", "一键托管重启（关闭未托管 IDE 并经 18921 隔离重启）"),
+                ("ide shortcut <install|remove|status>", "安装/移除桌面与开始菜单「Antigravity (免TUN)」快捷方式"),
+                ("ide overlay <inject|dispose>", "手动注入或卸载纯 Rust 原生 IDE 增强面板"),
+            ],
+        ),
+        (
+            "终端启动器与 MCP 编排",
+            &[
+                ("statusline <install|uninstall|preview>", "为 agy CLI 启用原生底部遥测状态栏（上下文/速度/额度/出口）"),
+                ("cli <status|install|uninstall|alias>", "管理 agyr 终端启动器、agy-route-cli PATH 与短别名"),
+                ("run-agy [--alias <别名>] [agy参数...]", "供 agyr / agyr-<别名> 调用：自动选路并原地运行 agy"),
+                ("mcp", "启动标准 MCP stdio Server（供多账号并发编排 agy CLI）"),
+                ("mcp-config <status|install|uninstall>", "检测或一键写入/移除 Antigravity / Claude / Codex 配置"),
+            ],
+        ),
+        (
+            "出口代理池",
+            &[
+                ("proxy status [--up] [--json]", "查看本地桥接端口监听、出口 IP 与送中状态"),
+                ("proxy probe <名称|端口>", "单节点探测出口 IP 与 Google 送中状态"),
+                ("proxy import <relays.json|txt>", "批量导入出口代理节点"),
+                ("proxy sync-registry [--external]", "一键同步外部代理台账文件（registry.json）"),
+            ],
+        ),
+        (
+            "隔离浏览器 (Camoufox)",
+            &[
+                ("browser status [--json]", "查看 Camoufox 内核探测与 Profile 绑定统计"),
+                ("browser install", "一键下载安装官方最新版 Camoufox Windows 独立内核"),
+                ("browser open <序号|邮箱> [url]", "经绑定出口拉起隔离浏览器（运行中则新开标签页）"),
+                ("browser verify / appeal <序号|邮箱>", "一键同出口打开最新验证链接或官方申诉页"),
+                ("browser bind <序号|邮箱> <目录|none>", "手动绑定或解绑账号的 Camoufox Profile 目录"),
+                ("browser sync-profiles [路径]", "从台账按邮箱（含 Gmail 归一化）批量认领存量 Profile"),
+            ],
+        ),
+        (
+            "入库与系统维护",
+            &[
+                ("add-rt <代理名|端口> <refresh_token>", "经指定出口验证 RT 并自动识别邮箱入库（免浏览器）"),
+                ("import <文件或目录>", "导入历史账号凭据（仅落盘，不并发刷号）"),
+                ("capture", "捕获当前 Windows Keyring 登录账号"),
+                ("autostart <on|off|status>", "开启/关闭 Windows 开机自启（托盘守护 18921）"),
+                ("restore-baseline", "回滚至首次接管前的原机凭据与指纹"),
+            ],
+        ),
+    ];
+
+    const CMD_COL_W: usize = 39;
+    for (group_title, entries) in groups {
+        theme.print_section(group_title);
+        for (cmd, desc) in *entries {
+            let padded = pad_right_visible(cmd, CMD_COL_W);
+            println!("  {}  {}", theme.cyan(&padded), desc);
+        }
+    }
+
+    theme.print_section("常用选项");
+    let opts: &[(&str, &str)] = &[
+        ("--target <agy|classic|ide>", "use 目标端（默认 agy）"),
+        ("-c, --continue / --no-launch / --force", "use 接续会话 / 仅落盘 / 忽略运行进程警告"),
+        ("--json / -V, --version / NO_COLOR=1", "结构化 JSON 输出 / 查看版本 / 禁用彩色"),
+    ];
+    for (flag, desc) in opts {
+        let padded = pad_right_visible(flag, CMD_COL_W);
+        println!("  {}  {}", theme.dim(&padded), desc);
+    }
+    println!();
+}
+
+/// 提取账号的 Gemini / Claude 5H & 周配额百分比（复用 `quota_group_key`）。
+fn summarize_account_quota_pcts(
+    acc: &crate::core::models::AccountRecord,
+) -> (Option<(i32, i32)>, Option<(i32, i32)>) {
+    let Some(q) = acc.quota.as_ref() else {
+        return (None, None);
+    };
+    let mut gemini: Option<(Option<i32>, Option<i32>)> = None;
+    let mut claude: Option<(Option<i32>, Option<i32>)> = None;
+    for g in &q.quota_groups {
+        let ids = g
+            .buckets
+            .iter()
+            .map(|b| b.bucket_id.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let key = crate::core::autoswitch::quota_group_key(&g.display_name, &ids);
+        let slot = match key.as_str() {
+            "gemini" => &mut gemini,
+            "claude" => &mut claude,
+            _ => continue,
+        };
+        let entry = slot.get_or_insert((None, None));
+        for b in &g.buckets {
+            let pct = (b.remaining_fraction * 100.0).round().clamp(0.0, 100.0) as i32;
+            let is_weekly = b.window.eq_ignore_ascii_case("weekly")
+                || b.bucket_id.to_ascii_lowercase().contains("weekly");
+            if is_weekly {
+                entry.1 = Some(entry.1.map_or(pct, |cur| cur.min(pct)));
+            } else {
+                entry.0 = Some(entry.0.map_or(pct, |cur| cur.min(pct)));
+            }
+        }
+    }
+    let flatten = |opt: Option<(Option<i32>, Option<i32>)>| -> Option<(i32, i32)> {
+        let (h5, wk) = opt?;
+        match (h5, wk) {
+            (Some(a), Some(b)) => Some((a, b)),
+            (Some(a), None) => Some((a, a)),
+            (None, Some(b)) => Some((b, b)),
+            (None, None) => None,
+        }
+    };
+    (flatten(gemini), flatten(claude))
+}
+
+fn format_quota_cell(acc: &crate::core::models::AccountRecord, theme: Theme) -> String {
+    let (g, c) = summarize_account_quota_pcts(acc);
+    let paint = |label: &str, h5: i32, wk: i32| -> String {
+        let low = h5.min(wk);
+        let raw = format!("{label} {h5}/{wk}");
+        if low >= 50 {
+            theme.green(&raw)
+        } else if low >= 15 {
+            theme.yellow(&raw)
+        } else {
+            theme.red(&raw)
+        }
+    };
+    match (g, c) {
+        (Some((gh, gw)), Some((ch, cw))) => {
+            format!("{} {} {}", paint("G", gh, gw), theme.dim("·"), paint("C", ch, cw))
+        }
+        (Some((gh, gw)), None) => paint("G", gh, gw),
+        (None, Some((ch, cw))) => paint("C", ch, cw),
+        (None, None) => theme.dim("-"),
+    }
+}
+
+fn cmd_list(rest: &[String]) -> Result<i32> {
+    let json_mode = has_flag(rest, "--json");
+    let ok_only = has_flag(rest, "--ok") || has_flag(rest, "--healthy");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+    let accounts = store.list_accounts()?;
+    let proxies = store.list_proxies()?;
+    let (active_email, active_inst) = detect_active_system_state(&settings);
+
+    let mut json_rows = Vec::new();
+    let mut healthy_cnt = 0usize;
+    let mut warn_cnt = 0usize;
+    let mut bad_cnt = 0usize;
+
+    let theme = Theme::stdout();
+    let mut tbl = Table::new(vec![
+        ColumnSpec::right("#"),
+        ColumnSpec::left("Act"),
+        ColumnSpec::left("Alias"),
+        ColumnSpec::left("Email"),
+        ColumnSpec::left("Tier"),
+        ColumnSpec::left("Quota (5H/周)"),
+        ColumnSpec::left("Proxy"),
+        ColumnSpec::left("Status"),
+    ]);
+
+    for (idx, a) in accounts.iter().enumerate() {
+        let is_active = active_email
+            .as_deref()
+            .map(|e| e.eq_ignore_ascii_case(&a.email))
+            .unwrap_or(false);
+        let issue = a.quota.as_ref().and_then(|q| q.short_issue_badge());
+        let is_healthy = !a.disabled && issue.is_none();
+        if is_healthy {
+            healthy_cnt += 1;
+        } else if !a.disabled && issue == Some("需验证") {
+            warn_cnt += 1;
+        } else {
+            bad_cnt += 1;
+        }
+        if ok_only && !is_healthy {
+            continue;
+        }
+
+        let bound_proxy = a
+            .bound_proxy_id
+            .as_deref()
+            .and_then(|pid| proxies.iter().find(|p| p.id == pid));
+        let (proxy_plain, proxy_cell) = match bound_proxy {
+            Some(p) => {
+                let s = format!("{} (:{} )", p.name, p.effective_port()).replace(" )", ")");
+                let styled = format!(
+                    "{} {}",
+                    p.name,
+                    theme.dim(&format!("(:{})", p.effective_port()))
+                );
+                (s, styled)
+            }
+            None if a.bound_proxy_id.is_some() => ("缺失".into(), theme.red("缺失")),
+            None => ("未绑定".into(), theme.dim("未绑定")),
+        };
+
+        let status_plain = if a.disabled {
+            "禁用"
+        } else if let Some(badge) = issue {
+            badge
+        } else {
+            "正常"
+        };
+        let status_cell = if a.disabled {
+            theme.dim_badge("禁用")
+        } else if let Some(badge) = issue {
+            if badge.contains("封禁") || badge.contains("不支持") || badge.contains("停用") {
+                theme.err_badge(badge)
+            } else {
+                theme.warn_badge(badge)
+            }
+        } else {
+            theme.ok_badge("正常")
+        };
+
+        let (g_q, c_q) = summarize_account_quota_pcts(a);
+        if json_mode {
+            json_rows.push(serde_json::json!({
+                "index": idx + 1,
+                "active": is_active,
+                "alias": if a.cli_alias.is_empty() { serde_json::Value::Null } else { serde_json::json!(a.cli_alias) },
+                "email": a.email,
+                "tier": a.tier_label(),
+                "proxy": proxy_plain,
+                "proxy_port": bound_proxy.map(|p| p.effective_port()),
+                "status": status_plain,
+                "disabled": a.disabled,
+                "quota": {
+                    "gemini": g_q.map(|(h5, wk)| serde_json::json!({ "h5": h5, "weekly": wk })),
+                    "claude": c_q.map(|(h5, wk)| serde_json::json!({ "h5": h5, "weekly": wk })),
+                }
+            }));
+            continue;
+        }
+
+        let mark_cell = if is_active {
+            theme.bold_cyan("★")
+        } else {
+            String::new()
+        };
+        let alias_cell = if a.cli_alias.is_empty() {
+            theme.dim("-")
+        } else {
+            theme.cyan(&a.cli_alias)
+        };
+        let email_cell = if is_active {
+            theme.bold(&a.email)
+        } else if a.disabled {
+            theme.dim(&a.email)
+        } else {
+            a.email.clone()
+        };
+        let tier_raw = a.tier_label();
+        let tier_cell = match tier_raw {
+            "PRO" | "ULTRA" => theme.bold_cyan(tier_raw),
+            "FREE" => theme.dim(tier_raw),
+            _ => theme.yellow(tier_raw),
+        };
+        let quota_cell = format_quota_cell(a, theme);
+
+        tbl.add_row(vec![
+            theme.dim(&(idx + 1).to_string()),
+            mark_cell,
+            alias_cell,
+            email_cell,
+            tier_cell,
+            quota_cell,
+            proxy_cell,
+            status_cell,
+        ]);
+    }
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "active_email": active_email,
+                "installation_id": active_inst,
+                "summary": {
+                    "total": accounts.len(),
+                    "healthy": healthy_cnt,
+                    "validation_required": warn_cnt,
+                    "disabled_or_banned": bad_cnt,
+                },
+                "accounts": json_rows,
+            }))?
+        );
+        return Ok(0);
+    }
+
+    let subtitle = format!(
+        "当前 {} · 指纹 {}",
+        active_email.as_deref().unwrap_or("未登录"),
+        active_inst
+            .as_deref()
+            .map(|s| truncate_plain(s, 14))
+            .unwrap_or_else(|| "-".into())
+    );
+    theme.print_header("账号列表", Some(&subtitle));
+    if tbl.is_empty() {
+        println!(
+            "  {}",
+            theme.dim(if ok_only {
+                "没有符合 --ok 条件的可用账号"
+            } else {
+                "暂无已纳管账号"
+            })
+        );
+    } else {
+        print!("{}", tbl.render(theme));
+    }
+    println!(
+        "{}  {}  {}  {}{}",
+        theme.dim(&format!("共 {} 个账号", accounts.len())),
+        theme.green(&format!("● 正常 {healthy_cnt}")),
+        theme.yellow(&format!("▲ 需验证 {warn_cnt}")),
+        theme.dim(&format!("○ 封禁/禁用 {bad_cnt}")),
+        if !ok_only && (warn_cnt + bad_cnt) > 0 {
+            theme.dim("   （加 --ok 仅看正常号 · --json 输出 JSON）")
+        } else {
+            String::new()
+        }
+    );
+    Ok(0)
+}
+
+fn cmd_current(rest: &[String]) -> Result<i32> {
+    let json_mode = has_flag(rest, "--json");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+    let (email, inst) = detect_active_system_state(&settings);
+
+    let acc = email
+        .as_deref()
+        .and_then(|e| store.find_account_by_email(e).ok().flatten());
+    let proxy = acc
+        .as_ref()
+        .and_then(|a| resolve_bound_proxy(&store, a).ok());
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "keyring_email": email,
+                "agy_installation_id": inst,
+                "tier": acc.as_ref().map(|a| a.tier_label()),
+                "alias": acc.as_ref().and_then(|a| if a.cli_alias.is_empty() { None } else { Some(a.cli_alias.clone()) }),
+                "bound_proxy": proxy.as_ref().map(|p| serde_json::json!({
+                    "name": p.name,
+                    "port": p.effective_port(),
+                    "url": format!("http://127.0.0.1:{}", p.effective_port()),
+                    "egress_ip": p.last_egress_ip,
+                })),
+            }))?
+        );
+        return Ok(0);
+    }
+
+    let theme = Theme::stdout();
+    theme.print_header("当前生效状态", None);
+    let email_val = match &email {
+        Some(e) => {
+            let tier = acc
+                .as_ref()
+                .map(|a| format!(" {}", theme.bold_cyan(&format!("[{}]", a.tier_label()))))
+                .unwrap_or_default();
+            format!("{}{tier}", theme.bold(e))
+        }
+        None => theme.warn_badge("未登录"),
+    };
+    theme.print_kv("Keyring 账号", 14, &email_val);
+    theme.print_kv(
+        "安装指纹",
+        14,
+        &theme.dim(inst.as_deref().unwrap_or("-")),
+    );
+    let proxy_val = match &proxy {
+        Some(p) => {
+            let ip_part = p
+                .last_egress_ip
+                .as_deref()
+                .map(|ip| format!(" · {}", theme.dim(ip)))
+                .unwrap_or_default();
+            format!(
+                "{} {} {}{ip_part}",
+                theme.green(&p.name),
+                theme.dim("→"),
+                theme.cyan(&format!("http://127.0.0.1:{}", p.effective_port()))
+            )
+        }
+        None => theme.warn_badge("未绑定专属出口"),
+    };
+    theme.print_kv("专属出口", 14, &proxy_val);
+    if let Some(a) = &acc {
+        theme.print_kv("配额摘要", 14, &format_quota_cell(a, theme));
+    }
+    Ok(0)
+}
+
+fn cmd_env(rest: &[String]) -> Result<i32> {
+    let query = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route env <序号|邮箱>"))?;
+    let store = Store::open_default()?;
+    let acc = resolve_account_query(&store, query)?;
+    let proxy = resolve_bound_proxy(&store, &acc)?;
+    print!("{}", format_powershell_env_snippet(proxy.effective_port(), &acc.email));
+    Ok(0)
+}
+
+fn is_port_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+pub(crate) fn daemon_http_request(
+    control_port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    read_timeout_secs: u64,
+) -> Result<(u16, String)> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], control_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+        .map_err(|e| anyhow!("无法连接 agy-route 后台守护 (127.0.0.1:{control_port}): {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let token_header = crate::core::storage::resolve_data_dir()
+        .ok()
+        .and_then(|dir| crate::core::storage::read_control_token(&dir))
+        .map(|tok| format!("X-Agy-Token: {tok}\r\n"))
+        .unwrap_or_default();
+    let payload = body.unwrap_or("");
+    let req = if body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{control_port}\r\n{token_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            payload.len(),
+            payload
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{control_port}\r\n{token_header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    };
+    stream.write_all(req.as_bytes())?;
+    let mut resp_bytes = Vec::new();
+    let _ = stream.read_to_end(&mut resp_bytes);
+    let resp_str = String::from_utf8_lossy(&resp_bytes).to_string();
+    let status = resp_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let resp_body = resp_str
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    Ok((status, resp_body))
+}
+
+pub fn wake_daemon_window(control_port: u16) {
+    let _ = daemon_http_request(control_port, "POST", "/api/window/show", None, 2);
+}
+
+/// 确保后台 `agy-route.exe --minimized` 托盘守护在线（承载 18921 动态路由与全部 109XX 桥接）。
+pub fn ensure_daemon_running(control_port: u16) -> Result<()> {
+    if is_port_listening(control_port) {
+        return Ok(());
+    }
+    let current = std::env::current_exe()?;
+    let gui_exe = if current
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.eq_ignore_ascii_case("agy-route-cli.exe"))
+        .unwrap_or(false)
+    {
+        let sibling = current.with_file_name("agy-route.exe");
+        if sibling.exists() { sibling } else { current }
+    } else {
+        current
+    };
+
+    std::process::Command::new(&gui_exe)
+        .arg("--minimized")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow!("自动拉起后台托盘守护 {} 失败: {e}", gui_exe.display()))?;
+
+    let deadline = Instant::now() + Duration::from_secs(7);
+    while Instant::now() < deadline {
+        if is_port_listening(control_port) {
+            std::thread::sleep(Duration::from_millis(250));
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    bail!(
+        "等待 agy-route 后台守护 (127.0.0.1:{control_port}) 就绪超时，请手动打开 agy-route.exe"
+    )
+}
+
+/// 供桌面快捷方式（`agy-route.exe --launch-ide`）与 CLI `launch-ide` 共用：
+/// 自动确保托盘守护在线并经 `18921` 动态路由免 TUN 拉起 Antigravity。
+pub fn ensure_daemon_and_launch_ide(settings: &AppSettings) -> Result<String> {
+    ensure_daemon_and_launch_ide_with_args(settings, &[])
+}
+
+/// 带附加工作区/文件参数透传的免 TUN 直启入口。
+pub fn ensure_daemon_and_launch_ide_with_args(
+    settings: &AppSettings,
+    extra_args: &[String],
+) -> Result<String> {
+    ensure_daemon_running(settings.control_port)?;
+    let body_json = if extra_args.is_empty() {
+        None
+    } else {
+        Some(serde_json::json!({ "args": extra_args }).to_string())
+    };
+    let (status, body) = daemon_http_request(
+        settings.control_port,
+        "POST",
+        "/api/ide/launch",
+        body_json.as_deref(),
+        15,
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({}));
+    if status == 200 && v["ok"].as_bool() == Some(true) {
+        Ok(v["message"]
+            .as_str()
+            .unwrap_or("已免 TUN 拉起 Antigravity IDE")
+            .to_string())
+    } else {
+        bail!(
+            "{}",
+            v["error"]
+                .as_str()
+                .unwrap_or("免 TUN 启动 Antigravity IDE 失败")
+        )
+    }
+}
+
+fn cmd_launch_ide(rest: &[String]) -> Result<i32> {
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+    let msg = ensure_daemon_and_launch_ide_with_args(&settings, rest)?;
+    println!("[agy-route] {msg}");
+    Ok(0)
+}
+
+/// 终端快捷启动器核心入口（供 `agyr`、`agyr-<别名>`、`agy`、`agy-<别名>` 调用）：
+/// 1. 自动确保后台守护在线；
+/// 2. 解析目标账号（指定别名则安全静默切换 CLI 凭据，未指定则读取当前 Keyring）；
+/// 3. Fail-Closed 校验出口与封禁态；
+/// 4. 智能选路：若目标账号与 `:18921` 一致则走 `:18921` 享受三栏分流，否则自动走该号专属 `:109XX` 单号隔离防串号；
+/// 5. 在当前目录原地执行真 `agy.exe` 并原样透传所有参数。
+async fn cmd_run_agy(rest: &[String]) -> Result<i32> {
+    let mut requested_alias: Option<String> = None;
+    let mut pick_next = false;
+    let mut pass_args: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    if let Some(first) = rest.first() {
+        if first == "--alias" && rest.len() >= 2 {
+            requested_alias = Some(rest[1].clone());
+            i = 2;
+        } else if first.eq_ignore_ascii_case("next") || first.eq_ignore_ascii_case("@next") {
+            pick_next = true;
+            i = 1;
+        } else if let Some(stripped) = first.strip_prefix("@") {
+            if !stripped.is_empty() {
+                requested_alias = Some(stripped.to_string());
+                i = 1;
+            }
+        }
+    }
+    pass_args.extend_from_slice(&rest[i..]);
+
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+    ensure_daemon_running(settings.control_port)?;
+
+    let (active_email, active_inst) =
+        crate::core::switcher::detect_active_system_state_with_store(Some(&store), &settings);
+
+    let account = if pick_next {
+        let accounts = store.list_accounts()?;
+        let proxies = store.list_proxies()?;
+        let candidates = crate::core::autoswitch::rank_auto_switch_candidates_with_order(
+            &accounts,
+            &proxies,
+            None,
+            active_email.as_deref(),
+            "",
+            "",
+            &settings.auto_switch_quota_group,
+            settings.auto_switch_min_pct,
+            settings.auto_switch_trigger_pct,
+            &settings.auto_switch_order,
+            settings.auto_switch_fallback_pool,
+            chrono::Utc::now().timestamp(),
+        );
+        let best = candidates.into_iter().next().ok_or_else(|| {
+            anyhow!(
+                "没有找到符合条件的顺位接力账号（请检查常用账号编排队列与剩余额度设置）"
+            )
+        })?;
+        let acc = store
+            .get_account(&best.account_id)?
+            .ok_or_else(|| anyhow!("目标账号不存在: {}", best.account_id))?;
+        let bridge = BridgeManager::new();
+        let _ = perform_account_switch(
+            &store,
+            &bridge,
+            &acc.id,
+            SwitchOptions {
+                target: SwitchTarget::Agy,
+                launch_after_switch: false,
+                agy_continue: false,
+                force_if_agy_running: true,
+            },
+        )
+        .await?;
+        let _ = daemon_http_request(settings.control_port, "POST", "/api/reload", None, 4);
+        eprintln!(
+            "[agyr next] 顺位接力 -> {} ({})",
+            if acc.cli_alias.is_empty() {
+                acc.email.clone()
+            } else {
+                format!("[{}] {}", acc.cli_alias, acc.email)
+            },
+            best.reason
+        );
+        acc
+    } else if let Some(ref alias) = requested_alias {
+        let acc = resolve_account_query(&store, alias)?;
+        if acc.disabled {
+            bail!("账号 {} 已停用，已阻断终端启动", acc.email);
+        }
+        if acc.quota.as_ref().is_some_and(|q| q.is_banned()) {
+            bail!("账号 {} 已被标记为封禁，已阻断终端启动", acc.email);
+        }
+        let _ = resolve_bound_proxy(&store, &acc)?;
+        acc
+    } else {
+        let email = active_email.as_deref().ok_or_else(|| {
+            anyhow!("当前系统 Keyring 未登录任何账号，请先在 agy-route 切号或使用 agyr-<别名>")
+        })?;
+        let acc = store.find_account_by_email(email)?.ok_or_else(|| {
+            anyhow!("当前 Keyring 账号 {email} 尚未纳入 agy-route 管理，已阻断启动防串号")
+        })?;
+        if acc.disabled {
+            bail!("当前账号 {} 已停用，已阻断终端启动", acc.email);
+        }
+        if acc.quota.as_ref().is_some_and(|q| q.is_banned()) {
+            bail!("当前账号 {} 已被标记为封禁，已阻断终端启动", acc.email);
+        }
+        acc
+    };
+
+    let proxy = resolve_bound_proxy(&store, &account)?;
+
+    // 选路语义：
+    // - 无参 `agyr` / `agyr next`：跟随主账号，优先复用 :18921 动态路由（与 IDE 完全同步、享三栏分流）；
+    // - 指定别名 `agyr-<别名>` / `agyr --alias`：视作完全独立隔离会话，强制走专属 :109XX（绝不走 :18921，不参与主切号）。
+    let isolated_alias_mode = requested_alias.is_some();
+    let mut use_ide_router = false;
+    let mut ide_router_port = settings.ide_router_port;
+    let mut ide_route_mode = settings.ide_route_mode.clone();
+    if !isolated_alias_mode {
+        if let Ok((200, body)) =
+            daemon_http_request(settings.control_port, "GET", "/api/ide/status", None, 3)
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                let listening = v["ide_router"]["listening"].as_bool() == Some(true);
+                let router_acc_id = v["ide_router"]["account_id"].as_str();
+                if listening && router_acc_id == Some(account.id.as_str()) {
+                    use_ide_router = true;
+                    if let Some(p) = v["ide_router"]["port"].as_u64() {
+                        ide_router_port = p as u16;
+                    }
+                    if let Some(m) = v["ide_router"]["route_mode"].as_str() {
+                        ide_route_mode = m.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    let (chosen_port, mode_label) = if use_ide_router {
+        let m = if ide_route_mode.eq_ignore_ascii_case("global") {
+            "全局路由"
+        } else {
+            "三栏分流"
+        };
+        (ide_router_port, m)
+    } else {
+        let single_port = proxy.effective_port();
+        if !is_port_listening(single_port) {
+            let _ = daemon_http_request(settings.control_port, "POST", "/api/reload", None, 4);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && !is_port_listening(single_port) {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+        if !is_port_listening(single_port) {
+            bail!(
+                "账号 {} 专属桥接端口 127.0.0.1:{single_port} ({}) 未监听，已 Fail-Closed 阻断启动",
+                account.email,
+                proxy.name
+            );
+        }
+        (single_port, "独立单号隔离")
+    };
+
+    // 指定别名启动且目标账号与当前主号不同时：预刷新 Token 并采用短时 RAII 借还 Keyring，
+    // 让新终端完成启动鉴权后自动无损还原主号凭据，彻底避免覆盖污染运行中的 IDE 主账号。
+    let mut account = account;
+    let need_temp_lease = isolated_alias_mode
+        && (!active_email
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(&account.email))
+            || active_inst.as_deref() != Some(account.device_profile.agy_installation_id.as_str()));
+    if need_temp_lease {
+        if let Ok((fresh, refreshed)) =
+            crate::core::oauth::ensure_fresh_token_via_bridge(&account.token, chosen_port).await
+        {
+            if refreshed {
+                account.token = fresh;
+                let _ = store.upsert_account(&account);
+            }
+        }
+    }
+
+    let alias_tag = if account.cli_alias.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", account.cli_alias)
+    };
+    let err_theme = Theme::stderr();
+    let quota_brief = format_quota_cell(&account, err_theme);
+    eprintln!(
+        "{} {}{alias_tag} {} {} {} {} {}",
+        err_theme.bold_cyan("◆ agyr"),
+        err_theme.bold(&account.email),
+        err_theme.bold_cyan(&format!("[{}]", account.tier_label())),
+        err_theme.dim("→"),
+        err_theme.green(&proxy.name),
+        err_theme.dim(&format!("(:{chosen_port} · {mode_label})")),
+        format!("{} {quota_brief}", err_theme.dim("·"))
+    );
+
+    if need_temp_lease {
+        let cross_lock = crate::core::keyring_win::CrossProcessKeyringLock::acquire(15_000)?;
+        let _ = crate::core::keyring_win::recover_stale_keyring_lease_if_any(
+            store.data_dir(),
+            cross_lock.was_abandoned(),
+        );
+        let (cur_em, cur_inst) =
+            crate::core::switcher::detect_active_system_state_with_store(Some(&store), &settings);
+        let lease = crate::core::mcp_runner::KeyringLeaseGuard::acquire_if_needed(
+            &account,
+            cur_em.as_deref(),
+            cur_inst.as_deref(),
+            Some(store.data_dir()),
+        )?;
+        let agy_exe = crate::core::process::find_agy_executable(&settings);
+        let mut cmd = std::process::Command::new(&agy_exe);
+        for (k, v) in crate::core::process::proxy_env_pairs(chosen_port) {
+            cmd.env(k, v);
+        }
+        cmd.env("AGY_ROUTE_CLI_MODE", "isolated");
+        cmd.args(&pass_args);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                drop(lease);
+                drop(cross_lock);
+                bail!("执行 {} 失败: {e}", agy_exe.display());
+            }
+        };
+        // 等待 agy 完成启动凭据加载（最长 2.5s，若子进程提前退出则立即结束），随即自动还原主号 Keyring
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let restore_handle = std::thread::spawn(move || {
+            let _ = done_rx.recv_timeout(Duration::from_millis(2500));
+            drop(lease);
+            drop(cross_lock);
+        });
+        let status = child
+            .wait()
+            .map_err(|e| anyhow!("等待 {} 退出失败: {e}", agy_exe.display()))?;
+        let _ = done_tx.send(());
+        let _ = restore_handle.join();
+        return Ok(status.code().unwrap_or(0));
+    }
+
+    exec_agy_inline(chosen_port, &pass_args, &settings)
+}
+
+fn cmd_statusline(rest: &[String]) -> Result<i32> {
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    let json_mode = has_flag(rest, "--json");
+    let theme = Theme::stdout();
+
+    match sub {
+        "install" => {
+            let stack = has_flag(rest, "--stack") || has_flag(rest, "--stack-with-default");
+            let st = crate::core::cli_statusline::install_statusline_config(stack)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+                return Ok(0);
+            }
+            println!(
+                "{}",
+                theme.ok_line(&format!(
+                    "已为 agy CLI 启用原生实时遥测状态栏（{}）",
+                    st.settings_path
+                ))
+            );
+            theme.print_kv("渲染命令", 12, &theme.cyan(&st.expected_command));
+            theme.print_kv(
+                "显示模式",
+                12,
+                if st.stack_with_default {
+                    "叠加在内置状态栏下方 (--stack)"
+                } else {
+                    "2 行精简替代模式（上下文进度条 / tok/s / 5H&周额度 / 专属出口）"
+                },
+            );
+            println!(
+                "  {}",
+                theme.dim("提示：新开或重启 `agy` / `agyr` 即可生效；也可在对话中输入 `/statusline reset` 随时还原。")
+            );
+            Ok(0)
+        }
+        "uninstall" | "remove" | "off" => {
+            let st = crate::core::cli_statusline::uninstall_statusline_config()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+                return Ok(0);
+            }
+            println!(
+                "{}",
+                theme.ok_line(&format!(
+                    "已移除 agy CLI 自定义状态栏配置（{}），恢复默认内置状态栏",
+                    st.settings_path
+                ))
+            );
+            Ok(0)
+        }
+        "status" => {
+            let st = crate::core::cli_statusline::inspect_statusline_config()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+                return Ok(0);
+            }
+            theme.print_header("agy CLI 原生遥测状态栏", None);
+            theme.print_kv(
+                "启用状态",
+                14,
+                &if st.enabled && st.points_to_current_cli {
+                    theme.ok_badge("已启用（指向当前 agy-route-cli）")
+                } else if st.enabled {
+                    theme.warn_badge("已配置（指向其他命令/旧路径，建议重装同步）")
+                } else if st.configured {
+                    theme.dim_badge("已配置但处于关闭状态")
+                } else {
+                    theme.dim_badge("未配置（执行 `agy-route-cli statusline install` 一键启用）")
+                },
+            );
+            theme.print_kv("配置文件", 14, &theme.dim(&st.settings_path));
+            if let Some(cmd) = &st.command {
+                theme.print_kv("当前命令", 14, &theme.cyan(cmd));
+            }
+            Ok(0)
+        }
+        "preview" => {
+            theme.print_header("agy CLI 状态栏实时预览", None);
+            print!("{}", crate::core::cli_statusline::render_preview(theme));
+            Ok(0)
+        }
+        other => bail!(
+            "未知 statusline 子命令: {other}（支持 install [--stack] / uninstall / status [--json] / preview）"
+        ),
+    }
+}
+
+fn cmd_cli_shims(rest: &[String]) -> Result<i32> {
+    let store = Store::open_default()?;
+    let mut settings = store.load_settings()?;
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+
+    match sub {
+        "status" => {
+            let json_mode = has_flag(rest, "--json");
+            let st = inspect_cli_shim_status(store.data_dir(), settings.cli_override_agy);
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "installed": st.installed,
+                        "override_agy": st.override_agy,
+                        "shims_dir": st.shims_dir,
+                        "generated_commands": st.generated_commands,
+                        "legacy_ps_profile_conflict": st.legacy_ps_profile_conflict,
+                    }))?
+                );
+                return Ok(0);
+            }
+            let theme = Theme::stdout();
+            theme.print_header("终端启动器 (agyr)", None);
+            theme.print_kv(
+                "安装状态",
+                12,
+                &if st.installed {
+                    theme.ok_badge("已安装")
+                } else {
+                    theme.dim_badge("未安装")
+                },
+            );
+            theme.print_kv(
+                "托管原 agy",
+                12,
+                &if st.override_agy {
+                    theme.ok_badge("已开启")
+                } else {
+                    theme.dim_badge("共存模式")
+                },
+            );
+            theme.print_kv("Shims 目录", 12, &theme.dim(&st.shims_dir));
+            if !st.generated_commands.is_empty() {
+                theme.print_kv("可用命令", 12, &theme.cyan(&st.generated_commands.join(", ")));
+            }
+            if let Some(conflict) = st.legacy_ps_profile_conflict {
+                println!(
+                    "\n  {}",
+                    theme.warn_line(&format!(
+                        "检测到旧版 10808 PowerShell Profile 包装函数: {conflict}"
+                    ))
+                );
+                println!(
+                    "    {}",
+                    theme.dim("执行 `agy-route-cli cli clean-legacy-profile` 可备份并清理")
+                );
+            }
+            Ok(0)
+        }
+        "install" => {
+            if rest.iter().any(|a| a == "--override-agy") {
+                settings.cli_override_agy = true;
+                store.save_settings(&settings)?;
+            } else if rest.iter().any(|a| a == "--coexist") {
+                settings.cli_override_agy = false;
+                store.save_settings(&settings)?;
+            }
+            let accs = store.list_accounts()?;
+            let st = install_cli_shims(store.data_dir(), &accs, settings.cli_override_agy)?;
+            println!(
+                "[agy-route] 已安装终端启动器 ({})：{}",
+                st.shims_dir,
+                st.generated_commands.join(", ")
+            );
+            println!("提示：新开终端窗口后即可在任意文件夹直接输入 agyr。");
+            Ok(0)
+        }
+        "uninstall" => {
+            let _ = uninstall_cli_shims(store.data_dir())?;
+            println!("[agy-route] 已卸载 agyr 终端启动器并清理用户 PATH");
+            Ok(0)
+        }
+        "alias" => {
+            if rest.len() < 3 {
+                bail!("用法: agy-route-cli cli alias <序号|邮箱> <短别名|none>");
+            }
+            let acc = resolve_account_query(&store, &rest[1])?;
+            let raw = if rest[2].eq_ignore_ascii_case("none") || rest[2] == "-" {
+                ""
+            } else {
+                rest[2].as_str()
+            };
+            let saved = store.update_account_cli_alias(&acc.id, raw)?;
+            let accs = store.list_accounts()?;
+            sync_cli_shims_if_installed(store.data_dir(), &accs, settings.cli_override_agy);
+            if saved.is_empty() {
+                println!("[agy-route] 已清除 {} 的终端短别名", acc.email);
+            } else {
+                println!(
+                    "[agy-route] 已为 {} 设置短别名 `{saved}`（终端命令：agyr-{saved}{}）",
+                    acc.email,
+                    if settings.cli_override_agy {
+                        format!(" / agy-{saved}")
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+            Ok(0)
+        }
+        "clean-legacy-profile" => {
+            let msg = clean_legacy_ps_profile_agy_wrapper()?;
+            println!("[agy-route] {msg}");
+            Ok(0)
+        }
+        other => bail!(
+            "未知 cli 子命令: {other}（支持 status / install [--override-agy|--coexist] / uninstall / alias / clean-legacy-profile）"
+        ),
+    }
+}
+
+fn cmd_mcp_config(rest: &[String]) -> Result<i32> {
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    match sub {
+        "status" => {
+            let json_mode = has_flag(rest, "--json");
+            let st = crate::core::mcp_config::inspect_mcp_config_status();
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "cli_path": st.cli_path,
+                        "antigravity": { "installed": st.antigravity_installed, "path": st.antigravity_config_path },
+                        "claude_code": { "installed": st.claude_installed, "path": st.claude_config_path },
+                        "codex": { "installed": st.codex_installed, "path": st.codex_config_path },
+                    }))?
+                );
+                return Ok(0);
+            }
+            let theme = Theme::stdout();
+            theme.print_header("MCP 客户端接入状态", None);
+            theme.print_kv("MCP CLI", 14, &theme.dim(&st.cli_path));
+            let fmt_client = |ok: bool, path: &str| {
+                format!(
+                    "{}  {}",
+                    if ok {
+                        theme.ok_badge("已配置")
+                    } else {
+                        theme.dim_badge("未配置")
+                    },
+                    theme.dim(path)
+                )
+            };
+            theme.print_kv("Antigravity", 14, &fmt_client(st.antigravity_installed, &st.antigravity_config_path));
+            theme.print_kv("Claude Code", 14, &fmt_client(st.claude_installed, &st.claude_config_path));
+            theme.print_kv("Codex CLI", 14, &fmt_client(st.codex_installed, &st.codex_config_path));
+            theme.print_section("标准 JSON 配置片段");
+            println!("{}", theme.dim(&st.snippet_json));
+            theme.print_section("Codex TOML 配置片段");
+            println!("{}", theme.dim(&st.codex_toml_snippet));
+            Ok(0)
+        }
+        "install" => {
+            let target = rest.get(1).map(String::as_str).unwrap_or("antigravity");
+            let msg = crate::core::mcp_config::install_mcp_to_client(target)?;
+            println!("[agy-route] {msg}");
+            Ok(0)
+        }
+        "uninstall" => {
+            let target = rest.get(1).map(String::as_str).unwrap_or("antigravity");
+            let msg = crate::core::mcp_config::uninstall_mcp_from_client(target)?;
+            println!("[agy-route] {msg}");
+            Ok(0)
+        }
+        other => bail!(
+            "未知 mcp-config 子命令: {other}（支持 status / install <antigravity|claude|codex> / uninstall <antigravity|claude|codex>）"
+        ),
+    }
+}
+
+async fn cmd_ide(rest: &[String]) -> Result<i32> {
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+
+    match sub {
+        "doctor" => {
+            let json_mode = has_flag(rest, "--json");
+            let detected = detect_antigravity(SwitchTarget::Classic, &settings);
+            let runtime = inspect_ide_runtime(SwitchTarget::Classic, settings.ide_router_port);
+            let local_hops = detect_local_proxy_candidates().await;
+            let camoufox = detect_camoufox(&settings, store.data_dir());
+            let auto_st = autostart_status();
+            let desktop_lnk = ide_shortcut_path().ok();
+            let start_menu_lnk = ide_start_menu_shortcut_path();
+
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "antigravity": {
+                            "path": detected.path.as_ref().map(|p| p.display().to_string()),
+                            "version": detected.version,
+                            "source": detected.source,
+                            "candidates": detected.candidates.len(),
+                        },
+                        "runtime": {
+                            "running": runtime.running,
+                            "managed": runtime.managed,
+                            "cdp_ready": runtime.cdp_ready,
+                            "pids": runtime.running_pids,
+                        },
+                        "shortcut": {
+                            "desktop": desktop_lnk.as_ref().map(|p| p.exists()).unwrap_or(false),
+                            "start_menu": start_menu_lnk.as_ref().map(|p| p.exists()).unwrap_or(false),
+                        },
+                        "autostart": {
+                            "enabled": auto_st.enabled,
+                            "path_matches": auto_st.path_matches,
+                        },
+                        "camoufox": {
+                            "available": camoufox.available,
+                            "version": camoufox.version,
+                            "executable": camoufox.executable,
+                        },
+                        "default_local_hop": settings.default_local_hop,
+                        "local_proxy_candidates": local_hops.iter().map(|h| serde_json::json!({
+                            "addr": h.addr,
+                            "label": h.label,
+                            "latency_ms": h.latency_ms,
+                        })).collect::<Vec<_>>(),
+                    }))?
+                );
+                return Ok(0);
+            }
+
+            let theme = Theme::stdout();
+            theme.print_header("环境体检 (Doctor)", None);
+
+            match &detected.path {
+                Some(p) => {
+                    println!(
+                        "  {}",
+                        theme.ok_line(&format!(
+                            "Antigravity 客户端  {} {}",
+                            p.display(),
+                            theme.dim(&format!(
+                                "(v{} · {})",
+                                detected.version.as_deref().unwrap_or("未知"),
+                                detected.source.as_deref().unwrap_or("-")
+                            ))
+                        ))
+                    );
+                }
+                None => {
+                    println!(
+                        "  {}",
+                        theme.err_line("Antigravity 客户端  未找到，请确认已安装或在设置中指定路径")
+                    );
+                }
+            }
+            if detected.candidates.len() > 1 {
+                for (i, c) in detected.candidates.iter().enumerate() {
+                    println!(
+                        "      {}",
+                        theme.dim(&format!(
+                            "候选 {}. {} (v{} · {})",
+                            i + 1,
+                            c.path.display(),
+                            c.version.as_deref().unwrap_or("未知"),
+                            c.source
+                        ))
+                    );
+                }
+            }
+
+            let runtime_summary = format!(
+                "运行托管状态  运行 {} · 免TUN托管 {} · CDP {} {}",
+                if runtime.running {
+                    theme.green("是")
+                } else {
+                    theme.dim("否")
+                },
+                if runtime.managed {
+                    theme.green("是")
+                } else if runtime.running {
+                    theme.yellow("否")
+                } else {
+                    theme.dim("-")
+                },
+                if runtime.cdp_ready {
+                    theme.green("就绪")
+                } else {
+                    theme.dim("未连")
+                },
+                if runtime.running_pids.is_empty() {
+                    String::new()
+                } else {
+                    theme.dim(&format!("(PIDs {:?})", runtime.running_pids))
+                }
+            );
+            if runtime.running && !runtime.managed {
+                println!("  {}", theme.warn_line(&runtime_summary));
+                println!(
+                    "      {}",
+                    theme.yellow(&format!(
+                        "建议执行 `agy-route-cli ide takeover` 经 :{} 一键托管重启",
+                        settings.ide_router_port
+                    ))
+                );
+            } else {
+                println!("  {}", theme.ok_line(&runtime_summary));
+            }
+
+            let desk_ok = desktop_lnk.as_ref().map(|p| p.exists()).unwrap_or(false);
+            let sm_ok = start_menu_lnk.as_ref().map(|p| p.exists()).unwrap_or(false);
+            let sc_line = format!(
+                "免 TUN 快捷方式  桌面 {} · 开始菜单 {}",
+                if desk_ok {
+                    theme.green("已安装")
+                } else {
+                    theme.dim("未安装")
+                },
+                if sm_ok {
+                    theme.green("已安装")
+                } else {
+                    theme.dim("未安装")
+                }
+            );
+            println!(
+                "  {}",
+                if desk_ok {
+                    theme.ok_line(&sc_line)
+                } else {
+                    theme.info_line(&sc_line)
+                }
+            );
+
+            let auto_line = format!(
+                "Windows 开机自启  {} {}",
+                if auto_st.enabled {
+                    theme.green("已开启")
+                } else {
+                    theme.dim("未开启")
+                },
+                if auto_st.enabled && !auto_st.path_matches {
+                    theme.yellow("(路径不匹配，建议重新开启)")
+                } else {
+                    String::new()
+                }
+            );
+            println!(
+                "  {}",
+                if auto_st.enabled && auto_st.path_matches {
+                    theme.ok_line(&auto_line)
+                } else if auto_st.enabled {
+                    theme.warn_line(&auto_line)
+                } else {
+                    theme.info_line(&auto_line)
+                }
+            );
+
+            let cf_line = if camoufox.available {
+                format!(
+                    "隔离浏览器 Camoufox  {} {}",
+                    theme.green("就绪"),
+                    theme.dim(&format!(
+                        "(v{} · {})",
+                        camoufox.version.as_deref().unwrap_or("未知"),
+                        camoufox.executable.as_deref().unwrap_or("-")
+                    ))
+                )
+            } else {
+                format!("隔离浏览器 Camoufox  {}", theme.dim("未安装"))
+            };
+            println!(
+                "  {}",
+                if camoufox.available {
+                    theme.ok_line(&cf_line)
+                } else {
+                    theme.info_line(&cf_line)
+                }
+            );
+
+            let hop_label = if settings.default_local_hop.trim().is_empty() {
+                theme.dim("直连远端代理（未配置前置 hop）")
+            } else {
+                theme.cyan(&settings.default_local_hop)
+            };
+            println!("  {}", theme.info_line(&format!("前置跳板配置  {hop_label}")));
+
+            if local_hops.is_empty() {
+                println!(
+                    "  {}",
+                    theme.info_line(&format!("本机代理端口探测  {}", theme.dim("未发现常见端口（直连模式正常）")))
+                );
+            } else {
+                println!(
+                    "  {}",
+                    theme.ok_line(&format!("本机代理端口探测  发现 {} 个可用本地端口:", local_hops.len()))
+                );
+                for h in local_hops {
+                    println!(
+                        "      {}  {} {}",
+                        theme.cyan(&h.addr),
+                        h.label,
+                        theme.dim(&format!("({}ms)", h.latency_ms))
+                    );
+                }
+            }
+            Ok(0)
+        }
+        "overlay" => {
+            let act = rest.get(1).map(String::as_str).unwrap_or("inject");
+            match act {
+                "dispose" | "off" | "remove" => {
+                    dispose_page_overlay_surfaces().await?;
+                    println!("[agy-route] 已从运行中的 Antigravity 页面卸载原生增强前端");
+                    Ok(0)
+                }
+                _ => {
+                    let status = probe_and_inject_once_cli(&store).await?;
+                    let healthy = status["healthy"].as_bool().unwrap_or(false);
+                    let mounted = status["mounted"].as_u64().unwrap_or(0);
+                    let ver = status["version"].as_str().unwrap_or("-");
+                    let hash = status["bundleHash"].as_str().unwrap_or("-");
+                    let err = status["error"].as_str().unwrap_or("");
+                    if healthy {
+                        println!(
+                            "[agy-route] 纯 Rust 完整原版前端已注入 Antigravity（零 Node.js · v{ver} · hash {hash} · healthy=true · mounted={mounted}）"
+                        );
+                        Ok(0)
+                    } else {
+                        bail!(
+                            "注入原版前端后未报告健康状态 (version={ver}, mounted={mounted}, error={err})"
+                        )
+                    }
+                }
+            }
+        }
+        "takeover" => {
+            ensure_daemon_running(settings.control_port)?;
+            let (status, body) =
+                daemon_http_request(settings.control_port, "POST", "/api/ide/takeover", None, 25)?;
+            let v: serde_json::Value =
+                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({}));
+            if status == 200 && v["ok"].as_bool() == Some(true) {
+                println!(
+                    "[agy-route] {}",
+                    v["message"].as_str().unwrap_or("已托管重启 Antigravity")
+                );
+                Ok(0)
+            } else {
+                bail!(
+                    "{}",
+                    v["error"].as_str().unwrap_or("一键托管重启 Antigravity 失败")
+                )
+            }
+        }
+        "status" => {
+            let json_mode = has_flag(rest, "--json");
+            let theme = Theme::stdout();
+            if is_port_listening(settings.control_port) {
+                let (_, body) =
+                    daemon_http_request(settings.control_port, "GET", "/api/ide/status", None, 5)?;
+                let v: serde_json::Value = serde_json::from_str(&body)?;
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    return Ok(0);
+                }
+                let r = &v["ide_router"];
+                let a = &v["auto_switch"];
+                let port = r["port"].as_u64().unwrap_or(settings.ide_router_port as u64);
+                let listening = r["listening"].as_bool().unwrap_or(false);
+                let ide_running = v["ide_running"].as_bool().unwrap_or(false);
+                let shortcut_ok = v["shortcut_installed"].as_bool().unwrap_or(false);
+
+                theme.print_header("IDE 免 TUN 动态路由状态", Some(&format!("control :{}", settings.control_port)));
+
+                theme.print_section("守护与路由");
+                theme.print_kv(
+                    "后台守护",
+                    14,
+                    &format!(
+                        "{}  ·  IDE {}  ·  快捷方式 {}",
+                        theme.ok_badge("在线"),
+                        if ide_running {
+                            theme.green("运行中")
+                        } else {
+                            theme.dim("未启动")
+                        },
+                        if shortcut_ok {
+                            theme.green("已安装")
+                        } else {
+                            theme.dim("未安装")
+                        }
+                    ),
+                );
+                theme.print_kv(
+                    "动态路由口",
+                    14,
+                    &format!(
+                        "{}  {}  ·  HTTP/1.1 {}",
+                        theme.cyan(&format!("127.0.0.1:{port}")),
+                        if listening {
+                            theme.ok_badge("监听中")
+                        } else {
+                            theme.err_badge("未监听")
+                        },
+                        if v["ide_force_http1"].as_bool().unwrap_or(true) {
+                            theme.green("强制开启")
+                        } else {
+                            theme.dim("关闭")
+                        }
+                    ),
+                );
+                let route_email = r["account_email"].as_str().unwrap_or("未绑定 (Fail-Closed)");
+                let route_proxy = r["proxy_name"].as_str().unwrap_or("-");
+                let route_ip = r["egress_ip"].as_str().unwrap_or("-");
+                let gen_num = r["generation"].as_u64().unwrap_or(0);
+                theme.print_kv(
+                    "当前路由目标",
+                    14,
+                    &format!(
+                        "{} {} {} {}",
+                        theme.bold(route_email),
+                        theme.dim("→"),
+                        theme.green(route_proxy),
+                        theme.dim(&format!("({route_ip} · 代际 #{gen_num})"))
+                    ),
+                );
+
+                theme.print_section("流量与最近命中");
+                let active_c = r["active_conns"].as_u64().unwrap_or(0);
+                let total_c = r["total_conns"].as_u64().unwrap_or(0);
+                let failed_c = r["failed_conns"].as_u64().unwrap_or(0);
+                let tx_b = r["bytes_tx"].as_u64().unwrap_or(0);
+                let rx_b = r["bytes_rx"].as_u64().unwrap_or(0);
+                theme.print_kv(
+                    "连接统计",
+                    14,
+                    &format!(
+                        "活跃 {}  ·  累计 {}  ·  失败 {}  ·  ↑ {} / ↓ {}",
+                        theme.cyan(&active_c.to_string()),
+                        total_c,
+                        if failed_c > 0 {
+                            theme.red(&failed_c.to_string())
+                        } else {
+                            theme.dim("0")
+                        },
+                        format_bytes(tx_b),
+                        format_bytes(rx_b)
+                    ),
+                );
+                if let Some(err) = r["last_error"].as_str() {
+                    theme.print_kv("最近错误", 14, &theme.red(err));
+                }
+                if let Some(hosts) = r["recent_hosts"].as_array() {
+                    if !hosts.is_empty() {
+                        for h in hosts.iter().take(8) {
+                            let proto = h["proto"].as_str().unwrap_or("-");
+                            let target = h["target"].as_str().unwrap_or("-");
+                            let ok = h["ok"].as_bool().unwrap_or(false);
+                            println!(
+                                "    {} {} {}",
+                                theme.dim(&format!("[{proto}]")),
+                                target,
+                                if ok {
+                                    theme.green("OK")
+                                } else {
+                                    theme.red("FAIL")
+                                }
+                            );
+                        }
+                    }
+                }
+
+                theme.print_section("自动换号与接力");
+                let auto_on = a["enabled"].as_bool().unwrap_or(false);
+                let group = a["quota_group"].as_str().unwrap_or("any");
+                let cdp_ok = a["cdp_connected"].as_bool().unwrap_or(false);
+                let running_turn = a["is_turn_running"].as_bool().unwrap_or(false);
+                theme.print_kv(
+                    "自动换号",
+                    14,
+                    &format!(
+                        "{} {}  ·  CDP {}  ·  对话 {}",
+                        if auto_on {
+                            theme.ok_badge("已开启")
+                        } else {
+                            theme.dim_badge("已关闭")
+                        },
+                        theme.dim(&format!("(分组: {group})")),
+                        if cdp_ok {
+                            theme.green("已连")
+                        } else {
+                            theme.dim("未连")
+                        },
+                        if running_turn {
+                            theme.yellow("执行中")
+                        } else {
+                            theme.dim("空闲")
+                        }
+                    ),
+                );
+                if let Some(next) = v.get("recommended_next").filter(|x| !x.is_null()) {
+                    theme.print_kv(
+                        "最佳下一接力",
+                        14,
+                        &format!(
+                            "{} {} {} {} {}",
+                            theme.bold(next["email"].as_str().unwrap_or("-")),
+                            theme.bold_cyan(&format!("[{}]", next["tier"].as_str().unwrap_or("-"))),
+                            theme.dim("→"),
+                            theme.green(next["proxy_name"].as_str().unwrap_or("-")),
+                            theme.dim(&format!("({})", next["reason"].as_str().unwrap_or("-")))
+                        ),
+                    );
+                }
+            } else {
+                let (active_email, _) = detect_active_system_state(&settings);
+                let shortcut_ok = is_ide_shortcut_installed();
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "daemon_online": false,
+                            "active_email": active_email,
+                            "ide_router_port": settings.ide_router_port,
+                            "shortcut_installed": shortcut_ok,
+                        }))?
+                    );
+                    return Ok(0);
+                }
+                theme.print_header("IDE 免 TUN 动态路由状态", None);
+                println!(
+                    "  {}",
+                    theme.warn_line("后台守护未运行（执行 `agy-route-cli launch-ide` 可自动拉起托盘并免 TUN 启动 IDE）")
+                );
+                theme.print_kv("当前 Keyring", 14, active_email.as_deref().unwrap_or("未登录"));
+                theme.print_kv(
+                    "动态路由口",
+                    14,
+                    &theme.cyan(&format!("127.0.0.1:{}", settings.ide_router_port)),
+                );
+                theme.print_kv(
+                    "桌面快捷方式",
+                    14,
+                    &if shortcut_ok {
+                        theme.ok_badge("已安装")
+                    } else {
+                        theme.dim_badge("未安装")
+                    },
+                );
+            }
+            Ok(0)
+        }
+        "next" => {
+            let mut dry_run = false;
+            let mut group_override: Option<String> = None;
+            let mut idx = 1;
+            while idx < rest.len() {
+                if rest[idx] == "--dry-run" {
+                    dry_run = true;
+                } else if rest[idx] == "--group" && idx + 1 < rest.len() {
+                    group_override = Some(rest[idx + 1].clone());
+                    idx += 1;
+                }
+                idx += 1;
+            }
+            if dry_run {
+                let accounts = store.list_accounts()?;
+                let proxies = store.list_proxies()?;
+                let (active_email, _) = detect_active_system_state(&settings);
+                let ranked = crate::core::autoswitch::rank_auto_switch_candidates_with_order(
+                    &accounts,
+                    &proxies,
+                    None,
+                    active_email.as_deref(),
+                    "",
+                    "",
+                    group_override
+                        .as_deref()
+                        .unwrap_or(&settings.auto_switch_quota_group),
+                    settings.auto_switch_min_pct,
+                    settings.auto_switch_trigger_pct,
+                    &settings.auto_switch_order,
+                    settings.auto_switch_fallback_pool,
+                    chrono::Utc::now().timestamp(),
+                );
+                if ranked.is_empty() {
+                    println!("当前无符合条件的接力候选账号。");
+                } else {
+                    println!("智能接力候选排序 (Top 5):");
+                    for (i, c) in ranked.iter().take(5).enumerate() {
+                        println!(
+                            "  {}. {} [{}] -> {} ({}) | {}",
+                            i + 1,
+                            c.email,
+                            c.tier,
+                            c.proxy_name,
+                            c.egress_ip.as_deref().unwrap_or("-"),
+                            c.reason
+                        );
+                    }
+                }
+                return Ok(0);
+            }
+            ensure_daemon_running(settings.control_port)?;
+            let req_body = serde_json::json!({
+                "best_next": true,
+                "group": group_override,
+            })
+            .to_string();
+            let (status, body) = daemon_http_request(
+                settings.control_port,
+                "POST",
+                "/api/ide/switch",
+                Some(&req_body),
+                35,
+            )?;
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            if status == 200 && v["ok"].as_bool() == Some(true) {
+                println!(
+                    "[agy-route] 已智能接力切换至 {} ({}) | 动态路由 127.0.0.1:{} | 已免 TUN 重启 IDE",
+                    v["email"].as_str().unwrap_or("-"),
+                    v["proxy_name"].as_str().unwrap_or("-"),
+                    v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64)
+                );
+                Ok(0)
+            } else {
+                bail!(
+                    "{}",
+                    v["error"].as_str().unwrap_or("智能接力切号失败")
+                )
+            }
+        }
+        "shortcut" => {
+            let act = rest.get(1).map(String::as_str).unwrap_or("status");
+            match act {
+                "install" => {
+                    let p = install_ide_shortcut(&settings)?;
+                    println!("[agy-route] 已创建桌面免 TUN 直启快捷方式: {}", p.display());
+                    Ok(0)
+                }
+                "remove" => {
+                    if remove_ide_shortcut()? {
+                        println!("[agy-route] 已移除桌面免 TUN 快捷方式");
+                    } else {
+                        println!("[agy-route] 桌面快捷方式不存在");
+                    }
+                    Ok(0)
+                }
+                "status" => {
+                    let p = ide_shortcut_path()?;
+                    println!(
+                        "桌面免 TUN 快捷方式: {} ({})",
+                        p.display(),
+                        if p.exists() { "已安装" } else { "未安装" }
+                    );
+                    Ok(0)
+                }
+                other => bail!("用法: agy-route ide shortcut <install|remove|status>（未知动作: {other}）"),
+            }
+        }
+        other => bail!("未知 ide 子命令: {other}（支持 status | next | shortcut）"),
+    }
+}
+
+async fn cmd_use(rest: &[String]) -> Result<i32> {
+    let mut query: Option<String> = None;
+    let mut target = SwitchTarget::Agy;
+    let mut agy_continue = false;
+    let mut no_launch = false;
+    let mut force = false;
+    let mut extra_agy_args: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "--" {
+            extra_agy_args.extend_from_slice(&rest[i + 1..]);
+            break;
+        } else if a == "-c" || a == "--continue" {
+            agy_continue = true;
+        } else if a == "--no-launch" {
+            no_launch = true;
+        } else if a == "--force" {
+            force = true;
+        } else if a == "--target" && i + 1 < rest.len() {
+            target = SwitchTarget::from_str_loose(&rest[i + 1]);
+            i += 1;
+        } else if !a.starts_with('-') && query.is_none() {
+            query = Some(a.clone());
+        }
+        i += 1;
+    }
+
+    let query = query.ok_or_else(|| anyhow::anyhow!("用法: agy-route use <序号|邮箱>"))?;
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+
+    // 桌面端/IDE 切号优先委托给常驻守护（自动确保 18921 动态路由口在线、原子换出口并免 TUN 重启）
+    if matches!(target, SwitchTarget::Classic | SwitchTarget::Ide) && !no_launch {
+        ensure_daemon_running(settings.control_port)?;
+        let req_body = serde_json::json!({
+            "query": query,
+            "target": target.as_str(),
+            "launch": true,
+            "force": force,
+        })
+        .to_string();
+        let (status, body) = daemon_http_request(
+            settings.control_port,
+            "POST",
+            "/api/ide/switch",
+            Some(&req_body),
+            35,
+        )?;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        if status == 200 && v["ok"].as_bool() == Some(true) {
+            println!(
+                "[agy-route] 已切换 IDE -> {} ({}) | 动态路由 http://127.0.0.1:{} | scope_cleared={} | app_storage_synced={}",
+                v["email"].as_str().unwrap_or("-"),
+                v["proxy_name"].as_str().unwrap_or("-"),
+                v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64),
+                v["scope_cleared"].as_bool().unwrap_or(false),
+                v["app_storage_synced"].as_bool().unwrap_or(false),
+            );
+            return Ok(0);
+        } else {
+            bail!(
+                "{}",
+                v["error"].as_str().unwrap_or("委托守护切换 IDE 失败")
+            );
+        }
+    }
+
+    let acc = resolve_account_query(&store, &query)?;
+    let proxy = resolve_bound_proxy(&store, &acc)?;
+
+    // 若后台托盘守护或外部 108XX 已监听该端口，则直接复用；否则在本次 CLI 进程生命周期内临时托管该单端口
+    let bridge = BridgeManager::new();
+    let eff_port = proxy.effective_port();
+    let hosted_locally = if is_port_listening(eff_port) {
+        false
+    } else {
+        bridge.ensure_node_running(&proxy).await?;
+        true
+    };
+
+    // 写凭据与指纹（launch_after_switch=false，因为 CLI 模式下需要直接 inline 执行 agy）
+    let outcome = perform_account_switch(
+        &store,
+        &bridge,
+        &acc.id,
+        SwitchOptions {
+            target,
+            launch_after_switch: false,
+            agy_continue,
+            force_if_agy_running: force,
+        },
+    )
+    .await?;
+
+    println!(
+        "[agy-route] 已切换至 {} ({}) | 本地代理 http://127.0.0.1:{}",
+        outcome.email, outcome.proxy_name, outcome.local_port
+    );
+    if let Some(w) = outcome.warning {
+        eprintln!("[agy-route] 警告: {w}");
+    }
+    notify_gui_reload(&store);
+
+    if no_launch {
+        if hosted_locally {
+            println!("[agy-route] 提示：后台托盘未运行，若需持续保持 127.0.0.1:{} 在线请启动 agy-route 桌面端。", outcome.local_port);
+        }
+        return Ok(0);
+    }
+
+    match target {
+        SwitchTarget::Agy => {
+            let mut agy_args = Vec::new();
+            if agy_continue {
+                agy_args.push("--continue".to_string());
+            }
+            agy_args.extend(extra_agy_args);
+            let code = exec_agy_inline(outcome.local_port, &agy_args, &settings)?;
+            if hosted_locally {
+                bridge.stop_all().await;
+            }
+            Ok(code)
+        }
+        SwitchTarget::Classic | SwitchTarget::Ide => {
+            let launch_port = outcome.ide_router_port.unwrap_or(settings.ide_router_port);
+            let exe = launch_desktop_with_proxy(target, launch_port, &settings)?;
+            println!("[agy-route] 已带专属代理启动 {}", exe.display());
+            Ok(0)
+        }
+    }
+}
+
+async fn cmd_proxy(rest: &[String]) -> Result<i32> {
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    let store = Store::open_default()?;
+    match sub {
+        "status" => {
+            let json_mode = has_flag(rest, "--json");
+            let up_only = has_flag(rest, "--up");
+            let proxies = store.list_proxies()?;
+            let theme = Theme::stdout();
+            let mut up_cnt = 0usize;
+            let mut down_cnt = 0usize;
+            let mut hk_cnt = 0usize;
+            let mut json_rows = Vec::new();
+            let mut tbl = Table::new(vec![
+                ColumnSpec::left("Name"),
+                ColumnSpec::left("Mode"),
+                ColumnSpec::right("Port"),
+                ColumnSpec::left("Listen"),
+                ColumnSpec::left("CC"),
+                ColumnSpec::left("Last Egress IP").max_width(39),
+                ColumnSpec::left("HK"),
+                ColumnSpec::left("Notes").max_width(34),
+            ]);
+
+            for p in &proxies {
+                let port = p.effective_port();
+                let is_up = is_port_listening(port);
+                if is_up {
+                    up_cnt += 1;
+                } else {
+                    down_cnt += 1;
+                }
+                if p.hk_redirected == Some(true) {
+                    hk_cnt += 1;
+                }
+                if up_only && !is_up {
+                    continue;
+                }
+                let mode = if p.bridge_mode == BridgeMode::External {
+                    "reuse108"
+                } else {
+                    "managed"
+                };
+                if json_mode {
+                    json_rows.push(serde_json::json!({
+                        "name": p.name,
+                        "mode": mode,
+                        "port": port,
+                        "listening": is_up,
+                        "country_code": p.country_code,
+                        "last_egress_ip": p.last_egress_ip,
+                        "hk_redirected": p.hk_redirected,
+                        "notes": p.notes,
+                    }));
+                    continue;
+                }
+
+                let name_cell = if is_up {
+                    p.name.clone()
+                } else {
+                    theme.dim(&p.name)
+                };
+                let listen_cell = if is_up {
+                    theme.ok_badge("UP")
+                } else {
+                    theme.dim_badge("DOWN")
+                };
+                let hk_cell = match p.hk_redirected {
+                    Some(true) => theme.bold_red("✖ 送中!"),
+                    Some(false) => theme.green("✓ 正常"),
+                    None => theme.dim("-"),
+                };
+                let ip_cell = p
+                    .last_egress_ip
+                    .as_deref()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| theme.dim("-"));
+                let notes_cell = if p.notes.trim().is_empty() {
+                    String::new()
+                } else {
+                    theme.dim(&truncate_plain(p.notes.trim(), 34))
+                };
+
+                tbl.add_row(vec![
+                    name_cell,
+                    theme.dim(mode),
+                    theme.cyan(&port.to_string()),
+                    listen_cell,
+                    p.country_code.as_deref().unwrap_or("-").to_string(),
+                    ip_cell,
+                    hk_cell,
+                    notes_cell,
+                ]);
+            }
+
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "summary": {
+                            "total": proxies.len(),
+                            "up": up_cnt,
+                            "down": down_cnt,
+                            "hk_redirected": hk_cnt,
+                        },
+                        "proxies": json_rows,
+                    }))?
+                );
+                return Ok(0);
+            }
+
+            theme.print_header("出口代理池状态", None);
+            if tbl.is_empty() {
+                println!("  {}", theme.dim("没有匹配的代理节点"));
+            } else {
+                print!("{}", tbl.render(theme));
+            }
+            println!(
+                "{}  {}  {}  {}{}",
+                theme.dim(&format!("共 {} 个节点", proxies.len())),
+                theme.green(&format!("● 在线 {up_cnt}")),
+                theme.dim(&format!("○ 离线 {down_cnt}")),
+                if hk_cnt > 0 {
+                    theme.red(&format!("✖ 送中 {hk_cnt}"))
+                } else {
+                    theme.dim("送中 0")
+                },
+                if !up_only && down_cnt > 0 {
+                    theme.dim("   （加 --up 仅看在线节点 · --json 输出 JSON）")
+                } else {
+                    String::new()
+                }
+            );
+            Ok(0)
+        }
+        "sync-registry" => {
+            let use_ext = rest.iter().any(|a| a == "--external" || a == "--reuse");
+            let mode = if use_ext {
+                BridgeMode::External
+            } else {
+                BridgeMode::Managed
+            };
+            let settings = store.load_settings()?;
+            let path = PathBuf::from(&settings.browser_registry_path);
+            let (added, updated, warns) =
+                import_from_browser_registry(&store, &path, mode, Some(&settings.default_local_hop))?;
+            println!(
+                "已同步 {}（模式: {}）：新增 {added}，更新 {updated}",
+                path.display(),
+                mode.label()
+            );
+            for w in warns {
+                println!("  [拦截/禁用] {w}");
+            }
+            Ok(0)
+        }
+        "probe" => {
+            let key = rest
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("用法: agy-route proxy probe <名称|端口>"))?;
+            let proxies = store.list_proxies()?;
+            let node = proxies
+                .into_iter()
+                .find(|p| {
+                    p.name.eq_ignore_ascii_case(key)
+                        || p.effective_port().to_string() == *key
+                        || p.local_port.to_string() == *key
+                        || p.id == *key
+                })
+                .ok_or_else(|| anyhow::anyhow!("未找到出口节点: {key}"))?;
+            let bridge = BridgeManager::new();
+            let eff_port = node.effective_port();
+            let temp_hosted = if !is_port_listening(eff_port) {
+                bridge.ensure_node_running(&node).await?;
+                true
+            } else {
+                false
+            };
+            let res = probe_node_via_bridge(&node).await;
+            store.update_proxy_probe(&res)?;
+            if temp_hosted {
+                bridge.stop_all().await;
+            }
+            println!("[probe {} :{}] ok={} | {}", node.name, eff_port, res.ok, res.detail);
+            Ok(if res.ok { 0 } else { 1 })
+        }
+        "import" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("用法: agy-route proxy import <路径>"))?;
+            let raw = std::fs::read_to_string(path)?;
+            let hop = store.load_settings()?.default_local_hop;
+            let (added, skipped, warns) = import_proxies_from_text(&store, &raw, Some(&hop))?;
+            println!("导入出口完成：新增 {added}，跳过 {skipped}");
+            for w in warns {
+                println!("  [注意] {w}");
+            }
+            Ok(0)
+        }
+        other => bail!("未知 proxy 子命令: {other}"),
+    }
+}
+
+fn notify_gui_reload(store: &Store) {
+    let port = store
+        .load_settings()
+        .map(|s| s.control_port)
+        .unwrap_or(18920);
+    let _ = daemon_http_request(port, "POST", "/api/reload", None, 2);
+}
+
+fn cmd_bind(rest: &[String]) -> Result<i32> {
+    let acc_q = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route bind <序号|邮箱> <出口名|端口|none>"))?;
+    let proxy_q = rest
+        .get(1)
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route bind <序号|邮箱> <出口名|端口|none>"))?;
+    let store = Store::open_default()?;
+    let acc = resolve_account_query(&store, acc_q)?;
+    if proxy_q.eq_ignore_ascii_case("none") || proxy_q == "-" {
+        store.bind_account_proxy(&acc.id, None)?;
+        notify_gui_reload(&store);
+        println!("已解绑账号 {} 的出口代理", acc.email);
+        return Ok(0);
+    }
+    let proxies = store.list_proxies()?;
+    let node = proxies
+        .into_iter()
+        .find(|p| {
+            p.name.eq_ignore_ascii_case(proxy_q)
+                || p.effective_port().to_string() == *proxy_q
+                || p.local_port.to_string() == *proxy_q
+                || p.id == *proxy_q
+        })
+        .ok_or_else(|| anyhow::anyhow!("未找到出口节点: {proxy_q}"))?;
+    store.bind_account_proxy(&acc.id, Some(&node.id))?;
+    notify_gui_reload(&store);
+    println!(
+        "已绑定 {} -> {} (127.0.0.1:{})",
+        acc.email,
+        node.name,
+        node.effective_port()
+    );
+    Ok(0)
+}
+
+async fn cmd_refresh(rest: &[String]) -> Result<i32> {
+    let acc_q = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route refresh <序号|邮箱>"))?;
+    let store = Store::open_default()?;
+    let acc = resolve_account_query(&store, acc_q)?;
+    let bridge = BridgeManager::new();
+    let msg = crate::daemon::refresh_single_quota_inner(&store, &bridge, &acc.id).await?;
+    bridge.stop_all().await;
+    notify_gui_reload(&store);
+    println!("[refresh] {msg}");
+    Ok(0)
+}
+
+async fn cmd_probe_ban(rest: &[String]) -> Result<i32> {
+    let acc_q = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route probe-ban <序号|邮箱>"))?;
+    let store = Store::open_default()?;
+    let acc = resolve_account_query(&store, acc_q)?;
+    let bridge = BridgeManager::new();
+    let msg = crate::daemon::probe_single_ban_inner(&store, &bridge, &acc.id).await?;
+    bridge.stop_all().await;
+    notify_gui_reload(&store);
+    println!("[probe-ban] {msg}");
+    Ok(0)
+}
+
+fn cmd_oauth_url() -> Result<i32> {
+    let store = Store::open_default()?;
+    let port = store.load_settings().map(|s| s.control_port).unwrap_or(18920);
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth-callback");
+    let spec = crate::core::oauth::resolve_client(None);
+    let scopes = crate::core::oauth::OAUTH_SCOPES.join(" ");
+    let auth_url = url::Url::parse_with_params(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        &[
+            ("client_id", spec.client_id),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("response_type", "code"),
+            ("scope", scopes.as_str()),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+            ("include_granted_scopes", "true"),
+            ("state", "agy-route"),
+        ],
+    )?;
+    println!("{auth_url}");
+    Ok(0)
+}
+
+async fn cmd_oauth_exchange(rest: &[String]) -> Result<i32> {
+    let proxy_q = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route oauth-exchange <出口名|端口> <回调URL或code>"))?;
+    let raw_code_or_url = rest
+        .get(1)
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route oauth-exchange <出口名|端口> <回调URL或code>"))?;
+
+    let store = Store::open_default()?;
+    let ctrl_port = store.load_settings().map(|s| s.control_port).unwrap_or(18920);
+    let default_redirect = format!("http://127.0.0.1:{ctrl_port}/oauth-callback");
+
+    let (code, redirect_uri) = if raw_code_or_url.starts_with("http://") || raw_code_or_url.starts_with("https://") {
+        let parsed = url::Url::parse(raw_code_or_url)?;
+        let c = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .map(|(_, v)| v.to_string())
+            .ok_or_else(|| anyhow::anyhow!("回调 URL 中未包含 code 参数"))?;
+        let base = format!(
+            "{}://{}:{}{}",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or("127.0.0.1"),
+            parsed.port().unwrap_or(ctrl_port),
+            parsed.path()
+        );
+        (c, base)
+    } else {
+        (raw_code_or_url.trim().to_string(), default_redirect)
+    };
+
+    let proxies = store.list_proxies()?;
+    let proxy = proxies
+        .into_iter()
+        .find(|p| {
+            p.name.eq_ignore_ascii_case(proxy_q)
+                || p.effective_port().to_string() == *proxy_q
+                || p.local_port.to_string() == *proxy_q
+                || p.id == *proxy_q
+        })
+        .ok_or_else(|| anyhow::anyhow!("未找到出口节点: {proxy_q}"))?;
+
+    let bridge = BridgeManager::new();
+    let eff_port = proxy.effective_port();
+    let temp_hosted = if !is_port_listening(eff_port) {
+        bridge.ensure_node_running(&proxy).await?;
+        true
+    } else {
+        false
+    };
+
+    let token = crate::core::oauth::exchange_code_via_bridge(&code, &redirect_uri, None, eff_port).await?;
+    let userinfo = crate::core::oauth::fetch_userinfo_via_bridge(&token.access_token, eff_port).await?;
+    let now = chrono::Utc::now().timestamp();
+
+    let acc_id = if let Some(mut existing) = store.find_account_by_email(&userinfo.email)? {
+        existing.token = token;
+        existing.name = userinfo.display_name().or(existing.name);
+        existing.bound_proxy_id = Some(proxy.id.clone());
+        existing.disabled = false;
+        existing.disabled_reason = None;
+        let id = existing.id.clone();
+        store.upsert_account(&existing)?;
+        store.bind_account_proxy(&id, Some(&proxy.id))?;
+        id
+    } else {
+        let id = uuid::Uuid::new_v4().to_string();
+        let rec = crate::core::models::AccountRecord {
+            id: id.clone(),
+            email: userinfo.email.clone(),
+            name: userinfo.display_name(),
+            token,
+            bound_proxy_id: Some(proxy.id.clone()),
+            browser_profile_dir: None,
+            device_profile: crate::core::models::DeviceProfile::generate(),
+            quota: None,
+            disabled: false,
+            disabled_reason: None,
+            created_at: now,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: String::new(),
+        };
+        store.upsert_account(&rec)?;
+        store.bind_account_proxy(&id, Some(&proxy.id))?;
+        id
+    };
+
+    let quota_msg = crate::daemon::refresh_single_quota_inner(&store, &bridge, &acc_id)
+        .await
+        .unwrap_or_else(|e| format!("配额拉取待重试: {e}"));
+    if temp_hosted {
+        bridge.stop_all().await;
+    }
+    notify_gui_reload(&store);
+    println!(
+        "[oauth-ok] {} -> {} (127.0.0.1:{eff_port}) | {quota_msg}",
+        userinfo.email, proxy.name
+    );
+    Ok(0)
+}
+
+async fn cmd_add_rt(args: &[String]) -> Result<i32> {
+    let proxy_query = args
+        .first()
+        .ok_or_else(|| anyhow!("用法: agy-route add-rt <代理名|端口> <refresh_token>"))?;
+    let raw_rt = args
+        .get(1)
+        .ok_or_else(|| anyhow!("用法: agy-route add-rt <代理名|端口> <refresh_token>"))?;
+
+    let store = Store::open_default()?;
+    let proxies = store.list_proxies()?;
+    let q_lower = proxy_query.trim().to_ascii_lowercase();
+    let q_port = proxy_query.trim().trim_start_matches(':').parse::<u16>().ok();
+    let proxy = proxies
+        .into_iter()
+        .find(|p| {
+            p.id == proxy_query.trim()
+                || p.name.to_ascii_lowercase() == q_lower
+                || q_port == Some(p.local_port)
+                || q_port == Some(p.effective_port())
+        })
+        .ok_or_else(|| anyhow!("未找到匹配的出口代理: {proxy_query}"))?;
+
+    let eff_port = proxy.effective_port();
+    let already_up = crate::bridge::check_local_port_open("127.0.0.1", eff_port, 150)
+        .await
+        .is_some();
+    let bridge = BridgeManager::new();
+    let summary = crate::daemon::import_refresh_token_via_proxy_inner(
+        &store, &bridge, &proxy.id, raw_rt, None,
+    )
+    .await?;
+    if !already_up {
+        bridge.stop_all().await;
+    }
+    notify_gui_reload(&store);
+    println!("[add-rt-ok] {summary}");
+    Ok(0)
+}
+
+fn cmd_import(rest: &[String]) -> Result<i32> {
+    let p = rest
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route import <文件或目录>"))?;
+    let store = Store::open_default()?;
+    let items = parse_accounts_from_path(&PathBuf::from(p))?;
+    let (added, updated) = commit_imported_accounts(&store, items)?;
+    notify_gui_reload(&store);
+    println!("导入账号完成（仅落盘，不触发网络刷新）：新增 {added}，更新 {updated}");
+    Ok(0)
+}
+
+fn cmd_capture() -> Result<i32> {
+    let store = Store::open_default()?;
+    let item = capture_current_keyring_account()?;
+    let email = item.email.clone();
+    let (added, updated) = commit_imported_accounts(&store, vec![item])?;
+    notify_gui_reload(&store);
+    println!("已捕获当前系统 Keyring 账号 {email}（新增 {added}，更新 {updated}）");
+    Ok(0)
+}
+
+fn cmd_autostart(args: &[String]) -> Result<i32> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    match sub {
+        "on" | "enable" | "install" => {
+            let st = crate::core::autostart::set_autostart(true)?;
+            println!(
+                "已开启开机自启（静默驻留托盘）: {}",
+                st.command.unwrap_or(st.expected_command)
+            );
+            Ok(0)
+        }
+        "off" | "disable" | "remove" => {
+            let _ = crate::core::autostart::set_autostart(false)?;
+            println!("已关闭 Windows 开机自启");
+            Ok(0)
+        }
+        "status" => {
+            let st = crate::core::autostart::autostart_status();
+            if st.enabled {
+                println!(
+                    "开机自启: 已开启 | 命令: {} | 路径匹配: {}",
+                    st.command.as_deref().unwrap_or("-"),
+                    if st.path_matches { "是" } else { "否（建议重新执行 autostart on 更新路径）" }
+                );
+            } else {
+                println!("开机自启: 未开启（可执行 agy-route-cli autostart on 开启）");
+            }
+            Ok(0)
+        }
+        other => bail!("用法: agy-route autostart <on|off|status>（未知动作: {other}）"),
+    }
+}
+
+fn cmd_restore_baseline() -> Result<i32> {
+    let store = Store::open_default()?;
+    let restored = restore_baseline(&store)?;
+    if restored.is_empty() {
+        println!("未发现可恢复的基线备份");
+    } else {
+        println!("已恢复基线项目：{}", restored.join("、"));
+    }
+    Ok(0)
+}
+
+async fn cmd_browser(args: &[String]) -> Result<i32> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+
+    match sub {
+        "status" => {
+            let json_mode = has_flag(args, "--json");
+            let st = detect_camoufox(&settings, store.data_dir());
+            let accounts = store.list_accounts()?;
+            let bound_cnt = accounts
+                .iter()
+                .filter(|a| {
+                    a.browser_profile_dir
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|p| std::path::Path::new(p).is_dir())
+                        .unwrap_or(false)
+                })
+                .count();
+            let running_cnt = list_running_browser_profiles().len();
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "available": st.available,
+                        "executable": st.executable,
+                        "version": st.version,
+                        "profiles_dir": st.profiles_dir,
+                        "bound_accounts": bound_cnt,
+                        "total_accounts": accounts.len(),
+                        "running_windows": running_cnt,
+                    }))?
+                );
+                return Ok(0);
+            }
+            let theme = Theme::stdout();
+            theme.print_header("隔离浏览器 (Camoufox)", None);
+            theme.print_kv(
+                "内核状态",
+                14,
+                &if st.available {
+                    format!(
+                        "{} {}",
+                        theme.ok_badge("已就绪"),
+                        theme.dim(&format!("(v{})", st.version.as_deref().unwrap_or("未知")))
+                    )
+                } else {
+                    theme.warn_badge("未安装（可执行 `agy-route-cli browser install`）")
+                },
+            );
+            theme.print_kv("可执行文件", 14, &theme.dim(st.executable.as_deref().unwrap_or("-")));
+            theme.print_kv("Profile 目录", 14, &theme.dim(&st.profiles_dir));
+            theme.print_kv(
+                "账号绑定",
+                14,
+                &format!(
+                    "{} / {}  ·  运行中窗口 {}",
+                    theme.cyan(&bound_cnt.to_string()),
+                    accounts.len(),
+                    if running_cnt > 0 {
+                        theme.green(&running_cnt.to_string())
+                    } else {
+                        theme.dim("0")
+                    }
+                ),
+            );
+            Ok(0)
+        }
+        "install" => {
+            let hop = settings.default_local_hop.trim();
+            let proxy_opt = if hop.is_empty() { None } else { Some(hop) };
+            println!(
+                "[agy-route] 准备下载官方最新版 Camoufox 内核到 {} (代理: {})",
+                store.data_dir().join("camoufox").display(),
+                proxy_opt.unwrap_or("直连")
+            );
+            let mut last_pct: i32 = -1;
+            let (exe, ver) =
+                install_camoufox_from_github(store.data_dir(), proxy_opt, |p| {
+                    if let Some(total) = p.total_bytes.filter(|&t| t > 0) {
+                        let pct = ((p.downloaded_bytes as f64 / total as f64) * 100.0).round() as i32;
+                        if pct != last_pct && (pct % 5 == 0 || pct == 100) {
+                            last_pct = pct;
+                            println!(
+                                "  [{}] {}% ({:.1} / {:.1} MB)",
+                                p.stage,
+                                pct,
+                                p.downloaded_bytes as f64 / 1_048_576.0,
+                                total as f64 / 1_048_576.0
+                            );
+                        }
+                    } else {
+                        println!("  [{}]", p.stage);
+                    }
+                })
+                .await?;
+            println!(
+                "[agy-route] Camoufox 安装成功: {} (版本 {})",
+                exe.display(),
+                ver.as_deref().unwrap_or("未知")
+            );
+            Ok(0)
+        }
+        "sync-profiles" => {
+            let reg_path = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(&settings.browser_registry_path));
+            let rep = sync_browser_profiles_from_registry(&store, &reg_path)?;
+            notify_gui_reload(&store);
+            println!(
+                "存量 Camoufox Profile 认领完成：新绑定 {} 个，已绑定 {} 个（台账含 {} 个有效 Camoufox）",
+                rep.matched_updated, rep.already_bound, rep.total_camoufox_in_registry
+            );
+            Ok(0)
+        }
+        "bind" => {
+            let query = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: agy-route browser bind <序号|邮箱> <目录|none>"))?;
+            let dir_arg = args
+                .get(2)
+                .ok_or_else(|| anyhow!("用法: agy-route browser bind <序号|邮箱> <目录|none>"))?;
+            let acc = resolve_account_query(&store, query)?;
+            if dir_arg.eq_ignore_ascii_case("none") || dir_arg.eq_ignore_ascii_case("clear") {
+                store.bind_account_browser_profile(&acc.id, None)?;
+                notify_gui_reload(&store);
+                println!("已解绑 {} 的浏览器 Profile", acc.email);
+            } else {
+                let p = PathBuf::from(dir_arg);
+                if !p.is_dir() {
+                    bail!("指定目录不存在: {}", p.display());
+                }
+                let abs = std::fs::canonicalize(&p).unwrap_or(p);
+                let clean = abs
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .to_string();
+                store.bind_account_browser_profile(&acc.id, Some(&clean))?;
+                notify_gui_reload(&store);
+                println!("已绑定 {} -> {clean}", acc.email);
+            }
+            Ok(0)
+        }
+        "open" | "appeal" => {
+            let query = args.get(1).ok_or_else(|| {
+                anyhow!("用法: agy-route browser {sub} <序号|邮箱> [url]")
+            })?;
+            let acc = resolve_account_query(&store, query)?;
+            let proxy = resolve_bound_proxy(&store, &acc)?;
+            let eff_port = proxy.effective_port();
+            let port_alive = crate::bridge::check_local_port_open("127.0.0.1", eff_port, 150)
+                .await
+                .is_some();
+            if !port_alive {
+                eprintln!(
+                    "[提示] 本地代理端口 127.0.0.1:{eff_port} ({}) 当前未监听，请保持 agy-route 桌面端在后台运行以守护代理出口。",
+                    proxy.name
+                );
+            }
+            let target_url = if sub == "appeal" {
+                Some(APPEAL_URL)
+            } else {
+                args.get(2).map(|s| s.as_str())
+            };
+            let outcome = crate::core::browser::launch_account_browser(
+                &store, &settings, &acc, &proxy, eff_port, target_url,
+            )?;
+            notify_gui_reload(&store);
+            let mode_str = if outcome.reused_running {
+                "复用运行中窗口"
+            } else if outcome.created_profile {
+                "新建并启动"
+            } else {
+                "冷启动"
+            };
+            println!(
+                "[{mode_str}] {} -> 127.0.0.1:{} ({}) | Profile: {}",
+                acc.email,
+                outcome.local_port,
+                proxy.name,
+                outcome.profile_dir.display()
+            );
+            Ok(0)
+        }
+        "verify" => {
+            let query = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: agy-route browser verify <序号|邮箱>"))?;
+            let acc = resolve_account_query(&store, query)?;
+            let proxy = resolve_bound_proxy(&store, &acc)?;
+            let eff_port = proxy.effective_port();
+            let port_already_up = crate::bridge::check_local_port_open("127.0.0.1", eff_port, 150)
+                .await
+                .is_some();
+            let bridge = BridgeManager::new();
+            let msg = crate::daemon::verify_account_in_browser_inner(&store, &bridge, &acc.id).await?;
+            if !port_already_up {
+                bridge.stop_all().await;
+                eprintln!(
+                    "[提示] 已完成验证链接拉取并启动浏览器，但 127.0.0.1:{eff_port} 非后台常驻端口，请打开 agy-route 桌面端守护代理后再在浏览器操作。"
+                );
+            }
+            notify_gui_reload(&store);
+            println!("{msg}");
+            Ok(0)
+        }
+        other => bail!(
+            "未知 browser 子命令: {other}（支持 status / sync-profiles / open / verify / appeal / bind）"
+        ),
+    }
+}

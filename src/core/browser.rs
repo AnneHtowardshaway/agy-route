@@ -1,0 +1,1118 @@
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use rand::Rng;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use crate::core::models::{AccountRecord, AppSettings, CamoufoxStatus, ProxyNode};
+use crate::core::storage::Store;
+
+/// Antigravity 账号申诉入口（与官方保持一致）。
+pub const APPEAL_URL: &str = "https://antigravity.google.com/appeal";
+const CAMOUFOX_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/daijro/camoufox/releases/latest";
+
+const DEFAULT_FIREFOX_MAJOR: u32 = 135;
+const CAMOU_ENV_CHUNK_BYTES: usize = 2000;
+
+const WINDOWS_FONT_SUBSET: &[&str] = &[
+    "Arial",
+    "Calibri",
+    "Cambria",
+    "Cambria Math",
+    "Candara",
+    "Comic Sans MS",
+    "Consolas",
+    "Constantia",
+    "Corbel",
+    "Courier New",
+    "Ebrima",
+    "Franklin Gothic Medium",
+    "Gabriola",
+    "Gadugi",
+    "Georgia",
+    "Impact",
+    "Javanese Text",
+    "Leelawadee UI",
+    "Lucida Console",
+    "Lucida Sans Unicode",
+    "Malgun Gothic",
+    "Marlett",
+    "Microsoft Himalaya",
+    "Microsoft JhengHei",
+    "Microsoft New Tai Lue",
+    "Microsoft PhagsPa",
+    "Microsoft Sans Serif",
+    "Microsoft Tai Le",
+    "Microsoft YaHei",
+    "Microsoft Yi Baiti",
+    "MingLiU-ExtB",
+    "Mongolian Baiti",
+    "MS Gothic",
+    "MV Boli",
+    "Myanmar Text",
+    "Nirmala UI",
+    "Palatino Linotype",
+    "Segoe Print",
+    "Segoe Script",
+    "Segoe UI",
+    "Segoe UI Emoji",
+    "Segoe UI Historic",
+    "Segoe UI Symbol",
+    "SimSun",
+    "Sitka",
+    "Sylfaen",
+    "Symbol",
+    "Tahoma",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+    "Webdings",
+    "Wingdings",
+    "Yu Gothic",
+];
+
+#[derive(Clone, Debug)]
+pub struct BrowserLaunchOutcome {
+    pub profile_dir: PathBuf,
+    pub local_port: u16,
+    pub reused_running: bool,
+    pub created_profile: bool,
+    pub target_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProfileSyncReport {
+    pub matched_updated: usize,
+    pub already_bound: usize,
+    pub total_camoufox_in_registry: usize,
+}
+
+#[derive(Deserialize)]
+struct CamoufoxVersionJson {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    release: Option<String>,
+}
+
+/// 解析默认新建 Profile 的父目录：优先使用用户设置，否则落盘在 `<data_dir>/browser-profiles`。
+pub fn resolve_profiles_root(settings: &AppSettings, data_dir: &Path) -> PathBuf {
+    let configured = settings.browser_profiles_dir.trim();
+    if !configured.is_empty() {
+        return PathBuf::from(configured);
+    }
+    data_dir.join("browser-profiles")
+}
+
+/// 按优先级探测本机 Camoufox 可执行文件及版本信息。
+pub fn detect_camoufox(settings: &AppSettings, data_dir: &Path) -> CamoufoxStatus {
+    let profiles_dir = resolve_profiles_root(settings, data_dir)
+        .display()
+        .to_string();
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let configured = settings.camoufox_executable.trim();
+    if !configured.is_empty() {
+        candidates.push(PathBuf::from(configured));
+    }
+
+    if let Some(local_data) = dirs::data_local_dir() {
+        candidates.push(
+            local_data
+                .join("camoufox")
+                .join("camoufox")
+                .join("Cache")
+                .join(camoufox_bin_name()),
+        );
+    }
+    candidates.push(data_dir.join("camoufox").join(camoufox_bin_name()));
+
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            candidates.push(dir.join(camoufox_bin_name()));
+        }
+    }
+
+    for exe in candidates {
+        if exe.is_file() {
+            let version = read_camoufox_version(&exe);
+            return CamoufoxStatus {
+                available: true,
+                executable: Some(exe.display().to_string()),
+                version,
+                profiles_dir,
+            };
+        }
+    }
+
+    CamoufoxStatus {
+        available: false,
+        executable: None,
+        version: None,
+        profiles_dir,
+    }
+}
+
+fn camoufox_bin_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "camoufox.exe"
+    }
+    #[cfg(not(windows))]
+    {
+        "camoufox"
+    }
+}
+
+fn read_camoufox_version(exe: &Path) -> Option<String> {
+    let ver_path = exe.parent()?.join("version.json");
+    let raw = std::fs::read_to_string(ver_path).ok()?;
+    let parsed: CamoufoxVersionJson = serde_json::from_str(&raw).ok()?;
+    match (parsed.version, parsed.release) {
+        (Some(v), Some(r)) if !v.trim().is_empty() && !r.trim().is_empty() => {
+            Some(format!("{} ({})", v.trim(), r.trim()))
+        }
+        (Some(v), _) if !v.trim().is_empty() => Some(v.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn parse_firefox_major(version_str: Option<&str>) -> u32 {
+    version_str
+        .and_then(|s| s.split(['.', ' ']).next())
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&v| (100..=250).contains(&v))
+        .unwrap_or(DEFAULT_FIREFOX_MAJOR)
+}
+
+fn country_defaults(country_code: Option<&str>) -> (&'static str, &'static str) {
+    let cc = country_code.unwrap_or("US").trim().to_ascii_uppercase();
+    match cc.as_str() {
+        "GB" | "UK" => ("en-GB", "Europe/London"),
+        "DE" => ("de-DE", "Europe/Berlin"),
+        "NL" => ("nl-NL", "Europe/Amsterdam"),
+        "ES" => ("es-ES", "Europe/Madrid"),
+        "FR" => ("fr-FR", "Europe/Paris"),
+        "IT" => ("it-IT", "Europe/Rome"),
+        "CH" => ("de-CH", "Europe/Zurich"),
+        "SE" => ("sv-SE", "Europe/Stockholm"),
+        "NO" => ("nb-NO", "Europe/Oslo"),
+        "FI" => ("fi-FI", "Europe/Helsinki"),
+        "IE" => ("en-IE", "Europe/Dublin"),
+        "PL" => ("pl-PL", "Europe/Warsaw"),
+        "JP" => ("ja-JP", "Asia/Tokyo"),
+        "KR" => ("ko-KR", "Asia/Seoul"),
+        "SG" => ("en-SG", "Asia/Singapore"),
+        "TW" => ("zh-TW", "Asia/Taipei"),
+        "HK" => ("zh-HK", "Asia/Hong_Kong"),
+        "CA" => ("en-CA", "America/Toronto"),
+        "AU" => ("en-AU", "Australia/Sydney"),
+        "IN" => ("en-IN", "Asia/Kolkata"),
+        "BR" => ("pt-BR", "America/Sao_Paulo"),
+        _ => ("en-US", "America/New_York"),
+    }
+}
+
+/// 生成标准兼容的 `camoufox-fingerprint.json` 指纹配置对象。
+pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) -> Value {
+    let (locale, timezone) = country_defaults(country_code);
+    let mut parts = locale.split('-');
+    let lang = parts.next().unwrap_or("en").to_ascii_lowercase();
+    let region = parts.next().map(|r| r.to_ascii_uppercase());
+
+    let locales = match &region {
+        Some(_) => vec![locale.to_string(), lang.clone()],
+        None => vec![locale.to_string()],
+    };
+    let accept_lang = match &region {
+        Some(_) => format!("{locale},{lang};q=0.9"),
+        None => locale.to_string(),
+    };
+    let ua = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{ff_major}.0) Gecko/20100101 Firefox/{ff_major}.0"
+    );
+
+    let mut rng = rand::thread_rng();
+    let cores = [8u32, 12, 16][rng.gen_range(0..3)];
+    let spacing_seed: u32 = rng.gen_range(1..0x7fff_ffff);
+
+    let mut cfg = Map::new();
+    cfg.insert("navigator.userAgent".into(), json!(ua));
+    cfg.insert("navigator.appCodeName".into(), json!("Mozilla"));
+    cfg.insert("navigator.appName".into(), json!("Netscape"));
+    cfg.insert("navigator.appVersion".into(), json!("5.0 (Windows)"));
+    cfg.insert("navigator.oscpu".into(), json!("Windows NT 10.0; Win64; x64"));
+    cfg.insert("navigator.platform".into(), json!("Win32"));
+    cfg.insert("navigator.hardwareConcurrency".into(), json!(cores));
+    cfg.insert("navigator.product".into(), json!("Gecko"));
+    cfg.insert("navigator.maxTouchPoints".into(), json!(0));
+    cfg.insert("navigator.doNotTrack".into(), json!("unspecified"));
+    cfg.insert("navigator.globalPrivacyControl".into(), json!(false));
+    cfg.insert("navigator.language".into(), json!(locale));
+    cfg.insert("navigator.languages".into(), json!(locales));
+    cfg.insert("headers.User-Agent".into(), json!(ua));
+    cfg.insert("headers.Accept-Language".into(), json!(accept_lang));
+    cfg.insert("headers.Accept-Encoding".into(), json!("gzip, deflate, br, zstd"));
+    cfg.insert("locale:language".into(), json!(lang));
+    if let Some(reg) = region {
+        cfg.insert("locale:region".into(), json!(reg));
+    }
+    cfg.insert("locale:all".into(), json!(locales.join(", ")));
+    cfg.insert("timezone".into(), json!(timezone));
+    cfg.insert("allowMainWorld".into(), json!(true));
+    cfg.insert("fonts".into(), json!(WINDOWS_FONT_SUBSET));
+    cfg.insert("fonts:spacing_seed".into(), json!(spacing_seed));
+
+    json!({
+        "firefox_version": ff_major,
+        "locale": locale,
+        "timezone": timezone,
+        "config": Value::Object(cfg),
+    })
+}
+
+/// 若 Profile 目录内已有 `camoufox-fingerprint.json` 则原样读取，否则按出口国家生成并持久化。
+pub fn ensure_fingerprint_file(
+    profile_dir: &Path,
+    country_code: Option<&str>,
+    ff_major: u32,
+) -> Result<Value> {
+    std::fs::create_dir_all(profile_dir)
+        .with_context(|| format!("创建 Profile 目录失败: {}", profile_dir.display()))?;
+    let fp_path = profile_dir.join("camoufox-fingerprint.json");
+    if fp_path.is_file() {
+        let raw = std::fs::read_to_string(&fp_path)
+            .with_context(|| format!("读取指纹文件失败: {}", fp_path.display()))?;
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+            return Ok(parsed);
+        }
+    }
+    let fp = generate_camoufox_fingerprint(country_code, ff_major);
+    let body = serde_json::to_string_pretty(&fp)?;
+    std::fs::write(&fp_path, body)
+        .with_context(|| format!("写入指纹文件失败: {}", fp_path.display()))?;
+    Ok(fp)
+}
+
+/// 写入 Camoufox `user.js`：强制走账号绑定端口的 SOCKS5 + 远程 DNS，并显式放行 localhost 以保障 OAuth 回调。
+pub fn write_camoufox_user_js(profile_dir: &Path, socks_port: u16) -> Result<()> {
+    std::fs::create_dir_all(profile_dir)
+        .with_context(|| format!("创建 Profile 目录失败: {}", profile_dir.display()))?;
+
+    let lines = [
+        "// agy-route managed Camoufox preferences",
+        "user_pref(\"remote.active-protocols\", 1);",
+        "user_pref(\"devtools.chrome.enabled\", true);",
+        "user_pref(\"devtools.debugger.remote-enabled\", true);",
+        "user_pref(\"browser.shell.checkDefaultBrowser\", false);",
+        "user_pref(\"network.dns.disableIPv6\", false);",
+        "user_pref(\"keyword.enabled\", true);",
+        "user_pref(\"browser.startup.page\", 1);",
+        "user_pref(\"browser.startup.homepage\", \"about:home\");",
+        "user_pref(\"browser.newtabpage.enabled\", true);",
+        "user_pref(\"browser.toolbars.bookmarks.visibility\", \"always\");",
+        "user_pref(\"browser.sessionhistory.max_entries\", 50);",
+        "user_pref(\"browser.sessionstore.max_tabs_undo\", 10);",
+        "user_pref(\"network.proxy.type\", 1);",
+        "user_pref(\"network.proxy.http\", \"\");",
+        "user_pref(\"network.proxy.http_port\", 0);",
+        "user_pref(\"network.proxy.ssl\", \"\");",
+        "user_pref(\"network.proxy.ssl_port\", 0);",
+        "user_pref(\"network.proxy.socks\", \"127.0.0.1\");",
+        &format!("user_pref(\"network.proxy.socks_port\", {socks_port});"),
+        "user_pref(\"network.proxy.socks_version\", 5);",
+        "user_pref(\"network.proxy.socks_remote_dns\", true);",
+        "user_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1, ::1\");",
+        "user_pref(\"network.proxy.allow_hijacking_localhost\", false);",
+        "user_pref(\"media.peerconnection.enabled\", false);",
+        "user_pref(\"network.trr.mode\", 5);",
+        "user_pref(\"network.http.http3.enabled\", false);",
+    ];
+
+    let mut content = lines.join("\n");
+    content.push('\n');
+    std::fs::write(profile_dir.join("user.js"), content)
+        .with_context(|| format!("写入 user.js 失败: {}", profile_dir.display()))?;
+    Ok(())
+}
+
+/// 将 Camoufox config 对象剥离有头模式下干扰缩放的窗口锁字段后，按 UTF-8 安全边界拆分为 `CAMOU_CONFIG_1..N`。
+pub fn build_camou_config_chunks(saved_fp: &Value) -> Result<Vec<(String, String)>> {
+    let raw_cfg = saved_fp.get("config").unwrap_or(saved_fp);
+    let mut clean = raw_cfg
+        .as_object()
+        .cloned()
+        .ok_or_else(|| anyhow!("camoufox-fingerprint.json 缺少有效的 config 对象"))?;
+
+    clean.retain(|k, _| {
+        !k.starts_with("window.") && !k.starts_with("screen.") && k != "showcursor"
+    });
+
+    let encoded = serde_json::to_string(&Value::Object(clean))?;
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut idx = 1usize;
+
+    while start < encoded.len() {
+        let mut end = (start + CAMOU_ENV_CHUNK_BYTES).min(encoded.len());
+        while end < encoded.len() && !encoded.is_char_boundary(end) {
+            end -= 1;
+        }
+        chunks.push((format!("CAMOU_CONFIG_{idx}"), encoded[start..end].to_string()));
+        start = end;
+        idx += 1;
+    }
+
+    Ok(chunks)
+}
+
+fn normalize_path_key(p: &Path) -> String {
+    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    s.trim_start_matches(r"\\?\")
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+/// 供 UI 匹配运行中浏览器窗口的 Profile 路径归一化键。
+pub fn normalize_profile_dir_key(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    normalize_path_key(Path::new(trimmed))
+}
+
+/// 扫描当前运行中的全部 Camoufox / Firefox 进程，返回正在使用的归一化 Profile 目录集合。
+pub fn list_running_browser_profiles() -> HashSet<String> {
+    let mut running = HashSet::new();
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+
+    for proc in sys.processes().values() {
+        let name = proc.name().to_string_lossy().to_ascii_lowercase();
+        if !name.contains("camoufox") && !name.contains("firefox") {
+            continue;
+        }
+        let args: Vec<String> = proc
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        for (idx, arg) in args.iter().enumerate() {
+            if arg.eq_ignore_ascii_case("-profile") || arg.eq_ignore_ascii_case("--profile") {
+                if let Some(next) = args.get(idx + 1) {
+                    let key = normalize_profile_dir_key(next);
+                    if !key.is_empty() {
+                        running.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    running
+}
+
+/// 检查指定 Profile 目录当前是否已有存活的 Camoufox 进程在使用。
+pub fn is_profile_running(profile_dir: &Path) -> bool {
+    let target = normalize_path_key(profile_dir);
+    if target.is_empty() {
+        return false;
+    }
+    list_running_browser_profiles().contains(&target)
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let clipped: String = trimmed.chars().take(28).collect();
+    if clipped.is_empty() {
+        "profile".to_string()
+    } else {
+        clipped
+    }
+}
+
+/// 为指定账号准备（或新建）隔离浏览器 Profile 目录。返回 `(profile_dir, created_new)`。
+pub fn ensure_account_profile(
+    store: &Store,
+    settings: &AppSettings,
+    account: &AccountRecord,
+    proxy: &ProxyNode,
+    ff_major: u32,
+) -> Result<(PathBuf, bool)> {
+    if let Some(existing) = account
+        .browser_profile_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = PathBuf::from(existing);
+        if p.is_dir() {
+            ensure_fingerprint_file(&p, proxy.country_code.as_deref(), ff_major)?;
+            return Ok((p, false));
+        }
+    }
+
+    let root = resolve_profiles_root(settings, store.data_dir());
+    let local_part = account.email.split('@').next().unwrap_or("account");
+    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+    let dir_name = format!("{}-cfx-{short_id}", sanitize_slug(local_part));
+    let profile_dir = root.join(dir_name);
+    ensure_fingerprint_file(&profile_dir, proxy.country_code.as_deref(), ff_major)?;
+    store.bind_account_browser_profile(&account.id, Some(&profile_dir.display().to_string()))?;
+    Ok((profile_dir, true))
+}
+
+/// 为 OAuth 新增账号准备独立隔离浏览器 Profile 目录（授权成功后直接绑定到新账号，无需移动文件）。
+pub fn create_oauth_profile(
+    settings: &AppSettings,
+    data_dir: &Path,
+    proxy: &ProxyNode,
+) -> Result<PathBuf> {
+    let status = detect_camoufox(settings, data_dir);
+    let ff_major = parse_firefox_major(status.version.as_deref());
+    let root = resolve_profiles_root(settings, data_dir);
+    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+    let dir_name = format!("{}-cfx-{short_id}", sanitize_slug(&proxy.name));
+    let profile_dir = root.join(dir_name);
+    ensure_fingerprint_file(&profile_dir, proxy.country_code.as_deref(), ff_major)?;
+    Ok(profile_dir)
+}
+
+/// 底层启动 Camoufox 实例（若该 Profile 已在运行则复用当前窗口开新标签页，避免锁冲突）。
+pub fn launch_camoufox_profile(
+    settings: &AppSettings,
+    data_dir: &Path,
+    profile_dir: &Path,
+    country_code: Option<&str>,
+    socks_port: u16,
+    target_url: Option<&str>,
+) -> Result<BrowserLaunchOutcome> {
+    let status = detect_camoufox(settings, data_dir);
+    let exe_str = status.executable.ok_or_else(|| {
+        anyhow!(
+            "未检测到 Camoufox 内核（camoufox.exe）。请先在设置页指定路径，或安装 Camoufox 后重试"
+        )
+    })?;
+    let exe_path = PathBuf::from(&exe_str);
+    let ff_major = parse_firefox_major(status.version.as_deref());
+    let abs_dir = std::fs::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
+    let abs_dir_clean = PathBuf::from(
+        abs_dir
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string(),
+    );
+
+    let fp = ensure_fingerprint_file(&abs_dir_clean, country_code, ff_major)?;
+    let url_clean = target_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+fn read_user_js_socks_port(profile_dir: &Path) -> Option<u16> {
+    let raw = std::fs::read_to_string(profile_dir.join("user.js")).ok()?;
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("user_pref(\"network.proxy.socks_port\"") {
+            let digits: String = rest
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(port) = digits.parse::<u16>() {
+                return Some(port);
+            }
+        }
+    }
+    None
+}
+
+    if is_profile_running(&abs_dir_clean) {
+        match read_user_js_socks_port(&abs_dir_clean) {
+            Some(existing_port) if existing_port == socks_port => {}
+            Some(existing_port) => {
+                bail!(
+                    "该隔离窗口仍在运行并绑定旧代理端口 :{existing_port}，与当前目标出口 :{socks_port} 不一致；请先关闭该 Camoufox 窗口后再重新打开以防出口串号"
+                );
+            }
+            None => {
+                bail!(
+                    "该隔离窗口仍在运行，但无法核验其当前绑定的代理端口（user.js 缺失或异常）；请先关闭该 Camoufox 窗口后再重新打开以防出口泄漏"
+                );
+            }
+        }
+        let mut cmd = Command::new(&exe_path);
+        cmd.arg("-profile").arg(&abs_dir_clean);
+        if let Some(ref u) = url_clean {
+            cmd.arg("-new-tab").arg(u);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .with_context(|| format!("向运行中的 Camoufox 窗口发送打开指令失败: {}", exe_path.display()))?;
+        return Ok(BrowserLaunchOutcome {
+            profile_dir: abs_dir_clean,
+            local_port: socks_port,
+            reused_running: true,
+            created_profile: false,
+            target_url: url_clean,
+        });
+    }
+
+    // 冷启动：先写入当前绑定出口的 SOCKS5 代理配置并清理残留锁文件
+    write_camoufox_user_js(&abs_dir_clean, socks_port)?;
+    for lock_name in ["parent.lock", "lock", ".parentlock"] {
+        let _ = std::fs::remove_file(abs_dir_clean.join(lock_name));
+    }
+
+    let chunks = build_camou_config_chunks(&fp)?;
+    let mut cmd = Command::new(&exe_path);
+    cmd.arg("-no-remote")
+        .arg("-profile")
+        .arg(&abs_dir_clean);
+    if let Some(ref u) = url_clean {
+        cmd.arg(u);
+    }
+
+    // 清理可能继承的旧 CAMOU_CONFIG_*，注入当前 Profile 指纹分片
+    for (k, _) in std::env::vars() {
+        if k.starts_with("CAMOU_CONFIG_") {
+            cmd.env_remove(k);
+        }
+    }
+    for (k, v) in chunks {
+        cmd.env(k, v);
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .with_context(|| format!("启动 Camoufox 失败: {}", exe_path.display()))?;
+
+    Ok(BrowserLaunchOutcome {
+        profile_dir: abs_dir_clean,
+        local_port: socks_port,
+        reused_running: false,
+        created_profile: false,
+        target_url: url_clean,
+    })
+}
+
+/// 为已收录账号执行 Fail-Closed 同出口启动 Camoufox。
+pub fn launch_account_browser(
+    store: &Store,
+    settings: &AppSettings,
+    account: &AccountRecord,
+    proxy: &ProxyNode,
+    socks_port: u16,
+    target_url: Option<&str>,
+) -> Result<BrowserLaunchOutcome> {
+    if !proxy.enabled {
+        bail!("账号绑定出口 {} 已被禁用，已阻止打开浏览器（Fail-Closed）", proxy.name);
+    }
+    if proxy.hk_redirected == Some(true) {
+        bail!("账号绑定出口 {} 已标记送中，已阻止打开浏览器（Fail-Closed）", proxy.name);
+    }
+
+    let status = detect_camoufox(settings, store.data_dir());
+    let ff_major = parse_firefox_major(status.version.as_deref());
+    let (profile_dir, created) =
+        ensure_account_profile(store, settings, account, proxy, ff_major)?;
+    let mut outcome = launch_camoufox_profile(
+        settings,
+        store.data_dir(),
+        &profile_dir,
+        proxy.country_code.as_deref(),
+        socks_port,
+        target_url,
+    )?;
+    outcome.created_profile = created;
+    Ok(outcome)
+}
+
+/// 邮箱归一化（含 Gmail 点号与 `+tag` 忽略规则，用于精准匹配存量浏览器 Profile）。
+pub fn normalize_email_for_match(email: &str) -> String {
+    let lower = email.trim().to_ascii_lowercase();
+    let Some((user, domain)) = lower.split_once('@') else {
+        return lower;
+    };
+    if domain == "gmail.com" || domain == "googlemail.com" {
+        let base = user.split('+').next().unwrap_or(user).replace('.', "");
+        format!("{base}@gmail.com")
+    } else {
+        lower
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryProfilesFile {
+    #[serde(default)]
+    profiles: HashMap<String, RegistryProfileEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryProfileEntry {
+    #[serde(default)]
+    engine: String,
+    #[serde(default)]
+    user_data_dir: String,
+    #[serde(default)]
+    account: Option<RegistryProfileAccount>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryProfileAccount {
+    #[serde(default)]
+    email: Option<String>,
+}
+
+/// 从外部浏览器注册表 JSON（`registry.json`）批量认领存量 Camoufox 登录态 Profile。
+/// 优先精确匹配邮箱，其次按 Gmail 点号归一化匹配；已有有效绑定目录的账号不会被覆盖。
+pub fn sync_browser_profiles_from_registry(
+    store: &Store,
+    registry_path: &Path,
+) -> Result<ProfileSyncReport> {
+    let raw = std::fs::read_to_string(registry_path)
+        .with_context(|| format!("读取浏览器台账失败: {}", registry_path.display()))?;
+    sync_browser_profiles_from_str(store, &raw)
+}
+
+pub fn sync_browser_profiles_from_str(store: &Store, raw: &str) -> Result<ProfileSyncReport> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    let reg: RegistryProfilesFile =
+        serde_json::from_str(trimmed).context("解析浏览器 Profile 台账 JSON 失败")?;
+
+    let mut exact_map: HashMap<String, String> = HashMap::new();
+    let mut norm_map: HashMap<String, String> = HashMap::new();
+    let mut total_camoufox = 0usize;
+
+    for entry in reg.profiles.values() {
+        if !entry.engine.eq_ignore_ascii_case("camoufox") {
+            continue;
+        }
+        let dir = entry.user_data_dir.trim();
+        if dir.is_empty() || !Path::new(dir).is_dir() {
+            continue;
+        }
+        total_camoufox += 1;
+        if let Some(email) = entry
+            .account
+            .as_ref()
+            .and_then(|a| a.email.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            exact_map.insert(email.to_ascii_lowercase(), dir.to_string());
+            norm_map.insert(normalize_email_for_match(email), dir.to_string());
+        }
+    }
+
+    let accounts = store.list_accounts()?;
+    let mut matched_updated = 0usize;
+    let mut already_bound = 0usize;
+
+    for acc in accounts {
+        if let Some(cur) = acc
+            .browser_profile_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if Path::new(cur).is_dir() {
+                already_bound += 1;
+                continue;
+            }
+        }
+        let lower = acc.email.trim().to_ascii_lowercase();
+        let norm = normalize_email_for_match(&acc.email);
+        if let Some(dir) = exact_map.get(&lower).or_else(|| norm_map.get(&norm)) {
+            store.bind_account_browser_profile(&acc.id, Some(dir))?;
+            matched_updated += 1;
+        }
+    }
+
+    Ok(ProfileSyncReport {
+        matched_updated,
+        already_bound,
+        total_camoufox_in_registry: total_camoufox,
+    })
+}
+
+/// 在线下载安装 Camoufox 内核的实时进度回报。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CamoufoxInstallProgress {
+    pub active: bool,
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseResponse {
+    tag_name: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
+}
+
+fn select_windows_camoufox_asset(assets: &[GithubReleaseAsset]) -> Option<GithubReleaseAsset> {
+    assets
+        .iter()
+        .find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.ends_with(".zip") && lower.contains("win") && lower.contains("x86_64")
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                lower.ends_with(".zip") && lower.contains("win")
+            })
+        })
+        .cloned()
+}
+
+fn format_download_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("socks5h://{trimmed}"))
+    }
+}
+
+fn find_camoufox_root_in_dir(dir: &Path) -> Option<PathBuf> {
+    if dir.join(camoufox_bin_name()).is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() && p.join(camoufox_bin_name()).is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    std::fs::create_dir_all(dest_dir)?;
+
+    // 优先使用 Windows 10/11 原生内置 tar.exe（极速、免加载 .NET/PowerShell）
+    let tar_res = Command::new("tar.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .arg("-xf")
+        .arg(zip_path)
+        .arg("-C")
+        .arg(dest_dir)
+        .output();
+    if let Ok(out) = tar_res {
+        if out.status.success() {
+            return Ok(());
+        }
+    }
+
+    // 回退 PowerShell Expand-Archive
+    let ps = "Expand-Archive -LiteralPath $env:AGY_ZIP -DestinationPath $env:AGY_DEST -Force";
+    let out = Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("AGY_ZIP", zip_path)
+        .env("AGY_DEST", dest_dir)
+        .output()
+        .context("调用系统解压命令失败")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("解压 Camoufox ZIP 失败: {}", err.trim());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn extract_zip_archive(_zip_path: &Path, _dest_dir: &Path) -> Result<()> {
+    bail!("当前仅支持 Windows 平台在线安装 Camoufox")
+}
+
+/// 纯 Rust 在线下载并安装官方最新版 Camoufox Windows 独立内核至 `<data_dir>/camoufox/`，零 Python/Node 依赖。
+pub async fn install_camoufox_from_github<F>(
+    data_dir: &Path,
+    proxy_url_opt: Option<&str>,
+    mut on_progress: F,
+) -> Result<(PathBuf, Option<String>)>
+where
+    F: FnMut(CamoufoxInstallProgress),
+{
+    let mut client_builder = reqwest::Client::builder()
+        .user_agent("agy-route/0.1 (Windows NT 10.0; Win64; x64)")
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(600));
+
+    if let Some(proxy_url) = proxy_url_opt.and_then(format_download_proxy_url) {
+        let proxy = reqwest::Proxy::all(&proxy_url)
+            .with_context(|| format!("无效下载代理地址: {proxy_url}"))?;
+        client_builder = client_builder.proxy(proxy);
+    }
+    let client = client_builder.build()?;
+
+    on_progress(CamoufoxInstallProgress {
+        active: true,
+        stage: "正在查询 Camoufox 最新官方版本…".into(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        version: None,
+    });
+
+    let release: GithubReleaseResponse = client
+        .get(CAMOUFOX_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("请求 GitHub Camoufox Releases 失败（如需代理请在设置页配置本机前置跳板）")?
+        .error_for_status()
+        .context("GitHub Releases API 返回错误状态")?
+        .json()
+        .await
+        .context("解析 Camoufox Release 元数据失败")?;
+
+    let asset = select_windows_camoufox_asset(&release.assets)
+        .ok_or_else(|| anyhow!("在 Camoufox 最新 Release 中未找到 Windows x86_64 ZIP 包"))?;
+    let dl_url_lower = asset.browser_download_url.trim().to_ascii_lowercase();
+    if !(dl_url_lower.starts_with("https://github.com/")
+        || dl_url_lower.starts_with("https://objects.githubusercontent.com/")
+        || dl_url_lower.starts_with("https://release-assets.githubusercontent.com/"))
+    {
+        bail!(
+            "安全拦截：拒绝从非 GitHub 官方 HTTPS 域下载 Camoufox ({})",
+            asset.browser_download_url
+        );
+    }
+    let tag_ver = release.tag_name.clone();
+
+    std::fs::create_dir_all(data_dir)?;
+    let part_zip = data_dir.join("camoufox-download.zip.part");
+    let _ = std::fs::remove_file(&part_zip);
+
+    on_progress(CamoufoxInstallProgress {
+        active: true,
+        stage: format!("开始下载 {}", asset.name),
+        downloaded_bytes: 0,
+        total_bytes: asset.size,
+        version: tag_ver.clone(),
+    });
+
+    let mut resp = client
+        .get(&asset.browser_download_url)
+        .send()
+        .await
+        .with_context(|| format!("下载 {} 失败", asset.name))?
+        .error_for_status()
+        .context("下载 Camoufox 压缩包返回 HTTP 错误")?;
+
+    let total_bytes = resp.content_length().or(asset.size);
+    let mut file = std::fs::File::create(&part_zip)
+        .with_context(|| format!("创建临时下载文件 {} 失败", part_zip.display()))?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_report = Instant::now();
+    while let Some(chunk) = resp.chunk().await.context("读取下载数据流中断")? {
+        file.write_all(&chunk).context("写入临时下载文件失败")?;
+        downloaded += chunk.len() as u64;
+        if last_report.elapsed() >= Duration::from_millis(220) {
+            on_progress(CamoufoxInstallProgress {
+                active: true,
+                stage: "正在下载 Camoufox 内核…".into(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                version: tag_ver.clone(),
+            });
+            last_report = Instant::now();
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    if downloaded < 10 * 1024 * 1024 {
+        let _ = std::fs::remove_file(&part_zip);
+        bail!("下载文件体积过小（仅 {downloaded} 字节），可能被网络拦截，请检查代理后重试");
+    }
+
+    on_progress(CamoufoxInstallProgress {
+        active: true,
+        stage: "下载完成，正在解压安装内核…".into(),
+        downloaded_bytes: downloaded,
+        total_bytes: Some(downloaded),
+        version: tag_ver.clone(),
+    });
+
+    let staging_dir = data_dir.join("camoufox-staging");
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    let zip_clone = part_zip.clone();
+    let staging_clone = staging_dir.clone();
+    let extract_res = tokio::task::spawn_blocking(move || extract_zip_archive(&zip_clone, &staging_clone))
+        .await
+        .map_err(|e| anyhow!("解压任务异常: {e}"))
+        .and_then(|r| r);
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = std::fs::remove_file(&part_zip);
+        return Err(e);
+    }
+
+    let extracted_root = find_camoufox_root_in_dir(&staging_dir).ok_or_else(|| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = std::fs::remove_file(&part_zip);
+        anyhow!("解压后未找到 {}", camoufox_bin_name())
+    })?;
+
+    let target_dir = data_dir.join("camoufox");
+    let backup_dir = data_dir.join("camoufox-old");
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    if target_dir.exists() {
+        std::fs::rename(&target_dir, &backup_dir).with_context(|| {
+            format!(
+                "无法替换旧 Camoufox 目录 {}（请先关闭所有已打开的 Camoufox 窗口）",
+                target_dir.display()
+            )
+        })?;
+    }
+    if let Err(e) = std::fs::rename(&extracted_root, &target_dir) {
+        if backup_dir.exists() {
+            let _ = std::fs::rename(&backup_dir, &target_dir);
+        }
+        return Err(anyhow!("安装 Camoufox 到 {} 失败: {e}", target_dir.display()));
+    }
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    let _ = std::fs::remove_file(&part_zip);
+
+    let exe_path = target_dir.join(camoufox_bin_name());
+    let detected_ver = read_camoufox_version(&exe_path).or(tag_ver);
+
+    on_progress(CamoufoxInstallProgress {
+        active: false,
+        stage: "Camoufox 内核安装完成".into(),
+        downloaded_bytes: downloaded,
+        total_bytes: Some(downloaded),
+        version: detected_ver.clone(),
+    });
+
+    Ok((exe_path, detected_ver))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_windows_camoufox_asset_picks_win_x86_64_zip() {
+        let assets = vec![
+            GithubReleaseAsset {
+                name: "camoufox-135.0.1-beta.24-lin.x86_64.zip".into(),
+                browser_download_url: "https://example.com/lin.zip".into(),
+                size: Some(90_000_000),
+            },
+            GithubReleaseAsset {
+                name: "camoufox-135.0.1-beta.24-win.x86_64.zip".into(),
+                browser_download_url: "https://example.com/win.zip".into(),
+                size: Some(95_000_000),
+            },
+            GithubReleaseAsset {
+                name: "camoufox-135.0.1-beta.24-mac.arm64.zip".into(),
+                browser_download_url: "https://example.com/mac.zip".into(),
+                size: Some(92_000_000),
+            },
+        ];
+        let picked = select_windows_camoufox_asset(&assets).unwrap();
+        assert_eq!(picked.browser_download_url, "https://example.com/win.zip");
+        assert_eq!(
+            format_download_proxy_url("127.0.0.1:7897").as_deref(),
+            Some("socks5h://127.0.0.1:7897")
+        );
+        assert_eq!(
+            format_download_proxy_url("http://127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(format_download_proxy_url("   "), None);
+    }
+
+    #[test]
+    fn gmail_dot_normalization_works() {
+        assert_eq!(
+            normalize_email_for_match("Alice.Smith+test@Gmail.com"),
+            "alicesmith@gmail.com"
+        );
+        assert_eq!(
+            normalize_email_for_match("Alice.Bob@outlook.com"),
+            "alice.bob@outlook.com"
+        );
+    }
+
+    #[test]
+    fn user_js_sets_socks5_and_bypasses_localhost_for_oauth() {
+        let tmp = std::env::temp_dir().join(format!("agy_cfx_ujs_{}", uuid::Uuid::new_v4()));
+        write_camoufox_user_js(&tmp, 10905).unwrap();
+        let raw = std::fs::read_to_string(tmp.join("user.js")).unwrap();
+        assert!(raw.contains("network.proxy.socks_port\", 10905"));
+        assert!(raw.contains("network.proxy.socks_remote_dns\", true"));
+        assert!(raw.contains("network.proxy.no_proxies_on\", \"localhost, 127.0.0.1, ::1\""));
+        assert!(raw.contains("network.proxy.allow_hijacking_localhost\", false"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn camou_config_chunks_strip_window_and_reassemble_valid_json() {
+        let mut fp = generate_camoufox_fingerprint(Some("GB"), 135);
+        fp["config"]["window.outerWidth"] = json!(1920);
+        fp["config"]["screen.width"] = json!(1920);
+        fp["config"]["showcursor"] = json!(false);
+
+        let chunks = build_camou_config_chunks(&fp).unwrap();
+        assert!(!chunks.is_empty());
+        assert_eq!(chunks[0].0, "CAMOU_CONFIG_1");
+        let joined: String = chunks.into_iter().map(|(_, v)| v).collect();
+        let parsed: Value = serde_json::from_str(&joined).unwrap();
+        assert!(parsed.get("window.outerWidth").is_none());
+        assert!(parsed.get("screen.width").is_none());
+        assert!(parsed.get("showcursor").is_none());
+        assert_eq!(parsed["timezone"], "Europe/London");
+        assert_eq!(parsed["navigator.language"], "en-GB");
+    }
+}

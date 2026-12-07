@@ -1,0 +1,595 @@
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::bridge::BridgeManager;
+use crate::core::fingerprint::{
+    clear_credential_user_scope, ensure_baseline_backup, sync_app_storage_onboarding,
+    write_agy_installation_id, write_desktop_device_profile,
+};
+use crate::core::keyring_win::{sync_file_credentials, write_and_verify_system_keyring};
+use crate::core::models::{AccountRecord, AppSettings, ProxyNode, SwitchTarget};
+use crate::core::oauth::{ensure_fresh_token_via_bridge, is_gcp_enterprise_client};
+use crate::core::process::{
+    close_desktop_processes, launch_agy_terminal_window, launch_desktop_with_proxy,
+    list_running_agy_pids, list_running_desktop_pids,
+};
+use crate::core::quota::check_ide_eligibility;
+use crate::core::storage::Store;
+use crate::core::vscdb::inject_vscdb_for_target;
+
+#[derive(Clone, Debug)]
+pub struct SwitchOptions {
+    pub target: SwitchTarget,
+    /// 切换后是否立即带代理拉起客户端（对 `agy` 弹出独立代理终端；对桌面端经 IDE 动态路由口拉起进程）
+    pub launch_after_switch: bool,
+    /// 仅对 `agy` 生效：拉起终端后是否附加 `--continue`
+    pub agy_continue: bool,
+    /// 忽略正在运行的 `agy.exe` 冲突警告继续写入
+    pub force_if_agy_running: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SwitchOutcome {
+    pub account_id: String,
+    pub email: String,
+    pub target: SwitchTarget,
+    pub proxy_name: String,
+    /// 该账号自身出口节点对应的端口（用于 `agy` CLI）
+    pub local_port: u16,
+    /// 桌面端/IDE 实际使用的免 TUN 动态路由端口（如 `18921`）
+    pub ide_router_port: Option<u16>,
+    pub token_refreshed: bool,
+    pub vscdb_updated: bool,
+    pub scope_cleared: bool,
+    pub app_storage_synced: bool,
+    pub launched: bool,
+    pub warning: Option<String>,
+}
+
+/// 严格按门禁顺序执行单账号切换事务：
+/// 1. 校验账号已绑定有效出口节点且节点启用、未送中
+/// 2. 确保出口端口在线；桌面端同时确保 IDE 动态路由口（默认 18921）常驻监听
+/// 3. 如令牌临近过期，经该专属桥接刷新 `access_token`
+/// 4. 首次接管自动留存原机基线备份（含增量补备 2.x 指纹与 app_storage）
+/// 5. Fail-Closed 关停旧客户端与 `language_server*.exe`（及检测冲突 `agy.exe`）
+/// 6. 原子切换 `18921` IDE 动态路由口指向目标账号出口并瞬断旧连接
+/// 7. 原子写入 Windows Credential Manager（含回读断言）+ 清理 `credential-user-scope` + 同步 `app_storage.json` + 全套设备指纹与 vscdb
+/// 8. 记录审计日志并按需以进程级专属免 TUN 代理拉起目标客户端
+pub async fn perform_account_switch(
+    store: &Store,
+    bridge: &BridgeManager,
+    account_id: &str,
+    opts: SwitchOptions,
+) -> Result<SwitchOutcome> {
+    let settings = store.load_settings()?;
+    let mut account = store
+        .get_account(account_id)?
+        .ok_or_else(|| anyhow!("账号不存在: {account_id}"))?;
+
+    if account.disabled {
+        bail!(
+            "账号 {} 已被禁用（{}），请先解除禁用后再切换",
+            account.email,
+            account.disabled_reason.as_deref().unwrap_or("无说明")
+        );
+    }
+
+    let proxy = resolve_bound_proxy(store, &account)?;
+    let local_port = if crate::bridge::check_local_port_open("127.0.0.1", proxy.effective_port(), 150)
+        .await
+        .is_some()
+    {
+        proxy.effective_port()
+    } else {
+        bridge.ensure_node_running(&proxy).await?
+    };
+
+    // 门禁：若存在运行中的 agy.exe 进程，防止旧 CLI 退出时回写覆盖 Keyring
+    let mut warning = None;
+    let running_agy = list_running_agy_pids();
+    if !running_agy.is_empty() {
+        if opts.target == SwitchTarget::Agy && !opts.force_if_agy_running {
+            bail!(
+                "检测到运行中的 agy.exe 进程 (PID {:?})，为防止旧会话退出时回写覆盖系统凭据，请先关闭旧终端或确认强制切换",
+                running_agy
+            );
+        }
+        warning = Some(format!(
+            "切换时存在运行中的 agy.exe (PID {:?})，请勿让旧终端覆盖凭据",
+            running_agy
+        ));
+    }
+
+    // 经专属代理确保 access_token 有效
+    let (fresh_token, token_refreshed) =
+        match ensure_fresh_token_via_bridge(&account.token, local_port).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = store.record_switch_event(
+                    &account.id,
+                    &account.email,
+                    opts.target.as_str(),
+                    Some(&proxy.id),
+                    Some(local_port),
+                    false,
+                    &format!("令牌刷新失败: {e}"),
+                );
+                return Err(e);
+            }
+        };
+
+    if token_refreshed {
+        account.token = fresh_token;
+        store.upsert_account(&account)?;
+    }
+
+    // 切号前实时做一次 loadCodeAssist + 数据面 generateContent 资格与验封门禁（在关闭旧 IDE 之前拦截，避免切入被封禁或卡登录页的账号）
+    if !opts.force_if_agy_running {
+        if let Ok(elig) = check_ide_eligibility(
+            &account.token.access_token,
+            local_port,
+            &settings.hub_user_agent(),
+        )
+        .await
+        {
+            if elig.fetched {
+                let mut snap = account.quota.clone().unwrap_or_default();
+                if elig.subscription_tier.is_some() {
+                    snap.subscription_tier = elig.subscription_tier.clone();
+                }
+                if elig.raw_tier.is_some() {
+                    snap.raw_tier = elig.raw_tier.clone();
+                }
+                if let Some(ref pid) = elig.project_id {
+                    account.token.project_id = Some(pid.clone());
+                }
+                if elig.ban_probe_status.is_some() {
+                    snap.ban_probe_status = elig.ban_probe_status.clone();
+                    snap.ban_probe_at = elig.ban_probe_at;
+                }
+                let is_ban = elig.ban_probe_status.as_deref() == Some("banned");
+                // 对 CLI (agy) 仅在数据面确认 TOS 封禁时拦截；对 Classic/IDE 在任何 ide_ineligible (含 TOS 封禁 / 需验证 / 地区受限) 时拦截
+                let should_block = if matches!(opts.target, SwitchTarget::Classic | SwitchTarget::Ide) {
+                    elig.ide_ineligible
+                } else {
+                    is_ban
+                };
+                if elig.ide_ineligible {
+                    snap.ide_ineligible = true;
+                    if is_ban {
+                        snap.is_forbidden = true;
+                        snap.validation_required = false;
+                    } else {
+                        snap.validation_required = snap.validation_required || elig.validation_required;
+                    }
+                    if elig.reason_code.is_some() {
+                        snap.ineligible_reason_code = elig.reason_code.clone();
+                    }
+                    if elig.reason_message.is_some() {
+                        snap.ineligible_reason_message = elig.reason_message.clone();
+                    }
+                    if elig.validation_url.is_some() {
+                        snap.validation_url = elig.validation_url.clone();
+                    }
+                    if elig.forbidden_body.is_some() {
+                        snap.is_forbidden = true;
+                        snap.forbidden_reason = elig.forbidden_body.clone();
+                    }
+                    account.quota = Some(snap.clone());
+                    let _ = store.upsert_account(&account);
+                    let _ = store.save_quota_snapshot(&account.id, &snap);
+
+                    if should_block {
+                        let code = elig
+                            .reason_code
+                            .as_deref()
+                            .unwrap_or("INELIGIBLE");
+                        let detail = elig
+                            .reason_message
+                            .as_deref()
+                            .unwrap_or("账号被 Google 判为不可用或封禁");
+                        let url_hint = elig
+                            .validation_url
+                            .as_deref()
+                            .map(|u| {
+                                if is_ban {
+                                    format!(" | 申诉链接: {u}")
+                                } else {
+                                    format!(" | 验证链接: {u}")
+                                }
+                            })
+                            .unwrap_or_default();
+                        let err_msg = if is_ban {
+                            format!(
+                                "已拦截切号：{} 被 Google 反重力封禁 {code}（{detail}），已标记为「TOS封禁」并保留当前环境未改动{url_hint}",
+                                account.email
+                            )
+                        } else {
+                            format!(
+                                "已拦截切 IDE：{} 被 Google 判为 {code}（{detail}），切过去会卡登录页，已保留当前 IDE 与凭据未改动{url_hint}",
+                                account.email
+                            )
+                        };
+                        let _ = store.record_switch_event(
+                            &account.id,
+                            &account.email,
+                            opts.target.as_str(),
+                            Some(&proxy.id),
+                            Some(local_port),
+                            false,
+                            &err_msg,
+                        );
+                        bail!("{err_msg}");
+                    }
+                } else if (snap.ide_ineligible || snap.is_forbidden)
+                    && (!snap.is_banned() || elig.ban_probe_status.as_deref() == Some("ok"))
+                {
+                    // 之前因出口地区或封禁标记受限，现控制面与数据面探针均已恢复正常，清除旧标记
+                    snap.ide_ineligible = false;
+                    snap.validation_required = false;
+                    snap.is_forbidden = false;
+                    snap.ineligible_reason_code = None;
+                    snap.ineligible_reason_message = None;
+                    snap.forbidden_reason = None;
+                    account.quota = Some(snap.clone());
+                    let _ = store.upsert_account(&account);
+                    let _ = store.save_quota_snapshot(&account.id, &snap);
+                } else if elig.ban_probe_status.is_some() {
+                    account.quota = Some(snap.clone());
+                    let _ = store.upsert_account(&account);
+                    let _ = store.save_quota_snapshot(&account.id, &snap);
+                }
+            }
+        }
+    }
+
+    // 首次接管留存原机基线
+    ensure_baseline_backup(store)?;
+
+    // 桌面端/IDE 切号前先 Fail-Closed 关闭 Antigravity.exe + language_server*.exe
+    if matches!(opts.target, SwitchTarget::Classic | SwitchTarget::Ide) {
+        if let Err(e) = close_desktop_processes(opts.target, 15) {
+            let _ = store.record_switch_event(
+                &account.id,
+                &account.email,
+                opts.target.as_str(),
+                Some(&proxy.id),
+                Some(local_port),
+                false,
+                &format!("关闭旧桌面进程失败: {e}"),
+            );
+            return Err(e);
+        }
+    }
+
+    // 原子更新 IDE 动态路由端口指向（如果处于守护上下文或切换桌面端，瞬断旧账号残留 TCP 连接）
+    let mut ide_router_port = None;
+    if matches!(opts.target, SwitchTarget::Classic | SwitchTarget::Ide) {
+        let router_port = if bridge.has_local_ide_router(settings.ide_router_port).await {
+            bridge
+                .set_ide_route(&account.id, &account.email, proxy.clone())
+                .await?;
+            settings.ide_router_port
+        } else if crate::bridge::check_local_port_open(
+            "127.0.0.1",
+            settings.ide_router_port,
+            120,
+        )
+        .await
+        .is_some()
+        {
+            // :18921 正由外部托盘守护托管：必须同步通知守护切换并核对返回邮箱，失败则 Fail-Closed 中止防串号
+            let body = serde_json::json!({ "account_id": account.id }).to_string();
+            let ctrl_port = settings.control_port;
+            let (status, resp_body) = tokio::task::spawn_blocking(move || {
+                crate::cli::daemon_http_request(ctrl_port, "POST", "/api/ide/route", Some(&body), 8)
+            })
+            .await
+            .context("同步外部守护 IDE 路由任务异常")??;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&resp_body).unwrap_or_else(|_| serde_json::json!({}));
+            let matched = status == 200
+                && parsed["ok"].as_bool() == Some(true)
+                && parsed["account_email"]
+                    .as_str()
+                    .is_some_and(|em| em.eq_ignore_ascii_case(&account.email));
+            if !matched {
+                let err_msg = parsed["error"]
+                    .as_str()
+                    .unwrap_or("外部守护未能确认更新 IDE 动态路由");
+                bail!(
+                    "Fail-Closed 阻断切号：外部守护托管的 127.0.0.1:{} 路由同步失败 (HTTP {status}: {err_msg})，已阻止新号走旧号出口",
+                    settings.ide_router_port
+                );
+            }
+            settings.ide_router_port
+        } else {
+            let actual = bridge
+                .ensure_ide_router_running(settings.ide_router_port)
+                .await?;
+            bridge
+                .set_ide_route(&account.id, &account.email, proxy.clone())
+                .await?;
+            actual
+        };
+        ide_router_port = Some(router_port);
+    } else if list_running_desktop_pids(SwitchTarget::Classic).is_empty()
+        && bridge.has_local_ide_router(settings.ide_router_port).await
+    {
+        let _ = bridge
+            .set_ide_route(&account.id, &account.email, proxy.clone())
+            .await;
+    }
+
+    // 跨进程互斥保护 Keyring 与 cli installation_id 写入，防止与并发 MCP 握手互相覆盖
+    let cross_keyring_lock = tokio::task::spawn_blocking(|| {
+        crate::core::keyring_win::CrossProcessKeyringLock::acquire(25_000)
+    })
+    .await
+    .context("等待跨进程 Keyring 锁任务异常")??;
+    crate::core::keyring_win::recover_stale_keyring_lease_if_any(
+        store.data_dir(),
+        cross_keyring_lock.was_abandoned(),
+    );
+
+    // 写入 Windows Credential Manager 并回读断言
+    if let Err(e) = write_and_verify_system_keyring(&account) {
+        drop(cross_keyring_lock);
+        let _ = store.record_switch_event(
+            &account.id,
+            &account.email,
+            opts.target.as_str(),
+            Some(&proxy.id),
+            Some(local_port),
+            false,
+            &format!("写入系统凭据失败: {e}"),
+        );
+        return Err(e);
+    }
+
+    let is_gcp_tos = is_gcp_enterprise_client(account.token.oauth_client_key.as_deref());
+
+    // 按目标端隔离写文件凭据、清理 credential-user-scope、同步 app_storage.json、vscdb 与全套设备指纹
+    let (vscdb_updated, scope_cleared, app_storage_synced) = match opts.target {
+        SwitchTarget::Agy => {
+            if settings.sync_agy_file_fallback {
+                sync_file_credentials(&account, false, true)?;
+            }
+            write_agy_installation_id(&account.device_profile.agy_installation_id)?;
+            // 静默切号时，若桌面端当前未运行，顺手同步桌面端状态，避免后续直接打开桌面端串号
+            if !opts.launch_after_switch
+                && list_running_desktop_pids(SwitchTarget::Classic).is_empty()
+            {
+                let _ = sync_file_credentials(&account, true, false);
+                let cleared = clear_credential_user_scope(SwitchTarget::Classic).unwrap_or(false);
+                let app_synced = sync_app_storage_onboarding(
+                    SwitchTarget::Classic,
+                    &account.email,
+                    is_gcp_tos,
+                )
+                .unwrap_or(false);
+                let _ = write_desktop_device_profile(SwitchTarget::Classic, &account.device_profile);
+                let vscdb = inject_vscdb_for_target(SwitchTarget::Classic, &account).unwrap_or(false);
+                (vscdb, cleared, app_synced)
+            } else {
+                (false, false, false)
+            }
+        }
+        SwitchTarget::Classic | SwitchTarget::Ide => {
+            sync_file_credentials(&account, true, false)?;
+            write_agy_installation_id(&account.device_profile.agy_installation_id)?;
+            let cleared = clear_credential_user_scope(opts.target)?;
+            let app_synced =
+                sync_app_storage_onboarding(opts.target, &account.email, is_gcp_tos)?;
+            write_desktop_device_profile(opts.target, &account.device_profile)?;
+            let vscdb = inject_vscdb_for_target(opts.target, &account)?;
+            (vscdb, cleared, app_synced)
+        }
+    };
+    drop(cross_keyring_lock);
+
+    // 局部更新最后使用时间（避免整行覆盖并发刷新的配额/备注/别名）
+    let now_ts = chrono::Utc::now().timestamp();
+    account.last_used_at = Some(now_ts);
+    store.touch_account_last_used(&account.id, now_ts)?;
+
+    let mut launched = false;
+    if opts.launch_after_switch {
+        match opts.target {
+            SwitchTarget::Agy => {
+                launch_agy_terminal_window(&account.email, local_port, opts.agy_continue, &settings)?;
+                launched = true;
+            }
+            SwitchTarget::Classic | SwitchTarget::Ide => {
+                let launch_port = ide_router_port.unwrap_or(settings.ide_router_port);
+                launch_desktop_with_proxy(opts.target, launch_port, &settings)?;
+                launched = true;
+            }
+        }
+    }
+
+    let msg = if let Some(rp) = ide_router_port {
+        format!(
+            "切换至 {} ({} · 动态路由 127.0.0.1:{rp} -> :{}){}{}",
+            opts.target.as_str(),
+            proxy.name,
+            local_port,
+            if scope_cleared { " · 已清 scope" } else { "" },
+            if launched { " · 已免TUN重启" } else { "" }
+        )
+    } else {
+        format!(
+            "切换至 {} ({})，本地桥接 127.0.0.1:{}{}",
+            opts.target.as_str(),
+            proxy.name,
+            local_port,
+            if launched { "，已带代理启动" } else { "" }
+        )
+    };
+    let _ = store.record_switch_event(
+        &account.id,
+        &account.email,
+        opts.target.as_str(),
+        Some(&proxy.id),
+        Some(ide_router_port.unwrap_or(local_port)),
+        true,
+        &msg,
+    );
+
+    Ok(SwitchOutcome {
+        account_id: account.id,
+        email: account.email,
+        target: opts.target,
+        proxy_name: proxy.name,
+        local_port,
+        ide_router_port,
+        token_refreshed,
+        vscdb_updated,
+        scope_cleared,
+        app_storage_synced,
+        launched,
+        warning,
+    })
+}
+
+/// 根据当前 Windows Keyring 中的激活账号自动对齐 `18921` IDE 动态路由口（启动守护与直启 IDE 时调用）。
+pub async fn sync_ide_route_to_active_account(
+    store: &Store,
+    bridge: &BridgeManager,
+) -> Result<Option<(AccountRecord, ProxyNode, u16)>> {
+    let settings = store.load_settings()?;
+    let router_port = bridge
+        .ensure_ide_router_running(settings.ide_router_port)
+        .await?;
+    let (active_email, _) = detect_active_system_state_with_store(Some(store), &settings);
+    let Some(email) = active_email else {
+        bridge.clear_ide_route().await;
+        return Ok(None);
+    };
+    let Some(acc) = store.find_account_by_email(&email)? else {
+        bridge.clear_ide_route().await;
+        return Ok(None);
+    };
+    if acc.disabled {
+        bridge.clear_ide_route().await;
+        return Ok(None);
+    }
+    match resolve_bound_proxy(store, &acc) {
+        Ok(proxy) => {
+            bridge
+                .set_ide_route(&acc.id, &acc.email, proxy.clone())
+                .await?;
+            Ok(Some((acc, proxy, router_port)))
+        }
+        Err(_) => {
+            bridge.clear_ide_route().await;
+            Ok(None)
+        }
+    }
+}
+
+pub fn resolve_bound_proxy(store: &Store, account: &AccountRecord) -> Result<ProxyNode> {
+    let proxy_id = account
+        .bound_proxy_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("账号 {} 尚未绑定专属出口代理，禁止在无隔离出口状态下操作", account.email))?;
+    let proxy = store
+        .get_proxy(proxy_id)?
+        .ok_or_else(|| anyhow!("账号 {} 绑定的出口代理 ({proxy_id}) 不存在", account.email))?;
+    if !proxy.enabled {
+        bail!("账号 {} 绑定的出口代理 {} 已被禁用", account.email, proxy.name);
+    }
+    if proxy.hk_redirected == Some(true) {
+        bail!(
+            "出口代理 {} 已被标记为 Google 送中节点，已拦截操作以保护账号安全",
+            proxy.name
+        );
+    }
+    Ok(proxy)
+}
+
+/// 辅助函数：按序号（1-based）、完整邮箱或邮箱前缀解析目标账号。
+pub fn resolve_account_query(store: &Store, query: &str) -> Result<AccountRecord> {
+    let q = query.trim();
+    if q.is_empty() {
+        bail!("请指定账号邮箱、前缀或序号");
+    }
+    let accounts = store.list_accounts()?;
+    if accounts.is_empty() {
+        bail!("当前账号库为空，请先通过 OAuth 授权或导入添加账号");
+    }
+    let lower = q.to_ascii_lowercase();
+    // 1. 优先精确匹配用户设置的终端短别名（如 a / 1 / work），避免别名 "1" 被 1-based 序号抢占
+    if let Some(by_alias) = accounts
+        .iter()
+        .find(|a| !a.cli_alias.is_empty() && a.cli_alias.eq_ignore_ascii_case(&lower))
+    {
+        return Ok(by_alias.clone());
+    }
+    // 2. 精确匹配完整邮箱或内部 ID
+    if let Some(exact) = accounts
+        .iter()
+        .find(|a| a.email.to_ascii_lowercase() == lower || a.id == q)
+    {
+        return Ok(exact.clone());
+    }
+    // 3. 按 1-based 列表序号匹配
+    if let Ok(idx) = q.parse::<usize>() {
+        if idx >= 1 && idx <= accounts.len() {
+            return Ok(accounts[idx - 1].clone());
+        }
+        bail!("序号 {idx} 超出范围 (1..={})", accounts.len());
+    }
+    let matches: Vec<&AccountRecord> = accounts
+        .iter()
+        .filter(|a| a.email.to_ascii_lowercase().starts_with(&lower))
+        .collect();
+    match matches.len() {
+        1 => Ok(matches[0].clone()),
+        0 => bail!("未找到匹配账号: {q}"),
+        _ => bail!(
+            "前缀 '{q}' 命中多个账号：{}",
+            matches
+                .iter()
+                .map(|a| a.email.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// 读取当前系统生效的 `agy` / Antigravity 账号邮箱与 `installation_id`：
+/// 1. 优先读 Keyring `id_token_email`；
+/// 2. 次选解码 Keyring `id_token` (JWT payload 中的 `email`)；
+/// 3. 再次用 Keyring `refresh_token` 在本地账号库中精确匹配反查；
+/// 4. 最后回退 `%APPDATA%\Antigravity\app_storage.json` 中的 `lastLoginUsername`。
+pub fn detect_active_system_state(settings: &AppSettings) -> (Option<String>, Option<String>) {
+    let store = Store::open_default().ok();
+    detect_active_system_state_with_store(store.as_ref(), settings)
+}
+
+pub fn detect_active_system_state_with_store(
+    store: Option<&Store>,
+    _settings: &AppSettings,
+) -> (Option<String>, Option<String>) {
+    let payload = crate::core::keyring_win::read_system_keyring().ok().flatten();
+    let mut keyring_email = payload.as_ref().and_then(|p| p.resolve_email());
+
+    if keyring_email.is_none() {
+        if let (Some(p), Some(st)) = (payload.as_ref(), store) {
+            let rt = p.token.refresh_token.trim();
+            if !rt.is_empty() {
+                if let Ok(accounts) = st.list_accounts() {
+                    if let Some(matched) = accounts
+                        .into_iter()
+                        .find(|a| a.token.refresh_token.trim() == rt)
+                    {
+                        keyring_email = Some(matched.email);
+                    }
+                }
+            }
+        }
+    }
+
+    let agy_inst = crate::core::fingerprint::read_current_agy_installation_id();
+    (keyring_email, agy_inst)
+}

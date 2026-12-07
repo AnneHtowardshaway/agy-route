@@ -1,0 +1,67 @@
+; agy-route Windows x64 User-Level Installer (Inno Setup 6)
+; Zero-UAC install to %LOCALAPPDATA%\Programs\agy-route with LZMA2 compression.
+; Build locally or in GitHub Actions:
+;   ISCC.exe /DMyAppVersion=0.1.0 /DMyOutputBase=agy-route-v0.1.0-windows-x86_64-setup installer\agy-route.iss
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+
+#ifndef MyOutputBase
+  #define MyOutputBase "agy-route-v" + MyAppVersion + "-windows-x86_64-setup"
+#endif
+
+#define MyAppName "agy-route"
+#define MyAppPublisher "weidu12123"
+#define MyAppURL "https://github.com/weidu12123/agy-route"
+#define MyAppExeName "agy-route.exe"
+
+[Setup]
+AppId={{8E9D4F2A-6C31-4B7A-9F5E-1A2B3C4D5E6F}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} v{#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\dist
+OutputBaseFilename={#MyOutputBase}
+SetupIconFile=..\assets\icons\app.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+CloseApplicationsFilter=agy-route.exe,agy-route-cli.exe
+RestartApplications=no
+LicenseFile=..\LICENSE
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut for agy-route"; GroupDescription: "Additional icons:"
+
+[Files]
+Source: "..\target\release\agy-route.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\agy-route-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\native_ui\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-agy-powertools.txt"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} (opens first-run setup wizard)"; Flags: nowait postinstall skipifsilent

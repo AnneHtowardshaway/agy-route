@@ -1,0 +1,18 @@
+use std::rc::Rc;
+
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
+use gpui_kit::*;
+
+/// 装载白色毛玻璃浅色主题（对齐 vps-switch）并根据配置切换亮/暗模式。
+pub fn install(is_dark: bool, cx: &mut App) {
+    Theme::change(ThemeMode::Light, None, cx);
+    let config: ThemeConfig =
+        serde_json::from_str(include_str!("../../assets/theme-light.json")).expect("theme json");
+    cx.global_mut::<Theme>().light_theme = Rc::new(config);
+    let mode = if is_dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, None, cx);
+}

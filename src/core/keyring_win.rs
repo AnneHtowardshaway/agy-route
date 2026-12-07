@@ -1,0 +1,538 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::core::importer::ParsedImportAccount;
+use crate::core::models::{AccountRecord, OAuthToken};
+
+pub const CRED_TARGET_NAME: &str = "gemini:antigravity";
+pub const CRED_USER_NAME: &str = "antigravity";
+const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KeyringTokenDetails {
+    pub access_token: String,
+    pub token_type: String,
+    pub refresh_token: String,
+    pub expiry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KeyringPayload {
+    pub token: KeyringTokenDetails,
+    pub auth_method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    /// Antigravity 2.37+ 用于标记“已尝试过因缺 aicode 触发自动登出”的时间戳；
+    /// 预置当前时间戳可让 2.37 的 `HasAttemptedAICodeScopeSignOut()` 判定已处理并直接降级走 CCPA，避免无 aicode 的存量账号被后台登出并清空 Keyring。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aicode_scope_sign_out_attempted_at: Option<i64>,
+}
+
+impl KeyringPayload {
+    /// 依次从顶层 `id_token_email` 或 `id_token` (JWT payload) 提取邮箱（兼容 `language_server.exe` 刷新写回后省略 `id_token_email` 的行为）。
+    pub fn resolve_email(&self) -> Option<String> {
+        if let Some(ref em) = self.id_token_email {
+            let trimmed = em.trim();
+            if trimmed.contains('@') {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Some(ref jwt) = self.id_token {
+            if let Some(em) = extract_email_from_jwt(jwt) {
+                return Some(em);
+            }
+        }
+        None
+    }
+}
+
+/// 从标准三段式 JWT (`header.payload.signature`) 中无依赖解码出 `"email"` 字段。
+pub fn extract_email_from_jwt(jwt: &str) -> Option<String> {
+    let payload_b64 = jwt.trim().split('.').nth(1)?;
+    let clean = payload_b64.trim_end_matches('=');
+    let bytes = URL_SAFE_NO_PAD
+        .decode(clean)
+        .or_else(|_| STANDARD.decode(payload_b64))
+        .ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    val.get("email")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .map(ToOwned::to_owned)
+}
+
+pub fn build_keyring_payload(account: &AccountRecord) -> KeyringPayload {
+    let expiry_secs = if account.token.expiry_timestamp > 10_000_000_000 {
+        account.token.expiry_timestamp / 1000
+    } else if account.token.expiry_timestamp > 0 {
+        account.token.expiry_timestamp
+    } else {
+        chrono::Utc::now().timestamp() + 3500
+    };
+    let dt = chrono::DateTime::from_timestamp(expiry_secs, 0).unwrap_or_else(chrono::Utc::now);
+    let expiry_str = dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+
+    KeyringPayload {
+        token: KeyringTokenDetails {
+            access_token: account.token.access_token.clone(),
+            token_type: "Bearer".to_string(),
+            refresh_token: account.token.refresh_token.clone(),
+            expiry: expiry_str,
+            expires_in: Some(3599),
+        },
+        auth_method: "consumer".to_string(),
+        id_token_email: Some(account.email.clone()),
+        id_token: account.token.id_token.clone(),
+        aicode_scope_sign_out_attempted_at: Some(chrono::Utc::now().timestamp()),
+    }
+}
+
+/// 读取当前 Windows Credential Manager 中 `gemini:antigravity` 原始 UTF-8 JSON 字符串。
+pub fn read_system_keyring_raw() -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        win_cred::read_raw(CRED_TARGET_NAME)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+/// 读取并解析当前系统 Keyring 中生效的账号凭据（自动解包可选 `go-keyring-base64:` 前缀并从 `id_token` 补齐 `id_token_email`）。
+pub fn read_system_keyring() -> Result<Option<KeyringPayload>> {
+    let Some(raw) = read_system_keyring_raw()? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    let json_text = if let Some(b64) = trimmed.strip_prefix(GO_KEYRING_B64_PREFIX) {
+        let bytes = STANDARD
+            .decode(b64.trim())
+            .context("解码 go-keyring-base64 凭据失败")?;
+        String::from_utf8(bytes).context("go-keyring-base64 载荷非 UTF-8")?
+    } else {
+        trimmed.to_string()
+    };
+    let raw_val: serde_json::Value =
+        serde_json::from_str(&json_text).context("解析 gemini:antigravity 凭据 JSON 失败")?;
+    if raw_val.get("token").is_none_or(|v| v.is_null()) {
+        return Ok(None);
+    }
+    let mut parsed: KeyringPayload =
+        serde_json::from_value(raw_val).context("解析 gemini:antigravity 凭据 JSON 失败")?;
+    if parsed.id_token_email.as_deref().unwrap_or("").trim().is_empty() {
+        parsed.id_token_email = parsed.resolve_email();
+    }
+    Ok(Some(parsed))
+}
+
+/// 将原始 JSON 写回 Windows Credential Manager（用于基线回滚）。
+pub fn write_system_keyring_raw(raw_json: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, raw_json.as_bytes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw_json;
+        bail!("仅支持 Windows Credential Manager")
+    }
+}
+
+/// 写入账号凭据到 Windows Credential Manager，并强制执行 `CredReadW` 回读一致性断言。
+pub fn write_and_verify_system_keyring(account: &AccountRecord) -> Result<()> {
+    let payload = build_keyring_payload(account);
+    let json = serde_json::to_string(&payload).context("序列化 Keyring JSON 失败")?;
+    write_system_keyring_raw(&json)?;
+
+    let readback = read_system_keyring()?
+        .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity 凭据为空"))?;
+    if readback.token.refresh_token != account.token.refresh_token {
+        bail!("写入后回读校验失败：系统凭据中的 refresh_token 与目标账号不一致");
+    }
+    Ok(())
+}
+
+/// 将当前系统 Keyring 中生效的账号捕获为可导入条目。
+pub fn capture_current_keyring_account() -> Result<ParsedImportAccount> {
+    let payload = read_system_keyring()?
+        .ok_or_else(|| anyhow!("当前 Windows 凭据管理器中未找到 gemini:antigravity"))?;
+    let email = payload
+        .resolve_email()
+        .ok_or_else(|| anyhow!("系统凭据既无 id_token_email 也无法从 id_token 解析出邮箱"))?;
+    let expiry_ts = chrono::DateTime::parse_from_rfc3339(&payload.token.expiry)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0);
+    Ok(ParsedImportAccount {
+        email,
+        name: None,
+        token: OAuthToken {
+            access_token: payload.token.access_token,
+            refresh_token: payload.token.refresh_token,
+            expiry_timestamp: expiry_ts,
+            id_token: payload.id_token,
+            project_id: None,
+            oauth_client_key: Some("antigravity_enterprise".to_string()),
+        },
+        device_profile: None,
+    })
+}
+
+/// 按目标端隔离写入文件回退凭据：
+/// - `write_standalone`: 写入 `~/.gemini/jetski-standalone-oauth-token`（桌面端 / IDE 降级回退）
+/// - `write_agy_cli`: 写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`（仅切 `agy` 且显式开启时写）
+pub fn sync_file_credentials(
+    account: &AccountRecord,
+    write_standalone: bool,
+    write_agy_cli: bool,
+) -> Result<()> {
+    if !write_standalone && !write_agy_cli {
+        return Ok(());
+    }
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("无法定位用户主目录"))?;
+    let gemini_dir = home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir)?;
+
+    let payload = build_keyring_payload(account);
+    let pretty = serde_json::to_string_pretty(&payload)?;
+
+    if write_standalone {
+        let p = gemini_dir.join("jetski-standalone-oauth-token");
+        atomic_write(&p, pretty.as_bytes())?;
+    }
+    if write_agy_cli {
+        let cli_dir = gemini_dir.join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir)?;
+        let p = cli_dir.join("antigravity-oauth-token");
+        atomic_write(&p, pretty.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let unique_suffix = format!(
+        "agswitch.{}.{}.tmp",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let tmp = path.with_extension(unique_suffix);
+    std::fs::write(&tmp, bytes)
+        .with_context(|| format!("写入临时文件失败: {}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .or_else(|_| {
+            std::fs::copy(&tmp, path)?;
+            let _ = std::fs::remove_file(&tmp);
+            Ok::<(), std::io::Error>(())
+        })
+        .with_context(|| format!("原子替换文件失败: {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win_cred {
+    use anyhow::{Result, bail};
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *const u16,
+        comment: *const u16,
+        last_written: FileTime,
+        credential_blob_size: u32,
+        credential_blob: *const u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *const c_void,
+        target_alias: *const u16,
+        user_name: *const u16,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredFree(buffer: *mut c_void);
+    }
+
+    const CRED_TYPE_GENERIC: u32 = 1;
+    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn read_raw(target: &str) -> Result<Option<String>> {
+        let target_w = to_wide(target);
+        let mut cred_ptr: *mut CredentialW = ptr::null_mut();
+        let ok = unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+        if ok == 0 || cred_ptr.is_null() {
+            return Ok(None);
+        }
+        let text = unsafe {
+            let cred = &*cred_ptr;
+            let s = if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                String::new()
+            } else {
+                let bytes = std::slice::from_raw_parts(
+                    cred.credential_blob,
+                    cred.credential_blob_size as usize,
+                );
+                String::from_utf8_lossy(bytes).to_string()
+            };
+            CredFree(cred_ptr as *mut c_void);
+            s
+        };
+        Ok(Some(text))
+    }
+
+    pub fn write_raw(target: &str, user: &str, secret: &[u8]) -> Result<()> {
+        let target_w = to_wide(target);
+        let user_w = to_wide(user);
+        let cred = CredentialW {
+            flags: 0,
+            cred_type: CRED_TYPE_GENERIC,
+            target_name: target_w.as_ptr(),
+            comment: ptr::null(),
+            last_written: FileTime {
+                dw_low_date_time: 0,
+                dw_high_date_time: 0,
+            },
+            credential_blob_size: secret.len() as u32,
+            credential_blob: secret.as_ptr(),
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: ptr::null(),
+            target_alias: ptr::null(),
+            user_name: user_w.as_ptr(),
+        };
+        unsafe {
+            // CredWriteW 对同名 Generic 凭据具备原子覆盖语义，不再先 CredDeleteW 避免制造空凭据窗口或失败丢凭据
+            let ok = CredWriteW(&cred, 0);
+            if ok == 0 {
+                bail!(
+                    "Windows CredWriteW 写入 {target} 失败: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 跨进程系统 Keyring 互斥锁：防止多个 MCP 进程（如 Claude Code + Codex）与守护进程并发改写
+/// Windows Credential Manager (`gemini:antigravity`) 与 `cli installation_id` 导致永久串号。
+///
+/// 在 Windows 上采用 `share_mode(0)` 排他文件锁（无 Win32 Mutex 的线程亲和性限制），
+/// 可安全跨越 Tokio `.await` 在任意工作线程 `Drop` 释放，且进程异常崩溃后由内核自动解锁。
+pub struct CrossProcessKeyringLock {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    was_abandoned: bool,
+    #[cfg(not(windows))]
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl CrossProcessKeyringLock {
+    pub fn was_abandoned(&self) -> bool {
+        self.was_abandoned
+    }
+
+    #[cfg(windows)]
+    pub fn acquire(timeout_ms: u32) -> Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+
+        let lock_path = std::env::temp_dir().join("agy-route-keyring-lease.lock");
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&lock_path)
+            {
+                Ok(file) => {
+                    return Ok(Self {
+                        _file: file,
+                        was_abandoned: false,
+                    });
+                }
+                Err(e) => {
+                    // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33) 表示其他进程正持有锁
+                    let is_busy = matches!(e.raw_os_error(), Some(32 | 33))
+                        || e.kind() == std::io::ErrorKind::PermissionDenied;
+                    if !is_busy {
+                        bail!(
+                            "打开跨进程 Keyring 锁文件 {} 失败: {e}",
+                            lock_path.display()
+                        );
+                    }
+                    if Instant::now() >= deadline {
+                        bail!(
+                            "等待跨进程 Keyring 互斥锁超时 ({timeout_ms}ms)，可能有其他切号/MCP 握手正在进行"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn acquire(_timeout_ms: u32) -> Result<Self> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let m = LOCK.get_or_init(|| std::sync::Mutex::new(()));
+        let guard = m.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self {
+            was_abandoned: false,
+            _guard: guard,
+        })
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeyringLeaseJournal {
+    holder_pid: u32,
+    created_at: i64,
+    prev_keyring_raw_enc: Option<String>,
+    prev_cli_inst_id: Option<String>,
+}
+
+/// 跨进程 Keyring 暂借崩溃自愈日志路径（敏感凭据经 DPAPI 加密，零明文落盘）。
+pub fn keyring_lease_journal_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("keyring-lease.lock.json")
+}
+
+/// 写入 DPAPI 加密的 Keyring 借用崩溃自愈日志。
+pub fn write_keyring_lease_journal(
+    data_dir: &std::path::Path,
+    prev_keyring_raw: Option<&str>,
+    prev_cli_inst_id: Option<&str>,
+) -> Result<()> {
+    let prev_keyring_raw_enc = match prev_keyring_raw {
+        Some(raw) => Some(crate::core::storage::protect_secret(raw)?),
+        None => None,
+    };
+    let journal = KeyringLeaseJournal {
+        holder_pid: std::process::id(),
+        created_at: chrono::Utc::now().timestamp(),
+        prev_keyring_raw_enc,
+        prev_cli_inst_id: prev_cli_inst_id.map(ToOwned::to_owned),
+    };
+    let bytes = serde_json::to_vec(&journal)?;
+    atomic_write(&keyring_lease_journal_path(data_dir), &bytes)
+}
+
+/// 清理 Keyring 借用崩溃自愈日志。
+pub fn clear_keyring_lease_journal(data_dir: &std::path::Path) {
+    let _ = std::fs::remove_file(keyring_lease_journal_path(data_dir));
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn GetExitCodeProcess(h_process: isize, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle == 0 {
+        return false;
+    }
+    let mut exit_code: u32 = 0;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == STILL_ACTIVE
+}
+
+#[cfg(not(windows))]
+fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
+/// 若检测到上次 MCP 进程崩溃/强杀留下的 Keyring 暂借日志（锁被遗弃或持有者 PID 已退出），自动还原系统 Keyring 与 `cli installation_id`。
+/// 调用方应已持有 `CrossProcessKeyringLock`。
+pub fn recover_stale_keyring_lease_if_any(
+    data_dir: &std::path::Path,
+    mutex_was_abandoned: bool,
+) -> bool {
+    let path = keyring_lease_journal_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    let Ok(journal) = serde_json::from_slice::<KeyringLeaseJournal>(&bytes) else {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    };
+    if !mutex_was_abandoned
+        && journal.holder_pid != std::process::id()
+        && is_pid_alive(journal.holder_pid)
+    {
+        return false;
+    }
+
+    let mut restored = false;
+    if let Some(ref enc) = journal.prev_keyring_raw_enc {
+        if let Ok(raw) = crate::core::storage::unprotect_secret(enc) {
+            if write_system_keyring_raw(&raw).is_ok() {
+                restored = true;
+            }
+        }
+    }
+    if let Some(ref inst) = journal.prev_cli_inst_id {
+        let _ = crate::core::fingerprint::write_agy_installation_id(inst);
+        restored = true;
+    }
+    let _ = std::fs::remove_file(&path);
+    if restored {
+        tracing::warn!(
+            stale_pid = journal.holder_pid,
+            abandoned = mutex_was_abandoned,
+            "recovered stale Keyring lease left by crashed/killed worker"
+        );
+    }
+    restored
+}

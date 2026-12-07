@@ -1,0 +1,14 @@
+pub mod accounts_view;
+pub mod assets;
+pub mod dashboard_view;
+pub mod events_settings_view;
+pub mod ide_enhance_view;
+pub mod mcp_view;
+pub mod modals;
+pub mod palette;
+pub mod proxies_view;
+pub mod routing_view;
+pub mod theme;
+pub mod tray;
+pub mod widgets;
+pub mod workspace;
