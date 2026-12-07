@@ -19,12 +19,10 @@ pub fn render(
     palette: &Palette,
 ) -> impl IntoElement {
     let filtered = ws.filtered_accounts();
-    let this_capture = this.clone();
     let this_grid = this.clone();
     let this_table = this.clone();
     let this_import = this.clone();
     let this_relay_order = this.clone();
-    let this_best_next = this.clone();
     let this_refresh_all = this.clone();
     let ordered_count = ws
         .settings
@@ -61,32 +59,32 @@ pub fn render(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(10.))
                 .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(palette.text_primary)
-                        .child("账号"),
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(palette.text_primary)
+                                .child("账号"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(palette.subtle_bg)
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_muted)
+                                .child(format!("{} / {}", filtered.len(), count_all)),
+                        ),
                 )
                 .child(
-                    div()
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded_full()
-                        .bg(palette.subtle_bg)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.text_muted)
-                        .child(format!("{} / {}", filtered.len(), count_all)),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    // 网格 / 表格 视图切换分段胶囊
+                    // 网格 / 表格 视图切换分段胶囊（紧贴左侧标题旁）
                     h_flex()
                         .p(px(3.))
                         .rounded_lg()
@@ -170,7 +168,12 @@ pub fn render(
                                 ))
                                 .child("列表"),
                         ),
-                )
+                ),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
                 .child(
                     h_flex()
                         .id("btn-relay-order-modal")
@@ -217,29 +220,6 @@ pub fn render(
                 )
                 .child(
                     h_flex()
-                        .id("btn-best-next-ide")
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(palette.accent_indigo.opacity(0.4))
-                        .bg(palette.indigo_tint)
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.accent_indigo)
-                        .on_click(move |_, _, cx| {
-                            let _ = this_best_next.update(cx, |w, _| {
-                                w.send_cmd(BackendCmd::SwitchToBestNextIde);
-                            });
-                        })
-                        .child(lucide_icon(CatalogIcon::Zap, 13., palette.accent_indigo))
-                        .child("最佳接力"),
-                )
-                .child(
-                    h_flex()
                         .id("btn-refresh-all-quotas")
                         .items_center()
                         .gap(px(5.))
@@ -252,10 +232,16 @@ pub fn render(
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
                         .text_size(px(12.))
-                        .text_color(palette.text_secondary)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
                         .on_click(move |_, _, cx| {
-                            let _ = this_refresh_all.update(cx, |w, _| {
+                            let _ = this_refresh_all.update(cx, |w, cx| {
+                                w.set_toast(
+                                    crate::ui::workspace::ToastKind::Ok,
+                                    "正在一键刷新所有已绑出口账号的配额…",
+                                );
                                 w.send_cmd(BackendCmd::RefreshAllDueQuotas { force_all: true });
+                                cx.notify();
                             });
                         })
                         .child(lucide_icon(
@@ -263,52 +249,27 @@ pub fn render(
                             12.5,
                             palette.text_secondary,
                         ))
-                        .child("巡检刷新"),
-                )
-                .child(
-                    h_flex()
-                        .id("btn-capture-keyring")
-                        .test_support()
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(palette.border)
-                        .bg(palette.card_solid_bg)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
-                        .text_color(palette.text_secondary)
-                        .on_click(move |_, _, cx| {
-                            let _ = this_capture.update(cx, |w, _| {
-                                w.send_cmd(BackendCmd::CaptureSystemKeyring);
-                            });
-                        })
-                        .child(lucide_icon(CatalogIcon::KeyRound, 13., palette.accent_indigo))
-                        .child("捕获当前"),
+                        .child("一键刷新"),
                 )
                 .child(
                     h_flex()
                         .id("btn-acc-import")
                         .items_center()
                         .gap(px(5.))
-                        .px(px(10.))
+                        .px(px(11.))
                         .py(px(6.))
                         .rounded_lg()
-                        .border_1()
-                        .border_color(palette.border)
-                        .bg(palette.card_solid_bg)
+                        .bg(palette.primary_bg)
                         .cursor_pointer()
-                        .hover(|s| s.bg(palette.subtle_bg))
+                        .shadow(palette.button_shadow())
                         .text_size(px(12.))
-                        .text_color(palette.text_secondary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.primary_fg)
                         .on_click(move |_, window, cx| {
-                            let _ = this_import.update(cx, |w, cx| w.open_import_modal(window, cx));
+                            let _ = this_import.update(cx, |w, cx| w.open_oauth_modal(window, cx));
                         })
-                        .child(lucide_icon(CatalogIcon::FolderInput, 13., palette.text_secondary))
-                        .child("批量导入"),
+                        .child(lucide_icon(CatalogIcon::Plus, 13., palette.primary_fg))
+                        .child("账号导入"),
                 ),
         );
 
@@ -454,7 +415,7 @@ pub fn render(
                 div()
                     .text_size(px(12.))
                     .text_color(palette.text_muted)
-                    .child("点击右上角「+」授权或点击「批量导入」"),
+                    .child("点击「账号导入」或右上角「+」通过 OAuth 或 Refresh Token 添加账号"),
             )
             .into_any_element()
     } else if ws.account_view_mode == AccountViewMode::Table {

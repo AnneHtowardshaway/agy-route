@@ -121,6 +121,9 @@ pub enum AddAccountMode {
 pub struct OAuthModalState {
     pub mode: AddAccountMode,
     pub selected_proxy_id: Option<String>,
+    pub proxy_search_input: Entity<InputState>,
+    pub proxy_search_query: String,
+    pub _proxy_search_sub: Subscription,
     pub rt_input: Entity<InputState>,
     pub auth_url: Option<String>,
     pub local_port: Option<u16>,
@@ -139,6 +142,9 @@ pub struct AccountManageModalState {
     pub notes_input: Entity<InputState>,
     pub cli_alias_input: Entity<InputState>,
     pub profile_dir_input: Entity<InputState>,
+    pub proxy_search_input: Entity<InputState>,
+    pub proxy_search_query: String,
+    pub _proxy_search_sub: Subscription,
 }
 
 /// 账号顺位双层点选编排弹窗状态（草稿态，点击「保存编排」后一次性生效）。
@@ -949,6 +955,19 @@ impl Workspace {
 
     pub fn open_oauth_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first_free = self.available_free_proxies(None).first().map(|p| p.id.clone());
+        let proxy_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索代理：名称 / 地区 / IP / 端口")
+        });
+        let proxy_search_sub =
+            cx.subscribe(&proxy_search_input, |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let q = state.read(cx).value().trim().to_ascii_lowercase();
+                    if let Some(ref mut m) = this.oauth_modal {
+                        m.proxy_search_query = q;
+                        cx.notify();
+                    }
+                }
+            });
         let rt_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("粘贴 refresh_token (1//...) 或 JSON，无需填邮箱")
@@ -956,6 +975,9 @@ impl Workspace {
         self.oauth_modal = Some(OAuthModalState {
             mode: AddAccountMode::OAuth,
             selected_proxy_id: first_free,
+            proxy_search_input,
+            proxy_search_query: String::new(),
+            _proxy_search_sub: proxy_search_sub,
             rt_input,
             auth_url: None,
             local_port: None,
@@ -1095,6 +1117,19 @@ impl Workspace {
                 .placeholder("留空则首次打开自动创建独立 Profile")
                 .default_value(profile_val)
         });
+        let proxy_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索代理：名称 / 地区 / IP / 端口")
+        });
+        let proxy_search_sub =
+            cx.subscribe(&proxy_search_input, |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let q = state.read(cx).value().trim().to_ascii_lowercase();
+                    if let Some(ref mut m) = this.account_manage_modal {
+                        m.proxy_search_query = q;
+                        cx.notify();
+                    }
+                }
+            });
         self.ban_probe_confirm_account_id = None;
         self.delete_account_confirm = None;
         self.account_manage_modal = Some(AccountManageModalState {
@@ -1102,6 +1137,9 @@ impl Workspace {
             notes_input,
             cli_alias_input,
             profile_dir_input,
+            proxy_search_input,
+            proxy_search_query: String::new(),
+            _proxy_search_sub: proxy_search_sub,
         });
         cx.notify();
     }

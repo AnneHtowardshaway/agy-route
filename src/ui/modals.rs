@@ -13,6 +13,26 @@ use crate::ui::palette::Palette;
 use crate::ui::widgets::{account_avatar, status_dot, tier_badge, toggle_switch};
 use crate::ui::workspace::{AddAccountMode, ToastKind, Workspace};
 
+fn proxy_matches_search(p: &crate::core::models::ProxyNode, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let port_str = p.effective_port().to_string();
+    let haystack = format!(
+        "{} {} {} {} {} {} {}",
+        p.name,
+        p.country_code.as_deref().unwrap_or(""),
+        p.isp.as_deref().unwrap_or(""),
+        p.last_egress_ip.as_deref().unwrap_or(""),
+        p.upstream_url,
+        p.nature,
+        port_str
+    )
+    .to_ascii_lowercase();
+    q.split_whitespace().all(|tok| haystack.contains(tok))
+}
+
 /// 居中账号管理弹窗：停用/启用、备注、代理出口绑定、隔离浏览器 Profile 路径、设备指纹与低频操作。
 pub fn render_account_manage_modal(
     ws: &Workspace,
@@ -27,6 +47,13 @@ pub fn render_account_manage_modal(
     };
 
     let free_proxies = ws.available_free_proxies(acc.bound_proxy_id.as_deref());
+    let total_free_proxies = free_proxies.len();
+    let filtered_manage_proxies: Vec<_> = free_proxies
+        .into_iter()
+        .filter(|p| proxy_matches_search(p, &m.proxy_search_query))
+        .collect();
+    let matched_manage_proxies = filtered_manage_proxies.len();
+    let this_clear_manage_search = this.clone();
     let this_close = this.clone();
     let this_dismiss = this.clone();
     let this_unbind = this.clone();
@@ -61,7 +88,7 @@ pub fn render_account_manage_modal(
     let delete_armed = ws.is_delete_account_armed(&acc.id);
 
     let mut proxy_choices = v_flex().w_full().gap(px(5.));
-    if free_proxies.is_empty() {
+    if total_free_proxies == 0 {
         proxy_choices = proxy_choices.child(
             div()
                 .p(px(10.))
@@ -71,8 +98,18 @@ pub fn render_account_manage_modal(
                 .text_color(palette.status_warn)
                 .child("暂无可用代理节点，请先在「代理桥」中添加。"),
         );
+    } else if filtered_manage_proxies.is_empty() {
+        proxy_choices = proxy_choices.child(
+            div()
+                .p(px(10.))
+                .rounded_xl()
+                .bg(palette.subtle_bg)
+                .text_size(px(11.5))
+                .text_color(palette.text_muted)
+                .child(format!("未找到匹配「{}」的代理节点", m.proxy_search_query)),
+        );
     } else {
-        for p in free_proxies {
+        for p in filtered_manage_proxies {
             let is_bound = acc.bound_proxy_id.as_deref() == Some(p.id.as_str());
             let aid_c = acc.id.clone();
             let pid_c = p.id.clone();
@@ -667,11 +704,28 @@ pub fn render_account_manage_modal(
                         .justify_between()
                         .items_center()
                         .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(palette.text_primary)
-                                .child("绑定代理出口"),
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(palette.text_primary)
+                                        .child("绑定代理出口"),
+                                )
+                                .when(total_free_proxies > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(palette.text_muted)
+                                            .child(if m.proxy_search_query.is_empty() {
+                                                format!("共 {total_free_proxies} 个")
+                                            } else {
+                                                format!("匹配 {matched_manage_proxies} / {total_free_proxies}")
+                                            }),
+                                    )
+                                }),
                         )
                         .when(acc.bound_proxy_id.is_some(), |el| {
                             el.child(
@@ -693,6 +747,44 @@ pub fn render_account_manage_modal(
                             )
                         }),
                 )
+                .when(total_free_proxies > 0, |el| {
+                    el.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().child(Input::new(&m.proxy_search_input)))
+                            .when(!m.proxy_search_query.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .id("manage-proxy-search-clear")
+                                        .flex_shrink_0()
+                                        .px(px(8.))
+                                        .py(px(5.))
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .bg(palette.card_solid_bg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .text_size(px(11.))
+                                        .text_color(palette.text_secondary)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_clear_manage_search.update(cx, |w, cx| {
+                                                if let Some(ref mut mm) = w.account_manage_modal {
+                                                    mm.proxy_search_query.clear();
+                                                    mm.proxy_search_input.update(cx, |s, cx| {
+                                                        s.set_value("", window, cx);
+                                                    });
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child("清空"),
+                                )
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .w_full()
@@ -1067,6 +1159,18 @@ pub fn render_oauth_modal(
         return div().into_any_element();
     };
     let free = ws.available_free_proxies(None);
+    let total_free = free.len();
+    let selected_proxy_label = m.selected_proxy_id.as_deref().and_then(|sid| {
+        free.iter()
+            .find(|p| p.id == sid)
+            .map(|p| format!("{} (:{})", p.name, p.effective_port()))
+    });
+    let filtered_free: Vec<_> = free
+        .into_iter()
+        .filter(|p| proxy_matches_search(p, &m.proxy_search_query))
+        .collect();
+    let matched_free = filtered_free.len();
+    let this_clear_oauth_search = this.clone();
     let this_close = this.clone();
     let this_start = this.clone();
     let this_open = this.clone();
@@ -1080,7 +1184,7 @@ pub fn render_oauth_modal(
     let in_progress = m.in_progress;
 
     let mut proxy_list = v_flex().w_full().gap(px(5.));
-    if free.is_empty() {
+    if total_free == 0 {
         let this_go_px = this.clone();
         proxy_list = proxy_list.child(
             h_flex()
@@ -1120,8 +1224,18 @@ pub fn render_oauth_modal(
                         .child("前往代理桥 →"),
                 ),
         );
+    } else if filtered_free.is_empty() {
+        proxy_list = proxy_list.child(
+            div()
+                .p(px(12.))
+                .rounded_xl()
+                .bg(palette.subtle_bg)
+                .text_size(px(12.))
+                .text_color(palette.text_muted)
+                .child(format!("未找到匹配「{}」的代理节点，可清空搜索重试。", m.proxy_search_query)),
+        );
     } else {
-        for p in free {
+        for p in filtered_free {
             let selected = m.selected_proxy_id.as_deref() == Some(p.id.as_str());
             let pid = p.id.clone();
             let this_sel = this.clone();
@@ -1370,10 +1484,78 @@ pub fn render_oauth_modal(
                     ),
             )
             .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.text_secondary)
-                    .child("选择此账号绑定的代理出口（支持多号共用）："),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.text_secondary)
+                            .child("选择此账号绑定的代理出口（支持多号共用）："),
+                    )
+                    .when(total_free > 0, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(palette.text_muted)
+                                .child(if m.proxy_search_query.is_empty() {
+                                    format!("共 {total_free} 个")
+                                } else {
+                                    format!("匹配 {matched_free} / {total_free}")
+                                }),
+                        )
+                    }),
+            )
+            .when(total_free > 0, |el| {
+                el.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().flex_1().child(Input::new(&m.proxy_search_input)))
+                        .when(!m.proxy_search_query.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .id("oauth-proxy-search-clear")
+                                    .flex_shrink_0()
+                                    .px(px(9.))
+                                    .py(px(5.5))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.card_solid_bg)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_secondary)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = this_clear_oauth_search.update(cx, |w, cx| {
+                                            if let Some(ref mut om) = w.oauth_modal {
+                                                om.proxy_search_query.clear();
+                                                om.proxy_search_input.update(cx, |s, cx| {
+                                                    s.set_value("", window, cx);
+                                                });
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child("清空"),
+                            )
+                        }),
+                )
+            })
+            .when_some(
+                selected_proxy_label.filter(|_| !m.proxy_search_query.is_empty()),
+                |el, lbl| {
+                    el.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.accent_indigo)
+                            .child(format!("当前已选出口：{lbl}")),
+                    )
+                },
             )
             .child(
                 div()
