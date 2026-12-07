@@ -127,9 +127,17 @@ pub enum BackendCmd {
     TakeoverRunningIde,
     /// 重新扫描本机 Antigravity 安装路径、托管状态与本机代理端口
     DetectEnvironment,
-    /// 弹出系统原生文件选择框选取客户端路径（"antigravity" | "camoufox"）并立即保存
+    /// 弹出系统原生文件选择框选取客户端路径（"antigravity" | "agy" | "camoufox"）并立即保存
     PickExecutablePath {
         target: String,
+    },
+    /// 一键打开 PowerShell 执行 Google 官方脚本安装 `agy` 终端 CLI（自动注入所选前置代理跳板）
+    InstallAgyCli {
+        proxy_addr: Option<String>,
+    },
+    /// 实时测通用户输入的本地前置代理端口连通性与延迟
+    ProbeLocalHop {
+        addr: String,
     },
     /// 一键智能接力切换至最佳下一 Pro 号（同步切换 18921 出口并重启 IDE）
     SwitchToBestNextIde,
@@ -1998,6 +2006,11 @@ async fn run_backend_loop(
                             "Camoufox (camoufox.exe)",
                             "camoufox.exe;*.exe",
                         ),
+                        "agy" => (
+                            "选择 Antigravity CLI 可执行文件 (agy.exe)",
+                            "Antigravity CLI (agy.exe)",
+                            "agy.exe;*.exe",
+                        ),
                         _ => (
                             "选择 Antigravity 可执行文件 (Antigravity.exe)",
                             "Antigravity (Antigravity.exe)",
@@ -2015,6 +2028,8 @@ async fn run_backend_loop(
                         let path_str = path.to_string_lossy().to_string();
                         if target == "camoufox" {
                             s.camoufox_executable = path_str.clone();
+                        } else if target == "agy" {
+                            s.agy_executable = path_str.clone();
                         } else {
                             s.antigravity_classic_executable = path_str.clone();
                         }
@@ -2028,6 +2043,145 @@ async fn run_backend_loop(
                                 .await;
                         }
                         emit_state(&st, &br, &art, &tx).await;
+                    }
+                });
+            }
+            BackendCmd::InstallAgyCli { proxy_addr } => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let norm_proxy = proxy_addr
+                        .as_deref()
+                        .map(crate::bridge::normalize_local_hop_input)
+                        .filter(|s| !s.is_empty());
+                    let _ = tx
+                        .send(BackendEvent::ToastOk(
+                            "正在打开 PowerShell 执行官方 agy CLI 安装脚本，完成后将自动刷新状态..."
+                                .into(),
+                        ))
+                        .await;
+                    let res = tokio::task::spawn_blocking(move || -> Result<()> {
+                        #[cfg(windows)]
+                        {
+                            let proxy_url = norm_proxy.as_deref().map(|raw| {
+                                if raw.contains("://") {
+                                    raw.to_string()
+                                } else {
+                                    format!("http://{raw}")
+                                }
+                            });
+                            let mut cmd = std::process::Command::new("powershell.exe");
+                            cmd.args([
+                                "-NoProfile",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-Command",
+                                "Write-Host '[agy-route] 正在运行 Google 官方 Antigravity CLI 安装脚本...' -ForegroundColor Cyan; \
+                                 irm https://antigravity.google/cli/install.ps1 | iex; \
+                                 Write-Host ''; Write-Host '安装流程结束，可关闭本窗口返回 agy-route。' -ForegroundColor Green; \
+                                 Start-Sleep -Seconds 2",
+                            ]);
+                            if let Some(ref p) = proxy_url {
+                                cmd.env("HTTP_PROXY", p);
+                                cmd.env("HTTPS_PROXY", p);
+                                cmd.env("ALL_PROXY", p);
+                                cmd.env("http_proxy", p);
+                                cmd.env("https_proxy", p);
+                                cmd.env("all_proxy", p);
+                            }
+                            let mut child = cmd
+                                .spawn()
+                                .map_err(|e| anyhow!("启动 PowerShell 安装窗口失败: {e}"))?;
+                            let _ = child.wait();
+                            Ok(())
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = norm_proxy;
+                            anyhow::bail!("当前仅支持 Windows 一键安装 agy CLI")
+                        }
+                    })
+                    .await
+                    .map_err(|e| anyhow!("安装线程异常: {e}"))
+                    .and_then(|r| r);
+
+                    match res {
+                        Ok(()) => {
+                            let s = st.load_settings().unwrap_or_default();
+                            if let Some(p) = crate::core::process::detect_agy_cli_path(&s) {
+                                let _ = tx
+                                    .send(BackendEvent::ToastOk(format!(
+                                        "agy CLI 安装成功：{}",
+                                        p.display()
+                                    )))
+                                    .await;
+                            } else {
+                                let _ = tx
+                                    .send(BackendEvent::ToastOk(
+                                        "安装窗口已关闭；若刚完成安装，可点击右上角「重新探测」刷新"
+                                            .into(),
+                                    ))
+                                    .await;
+                            }
+                            emit_state(&st, &br, &art, &tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                });
+            }
+            BackendCmd::ProbeLocalHop { addr } => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let norm = crate::bridge::normalize_local_hop_input(&addr);
+                    if norm.is_empty() {
+                        let _ = tx
+                            .send(BackendEvent::ToastOk(
+                                "当前为直连模式（不使用本地前置跳板）".into(),
+                            ))
+                            .await;
+                        return;
+                    }
+                    let stripped = norm
+                        .trim_start_matches("http://")
+                        .trim_start_matches("https://")
+                        .trim_start_matches("socks5://")
+                        .trim_start_matches("socks5h://")
+                        .trim_end_matches('/');
+                    let parsed = stripped.rsplit_once(':').and_then(|(h, p)| {
+                        let host = h.trim().trim_matches(['[', ']']);
+                        p.trim().parse::<u16>().ok().map(|port| (host.to_string(), port))
+                    });
+                    let Some((host, port)) = parsed else {
+                        let _ = tx
+                            .send(BackendEvent::ToastErr(format!(
+                                "代理地址格式无效：{addr}（请填纯端口号如 7890，或 127.0.0.1:7890）"
+                            )))
+                            .await;
+                        return;
+                    };
+                    match crate::bridge::check_local_port_open(&host, port, 800).await {
+                        Some(ms) => {
+                            let _ = tx
+                                .send(BackendEvent::ToastOk(format!(
+                                    "前置代理 {host}:{port} 已在线连通（{ms}ms）"
+                                )))
+                                .await;
+                            emit_state(&st, &br, &art, &tx).await;
+                        }
+                        None => {
+                            let _ = tx
+                                .send(BackendEvent::ToastErr(format!(
+                                    "端口 {host}:{port} 当前未监听，请确认代理客户端已启动且端口一致"
+                                )))
+                                .await;
+                        }
                     }
                 });
             }
@@ -2464,7 +2618,8 @@ async fn run_backend_loop(
             }
             BackendCmd::CompleteOnboarding(opts) => {
                 let mut s = store.load_settings().unwrap_or_default();
-                s.default_local_hop = opts.default_local_hop.trim().to_string();
+                s.default_local_hop =
+                    crate::bridge::normalize_local_hop_input(&opts.default_local_hop);
                 s.onboarding_completed = true;
                 let _ = store.save_settings(&s);
                 bridge

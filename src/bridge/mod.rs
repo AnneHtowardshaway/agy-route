@@ -104,25 +104,202 @@ pub struct LocalProxyCandidate {
     pub latency_ms: u64,
 }
 
-/// 并发探测常见本机代理客户端端口（Clash Verge / Clash / v2rayN / Xray / Sing-box / 通用 SOCKS5），零外网流量。
+/// 规范化用户输入的前置代理跳板（支持纯端口号如 `7890` / `:7890` 自动补全为 `127.0.0.1:7890`，留空返回空串表示直连）。
+pub fn normalize_local_hop_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let port_candidate = trimmed.strip_prefix(':').unwrap_or(trimmed);
+    if !port_candidate.is_empty()
+        && port_candidate.chars().all(|c| c.is_ascii_digit())
+        && port_candidate.parse::<u16>().is_ok_and(|p| p > 0)
+    {
+        return format!("127.0.0.1:{port_candidate}");
+    }
+    trimmed.to_string()
+}
+
+/// 从 Windows 系统代理注册表 `ProxyServer` 字符串中解析本机代理 `127.0.0.1:<port>`（支持 `127.0.0.1:7890`、`localhost:7897`、`http=127.0.0.1:10809;...`、`socks=127.0.0.1:10808`）。
+pub fn parse_windows_proxy_server_local_port(raw: &str) -> Option<u16> {
+    let mut best: Option<(u8, u16)> = None;
+    for part in raw.split(';') {
+        let seg = part.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let (prio, val) = if let Some((k, v)) = seg.split_once('=') {
+            let p = match k.trim().to_ascii_lowercase().as_str() {
+                "socks" | "socks5" => 0,
+                "https" => 1,
+                "http" => 2,
+                _ => 3,
+            };
+            (p, v.trim())
+        } else {
+            (0, seg)
+        };
+        let cleaned = val
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_start_matches("socks5://")
+            .trim_start_matches("socks://")
+            .trim_end_matches('/');
+        if let Some((host, port_str)) = cleaned.rsplit_once(':') {
+            let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+            if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1") {
+                if let Ok(port) = port_str.trim().parse::<u16>() {
+                    if port > 0 && best.map(|(bp, _)| prio < bp).unwrap_or(true) {
+                        best = Some((prio, port));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+#[cfg(windows)]
+fn read_windows_system_proxy_local_port() -> Option<u16> {
+    type Hkey = isize;
+    const HKEY_CURRENT_USER: Hkey = -2147483647_isize;
+    const KEY_READ: u32 = 0x0002_0019;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            hkey: Hkey,
+            sub_key: *const u16,
+            options: u32,
+            sam_desired: u32,
+            phk_result: *mut Hkey,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: Hkey,
+            value_name: *const u16,
+            reserved: *mut u32,
+            reg_type: *mut u32,
+            data: *mut u8,
+            cb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut hkey: Hkey = 0;
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) }
+        != ERROR_SUCCESS
+    {
+        return None;
+    }
+
+    // 1. 检查 ProxyEnable == 1
+    let enable_name = to_wide("ProxyEnable");
+    let mut reg_type: u32 = 0;
+    let mut enable_val: u32 = 0;
+    let mut cb_enable: u32 = 4;
+    let rc_en = unsafe {
+        RegQueryValueExW(
+            hkey,
+            enable_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            (&mut enable_val as *mut u32) as *mut u8,
+            &mut cb_enable,
+        )
+    };
+    if rc_en != ERROR_SUCCESS || enable_val == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+
+    // 2. 读取 ProxyServer 字符串
+    let srv_name = to_wide("ProxyServer");
+    let mut cb_srv: u32 = 0;
+    let rc1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            srv_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            std::ptr::null_mut(),
+            &mut cb_srv,
+        )
+    };
+    if rc1 != ERROR_SUCCESS || cb_srv == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+    let mut buf = vec![0u8; cb_srv as usize];
+    let rc2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            srv_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr(),
+            &mut cb_srv,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc2 != ERROR_SUCCESS {
+        return None;
+    }
+    let u16s: Vec<u16> = buf[..cb_srv as usize]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&w| w != 0)
+        .collect();
+    let raw = String::from_utf16_lossy(&u16s);
+    parse_windows_proxy_server_local_port(&raw)
+}
+
+#[cfg(not(windows))]
+fn read_windows_system_proxy_local_port() -> Option<u16> {
+    None
+}
+
+/// 并发探测 Windows 系统代理与常见本机代理客户端端口（Clash / FlClash / Clash Verge / Mihomo / v2rayN / NekoBox / Hiddify / Sing-box），零外网流量。
 pub async fn detect_local_proxy_candidates() -> Vec<LocalProxyCandidate> {
     const COMMON_PORTS: &[(u16, &str)] = &[
+        (7890, "Clash / FlClash"),
         (7897, "Clash Verge / Mihomo"),
-        (7890, "Clash / CFW"),
         (10808, "v2rayN / Xray SOCKS5"),
         (10809, "v2rayN HTTP"),
-        (20170, "v2rayA / Sing-box SOCKS5"),
-        (20171, "v2rayA / Sing-box HTTP"),
+        (2080, "NekoBox / sing-box"),
+        (12334, "Hiddify"),
+        (20170, "v2rayA / Sing-box"),
         (1080, "通用 SOCKS5"),
     ];
-    let mut handles = Vec::with_capacity(COMMON_PORTS.len());
+
+    let mut targets: Vec<(u16, String)> = Vec::new();
+    if let Some(sys_port) = read_windows_system_proxy_local_port() {
+        let base_label = COMMON_PORTS
+            .iter()
+            .find(|(p, _)| *p == sys_port)
+            .map(|(_, l)| format!("系统代理 · {l}"))
+            .unwrap_or_else(|| "Windows 系统代理".to_string());
+        targets.push((sys_port, base_label));
+    }
     for &(port, label) in COMMON_PORTS {
+        if !targets.iter().any(|(p, _)| *p == port) {
+            targets.push((port, label.to_string()));
+        }
+    }
+
+    let mut handles = Vec::with_capacity(targets.len());
+    for (port, label) in targets {
         handles.push(tokio::spawn(async move {
             check_local_port_open("127.0.0.1", port, 120)
                 .await
                 .map(|latency_ms| LocalProxyCandidate {
                     addr: format!("127.0.0.1:{port}"),
-                    label: label.to_string(),
+                    label,
                     latency_ms,
                 })
         }));

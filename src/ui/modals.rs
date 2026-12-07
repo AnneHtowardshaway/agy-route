@@ -2809,6 +2809,10 @@ pub fn render_onboarding_modal(
     let this_submit = this.clone();
     let this_redetect = this.clone();
     let this_pick_ag = this.clone();
+    let this_download_ag = this.clone();
+    let this_install_cli = this.clone();
+    let this_pick_cli = this.clone();
+    let this_probe_hop = this.clone();
 
     let ag_found = ws.detected_antigravity.path.is_some();
     let ag_desc = match &ws.detected_antigravity.path {
@@ -2820,15 +2824,14 @@ pub fn render_onboarding_modal(
                 .unwrap_or("未知"),
             p.display()
         ),
-        None => "未自动探测到 Antigravity.exe，请点击右侧按钮手动指定（也可稍后在设置中配置）"
-            .to_string(),
+        None => "未自动探测到 Antigravity.exe，可点击右侧官网下载或手动指定路径".to_string(),
     };
 
     let cli_found = ws.detected_agy_cli.is_some();
     let cli_desc = ws
         .detected_agy_cli
         .clone()
-        .unwrap_or_else(|| "未检测到 agy.exe（可选，不影响 Antigravity IDE 独立使用）".into());
+        .unwrap_or_else(|| "未检测到 agy.exe（可选；点右侧「一键安装」自动走下方代理安装）".into());
 
     let unimported_keyring = ws.active_keyring_email.clone().filter(|em| {
         !ws.accounts
@@ -2836,40 +2839,50 @@ pub fn render_onboarding_modal(
             .any(|a| a.email.eq_ignore_ascii_case(em))
     });
 
-    // 前置代理跳板点选胶囊：直连 + 扫描到的本机端口 + 用户已有自定义值
-    let mut hop_choices: Vec<(String, String)> = vec![(String::new(), "直连（无跳板）".into())];
+    // 前置代理跳板点选胶囊：直连 + 扫描到的本机在线代理（含 Windows 系统代理）+ 常用软件默认端口快捷预设
+    let current_norm_hop = crate::bridge::normalize_local_hop_input(&m.default_local_hop);
+    // (addr, label, is_online)
+    let mut hop_choices: Vec<(String, String, bool)> =
+        vec![(String::new(), "直连（无跳板）".into(), false)];
     for cand in &ws.detected_local_hops {
         if !hop_choices
             .iter()
-            .any(|(addr, _)| addr.eq_ignore_ascii_case(&cand.addr))
+            .any(|(addr, _, _)| addr.eq_ignore_ascii_case(&cand.addr))
         {
             hop_choices.push((
                 cand.addr.clone(),
                 format!("{} · {} ({}ms)", cand.addr, cand.label, cand.latency_ms),
+                true,
             ));
         }
     }
-    if !m.default_local_hop.trim().is_empty()
-        && !hop_choices
+    const PRESET_HOPS: &[(&str, &str)] = &[
+        ("127.0.0.1:7890", "Clash / FlClash (:7890)"),
+        ("127.0.0.1:7897", "Clash Verge (:7897)"),
+        ("127.0.0.1:10808", "v2rayN (:10808)"),
+        ("127.0.0.1:2080", "NekoBox (:2080)"),
+    ];
+    for &(addr, label) in PRESET_HOPS {
+        if !hop_choices
             .iter()
-            .any(|(addr, _)| addr.eq_ignore_ascii_case(m.default_local_hop.trim()))
-    {
-        hop_choices.push((
-            m.default_local_hop.trim().to_string(),
-            m.default_local_hop.trim().to_string(),
-        ));
+            .any(|(a, _, _)| a.eq_ignore_ascii_case(addr))
+        {
+            hop_choices.push((addr.to_string(), label.to_string(), false));
+        }
     }
 
     let mut hop_pills = h_flex().w_full().flex_wrap().gap(px(6.));
-    for (idx, (addr, label)) in hop_choices.into_iter().enumerate() {
-        let active = m.default_local_hop.trim().eq_ignore_ascii_case(&addr);
+    for (idx, (addr, label, is_online)) in hop_choices.into_iter().enumerate() {
+        let active = current_norm_hop.eq_ignore_ascii_case(&addr);
         let this_hop = this.clone();
         let next_addr = addr.clone();
         hop_pills = hop_pills.child(
-            div()
+            h_flex()
                 .id(("onboarding-hop-pill", idx))
-                .px(px(10.))
-                .py(px(5.))
+                .items_center()
+                .gap(px(5.))
+                .px(px(9.))
+                .py(px(4.5))
                 .rounded_lg()
                 .bg(if active {
                     palette.indigo_tint
@@ -2879,13 +2892,15 @@ pub fn render_onboarding_modal(
                 .border_1()
                 .border_color(if active {
                     palette.accent_indigo
+                } else if is_online {
+                    palette.status_ok.opacity(0.45)
                 } else {
                     palette.border
                 })
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.9))
-                .text_size(px(11.5))
-                .font_weight(if active {
+                .text_size(px(11.))
+                .font_weight(if active || is_online {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
@@ -2895,14 +2910,20 @@ pub fn render_onboarding_modal(
                 } else {
                     palette.text_secondary
                 })
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     let v = next_addr.clone();
                     let _ = this_hop.update(cx, |w, cx| {
                         if let Some(ref mut om) = w.onboarding_modal {
-                            om.default_local_hop = v;
-                            cx.notify();
+                            om.default_local_hop = v.clone();
+                            om.hop_input_synced = true;
                         }
+                        w.onboarding_hop_input
+                            .update(cx, |state, cx| state.set_value(v, window, cx));
+                        cx.notify();
                     });
+                })
+                .when(is_online, |el| {
+                    el.child(status_dot(palette.status_ok, true, 6.))
                 })
                 .child(label),
         );
@@ -3027,9 +3048,9 @@ pub fn render_onboarding_modal(
     }
 
     let card = v_flex()
-        .w(px(660.))
+        .w(px(680.))
         .max_w_full()
-        .max_h(px(650.))
+        .max_h(px(720.))
         .rounded_2xl()
         .bg(palette.card_solid_bg)
         .border_1()
@@ -3182,28 +3203,64 @@ pub fn render_onboarding_modal(
                                 )
                                 .when(!ag_found, |el| {
                                     el.child(
-                                        div()
-                                            .id("onboarding-pick-ag")
+                                        h_flex()
                                             .flex_shrink_0()
-                                            .px(px(10.))
-                                            .py(px(5.))
-                                            .rounded_lg()
-                                            .bg(palette.card_solid_bg)
-                                            .border_1()
-                                            .border_color(palette.border)
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(palette.subtle_bg))
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.text_primary)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = this_pick_ag.update(cx, |w, _| {
-                                                    w.send_cmd(BackendCmd::PickExecutablePath {
-                                                        target: "antigravity".into(),
-                                                    });
-                                                });
-                                            })
-                                            .child("选择路径"),
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .id("onboarding-download-ag")
+                                                    .px(px(10.))
+                                                    .py(px(5.))
+                                                    .rounded_lg()
+                                                    .bg(palette.indigo_tint)
+                                                    .border_1()
+                                                    .border_color(palette.accent_indigo.opacity(0.4))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.opacity(0.88))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.accent_indigo)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = this_download_ag.update(cx, |w, cx| {
+                                                            if let Err(e) = crate::core::process::open_url_in_browser(
+                                                                "https://antigravity.google/download",
+                                                            ) {
+                                                                w.set_toast(
+                                                                    crate::ui::workspace::ToastKind::Err,
+                                                                    e.to_string(),
+                                                                );
+                                                                cx.notify();
+                                                            }
+                                                        });
+                                                    })
+                                                    .child("官网下载"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("onboarding-pick-ag")
+                                                    .px(px(10.))
+                                                    .py(px(5.))
+                                                    .rounded_lg()
+                                                    .bg(palette.card_solid_bg)
+                                                    .border_1()
+                                                    .border_color(palette.border)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(palette.subtle_bg))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_primary)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = this_pick_ag.update(cx, |w, _| {
+                                                            w.send_cmd(
+                                                                BackendCmd::PickExecutablePath {
+                                                                    target: "antigravity".into(),
+                                                                },
+                                                            );
+                                                        });
+                                                    })
+                                                    .child("选择路径"),
+                                            ),
                                     )
                                 }),
                         )
@@ -3218,6 +3275,7 @@ pub fn render_onboarding_modal(
                                 .border_1()
                                 .border_color(palette.border)
                                 .items_center()
+                                .justify_between()
                                 .gap(px(10.))
                                 .child(
                                     v_flex()
@@ -3256,7 +3314,70 @@ pub fn render_onboarding_modal(
                                                 .truncate()
                                                 .child(cli_desc),
                                         ),
-                                ),
+                                )
+                                .when(!cli_found, |el| {
+                                    let hop_for_install = current_norm_hop.clone();
+                                    el.child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .id("onboarding-install-cli")
+                                                    .px(px(10.))
+                                                    .py(px(5.))
+                                                    .rounded_lg()
+                                                    .bg(palette.indigo_tint)
+                                                    .border_1()
+                                                    .border_color(palette.accent_indigo.opacity(0.45))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.opacity(0.88))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(palette.accent_indigo)
+                                                    .on_click(move |_, _, cx| {
+                                                        let proxy_addr = if hop_for_install.is_empty()
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(hop_for_install.clone())
+                                                        };
+                                                        let _ = this_install_cli.update(cx, |w, _| {
+                                                            w.send_cmd(BackendCmd::InstallAgyCli {
+                                                                proxy_addr,
+                                                            });
+                                                        });
+                                                    })
+                                                    .child("一键安装"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("onboarding-pick-cli")
+                                                    .px(px(10.))
+                                                    .py(px(5.))
+                                                    .rounded_lg()
+                                                    .bg(palette.card_solid_bg)
+                                                    .border_1()
+                                                    .border_color(palette.border)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(palette.subtle_bg))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_primary)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = this_pick_cli.update(cx, |w, _| {
+                                                            w.send_cmd(
+                                                                BackendCmd::PickExecutablePath {
+                                                                    target: "agy".into(),
+                                                                },
+                                                            );
+                                                        });
+                                                    })
+                                                    .child("选择路径"),
+                                            ),
+                                    )
+                                }),
                         )
                         // 前置代理跳板
                         .child(
@@ -3268,7 +3389,7 @@ pub fn render_onboarding_modal(
                                 .bg(palette.muted_surface_bg)
                                 .border_1()
                                 .border_color(palette.border)
-                                .gap(px(7.))
+                                .gap(px(8.))
                                 .child(
                                     v_flex()
                                         .gap(px(2.))
@@ -3277,16 +3398,57 @@ pub fn render_onboarding_modal(
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
-                                                .child("前置代理跳板（国内网络建议选择本机代理口）"),
+                                                .child("前置代理跳板（Clash / FlClash / v2rayN 等本机端口）"),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(11.))
                                                 .text_color(palette.text_muted)
-                                                .child("用于链式连接远端住宅代理与智能分流非 Google 流量；海外网络或直连节点选「直连」即可"),
+                                                .child("自动探测系统代理与常见端口（带绿点为当前在线），也可直接选择常用预设或手填自定义端口号；海外/直连网络选「直连」即可"),
                                         ),
                                 )
-                                .child(hop_pills),
+                                .child(hop_pills)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&ws.onboarding_hop_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("onboarding-probe-hop")
+                                                .flex_shrink_0()
+                                                .px(px(12.))
+                                                .py(px(6.))
+                                                .rounded_lg()
+                                                .bg(palette.card_solid_bg)
+                                                .border_1()
+                                                .border_color(palette.border)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(palette.subtle_bg))
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(palette.text_primary)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = this_probe_hop.update(cx, |w, _| {
+                                                        let raw = w
+                                                            .onboarding_modal
+                                                            .as_ref()
+                                                            .map(|om| om.default_local_hop.clone())
+                                                            .unwrap_or_default();
+                                                        w.send_cmd(BackendCmd::ProbeLocalHop {
+                                                            addr: raw,
+                                                        });
+                                                    });
+                                                })
+                                                .child("测通"),
+                                        ),
+                                ),
                         ),
                 )
                 // 区块 2：一键接管配置

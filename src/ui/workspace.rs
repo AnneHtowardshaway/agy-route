@@ -184,6 +184,7 @@ pub struct SettingsFormState {
 
 pub struct OnboardingModalState {
     pub default_local_hop: String,
+    pub hop_input_synced: bool,
     pub install_shortcut: bool,
     pub enable_autostart: bool,
     pub install_cli_shims: bool,
@@ -204,6 +205,7 @@ pub struct Workspace {
     pub search_query: String,
     pub rule_domain_input: Entity<InputState>,
     pub rule_domain_draft: String,
+    pub onboarding_hop_input: Entity<InputState>,
 
     pub accounts: Vec<AccountRecord>,
     pub proxies: Vec<ProxyNode>,
@@ -281,6 +283,19 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let onboarding_hop_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("填端口号或地址，如 7890 / 127.0.0.1:10808（留空为直连）")
+        });
+        let sub_onboarding_hop =
+            cx.subscribe(&onboarding_hop_input, |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(ref mut om) = this.onboarding_modal {
+                        om.default_local_hop = state.read(cx).value().trim().to_string();
+                        cx.notify();
+                    }
+                }
+            });
 
         let settings = AppSettings::default();
         let settings_form = Self::build_settings_form(&settings, window, cx);
@@ -298,6 +313,7 @@ impl Workspace {
             search_query: String::new(),
             rule_domain_input,
             rule_domain_draft: String::new(),
+            onboarding_hop_input,
             accounts: Vec::new(),
             proxies: Vec::new(),
             bridges: Vec::new(),
@@ -352,7 +368,7 @@ impl Workspace {
             confirm_action: None,
             settings_form_initialized: false,
             focus_handle: cx.focus_handle(),
-            _subs: vec![sub_search, sub_rule],
+            _subs: vec![sub_search, sub_rule, sub_onboarding_hop],
         };
 
         if let Some(handle) = backend {
@@ -1148,6 +1164,7 @@ impl Workspace {
         });
         self.onboarding_modal = Some(OnboardingModalState {
             default_local_hop,
+            hop_input_synced: false,
             install_shortcut: true,
             enable_autostart: true,
             install_cli_shims: has_agy_cli,
@@ -1171,12 +1188,13 @@ impl Workspace {
         let Some(m) = self.onboarding_modal.take() else {
             return;
         };
+        let normalized_hop = crate::bridge::normalize_local_hop_input(&m.default_local_hop);
         self.onboarding_auto_prompted = true;
         self.settings.onboarding_completed = true;
-        self.settings.default_local_hop = m.default_local_hop.clone();
+        self.settings.default_local_hop = normalized_hop.clone();
         self.send_cmd(BackendCmd::CompleteOnboarding(
             crate::daemon::OnboardingOptions {
-                default_local_hop: m.default_local_hop,
+                default_local_hop: normalized_hop,
                 install_shortcut: m.install_shortcut,
                 enable_autostart: m.enable_autostart,
                 install_cli_shims: m.install_cli_shims,
@@ -2072,7 +2090,15 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(ref mut om) = self.onboarding_modal {
+            if !om.hop_input_synced {
+                let init_val = om.default_local_hop.clone();
+                om.hop_input_synced = true;
+                self.onboarding_hop_input
+                    .update(cx, |state, cx| state.set_value(init_val, window, cx));
+            }
+        }
         let palette = Palette::for_mode(self.is_dark());
         let this = cx.entity();
 
