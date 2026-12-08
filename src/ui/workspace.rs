@@ -642,7 +642,7 @@ impl Workspace {
                             out.email
                         );
                         if out.launched {
-                            text.push_str("，已免 TUN 启动");
+                            text.push_str("，已通过独立路由启动");
                         }
                         if let Some(w) = out.warning {
                             text.push_str(&format!(" · 注意: {w}"));
@@ -2054,7 +2054,7 @@ impl Workspace {
                     true,
                     7.5,
                 ))
-                .child(format!("免 TUN IDE :{}", self.ide_router.port)),
+                .child(format!("独立路由 :{}", self.ide_router.port)),
         );
 
         // 昼夜主题切换圆钮

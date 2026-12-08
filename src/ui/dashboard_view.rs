@@ -129,7 +129,7 @@ pub fn render(
             palette,
         ))
         .child(kpi_card(
-            "免 TUN 路由",
+            "独立路由",
             if router_ok {
                 format!(":{} 在线", ws.ide_router.port)
             } else {
@@ -201,7 +201,7 @@ pub fn render(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!(
-                                            "Antigravity 未经免 TUN 路由 (:{}) 运行（{} 进程）",
+                                            "Antigravity 未经独立路由 (:{}) 运行（{} 进程）",
                                             ws.settings.ide_router_port, pid_count
                                         )),
                                 )
@@ -1391,7 +1391,7 @@ fn render_quick_switch_or_onboarding(
                     .child(doctor_pill(
                         "doc-lnk",
                         lnk_ok,
-                        "免 TUN 启动器",
+                        "Antigravity 启动器",
                         if lnk_ok {
                             "桌面与开始菜单已安装".into()
                         } else {

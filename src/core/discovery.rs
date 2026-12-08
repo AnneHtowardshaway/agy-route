@@ -439,7 +439,9 @@ fn collect_antigravity_lnks(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
                 .to_ascii_lowercase();
             if name.contains("antigravity")
                 && !name.contains("switch")
+                && !name.contains("route")
                 && !name.contains("免tun")
+                && !name.contains("启动器")
                 && !name.contains("powertools")
             {
                 out.push(path);

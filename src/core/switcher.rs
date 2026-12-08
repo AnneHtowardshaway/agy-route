@@ -414,7 +414,7 @@ pub async fn perform_account_switch(
             proxy.name,
             local_port,
             if scope_cleared { " · 已清 scope" } else { "" },
-            if launched { " · 已免TUN重启" } else { "" }
+            if launched { " · 已独立路由重启" } else { "" }
         )
     } else {
         format!(

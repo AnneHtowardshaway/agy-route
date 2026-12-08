@@ -544,7 +544,7 @@ pub fn render(
                                         12.,
                                         palette.accent_indigo,
                                     ))
-                                    .child("免 TUN 启动 IDE"),
+                                    .child("独立路由启动 IDE"),
                             )
                         }),
                 ),
@@ -1071,7 +1071,7 @@ pub fn render(
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
-                                        .child("免 TUN 快捷方式"),
+                                        .child("Antigravity 启动器"),
                                 )
                                 .child(
                                     div()

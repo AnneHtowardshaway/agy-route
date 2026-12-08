@@ -1342,7 +1342,7 @@ pub fn render_settings(
                                 .gap(px(12.))
                                 .items_end()
                                 .child(div().w(px(220.)).child(field(
-                                    "免 TUN 动态路由端口",
+                                    "动态路由端口",
                                     Input::new(&ws.settings_form.ide_router_port),
                                 )))
                                 .child(

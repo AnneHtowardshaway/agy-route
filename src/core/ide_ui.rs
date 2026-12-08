@@ -939,7 +939,7 @@ async fn handle_rpc_request(
                     return Ok(json!({
                         "ok": false,
                         "running": true,
-                        "error": format!("当前仍有 {} 个运行中会话，确认后可强制免 TUN 重启", busy.active_count),
+                        "error": format!("当前仍有 {} 个运行中会话，确认后可强制重启切换", busy.active_count),
                     }));
                 }
             }
@@ -1767,7 +1767,7 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
     let target = targets
         .into_iter()
         .next()
-        .ok_or_else(|| anyhow!("未找到开启 CDP 的 Antigravity 页面（请先用免 TUN 方式启动 Antigravity）"))?;
+        .ok_or_else(|| anyhow!("未找到开启 CDP 的 Antigravity 页面（请先通过「Antigravity 启动器」启动 Antigravity）"))?;
 
     let (client, _rx) = CdpClient::connect(&target.ws_url, Duration::from_secs(4)).await?;
     let _ = client

@@ -3193,7 +3193,7 @@ pub fn render_onboarding_modal(
         .gap(px(8.))
         .child(toggle_row(
             "onboarding-toggle-shortcut",
-            "创建桌面与开始菜单「Antigravity (免TUN)」快捷方式".into(),
+            "创建桌面与开始菜单「Antigravity 启动器」快捷方式".into(),
             "双击无黑框走 127.0.0.1:18921 动态路由，官方升级 Antigravity 零维护".into(),
             m.install_shortcut,
             Box::new(|w| {
@@ -3307,7 +3307,7 @@ pub fn render_onboarding_modal(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(palette.text_muted)
-                                        .child("自动完成本机路径体检，一键配齐免 TUN 启动器与终端增强"),
+                                        .child("自动完成本机路径体检，一键配齐 Antigravity 启动器与终端增强"),
                                 ),
                         ),
                 )

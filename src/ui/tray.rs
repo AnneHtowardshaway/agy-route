@@ -82,7 +82,7 @@ pub fn init() {
         let menu = Menu::new();
         let show = MenuItem::with_id(MENU_ID_SHOW, "打开 agy-route 主界面", true, None);
         let launch_ide =
-            MenuItem::with_id(MENU_ID_LAUNCH_IDE, "免 TUN 启动 Antigravity IDE", true, None);
+            MenuItem::with_id(MENU_ID_LAUNCH_IDE, "通过独立路由启动 Antigravity", true, None);
         let quit = MenuItem::with_id(MENU_ID_QUIT, "退出（同时停止本地桥接）", true, None);
         let _ = menu.append(&show);
         let _ = menu.append(&launch_ide);

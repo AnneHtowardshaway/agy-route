@@ -372,7 +372,7 @@ fn heal_deployed_paths_on_startup(store: &Store, mut settings: AppSettings) -> A
 
     // 2. 桌面免 TUN 快捷方式路径自愈
     if crate::core::process::heal_ide_shortcut_if_stale(&settings) {
-        tracing::info!("已静默校准桌面免 TUN 快捷方式至当前可执行文件");
+        tracing::info!("已静默校准桌面「Antigravity 启动器」快捷方式至当前可执行文件");
     }
 
     // 3. agyr / agy-route-cli 终端 shims 路径自愈
@@ -523,7 +523,7 @@ async fn launch_ide_with_active_route_inner(
     }
     let exe = launch_desktop_with_proxy_args(SwitchTarget::Classic, router_port, &settings, extra_args)?;
     Ok(format!(
-        "已免 TUN 拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({})",
+        "已按独立路由拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({})",
         exe.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Antigravity.exe"),
@@ -542,7 +542,7 @@ async fn takeover_running_ide_inner(
     let Some((acc, proxy, router_port)) = sync_ide_route_to_active_account(store, bridge).await?
     else {
         anyhow::bail!(
-            "当前账号未收录或未绑定有效代理出口，无法执行免 TUN 托管重启（请先为账号绑定出口）"
+            "当前账号未收录或未绑定有效代理出口，无法执行独立路由托管重启（请先为账号绑定出口）"
         );
     };
     if proxy.bridge_mode == BridgeMode::External {
@@ -1418,7 +1418,7 @@ fn spawn_auto_switch_monitor(
                             {
                                 let mut st = auto_rt.status.write().await;
                                 st.last_message = Some(format!(
-                                    "已自动接力切换至 {} ({}) 并免 TUN 重启 IDE",
+                                    "已自动接力切换至 {} ({}) 并按独立路由重启 IDE",
                                     outcome.email, outcome.proxy_name
                                 ));
                             }
@@ -2220,7 +2220,7 @@ async fn run_backend_loop(
                     Ok(p) => {
                         let _ = evt_tx
                             .send(BackendEvent::ToastOk(format!(
-                                "已创建桌面免 TUN 快捷方式: {}",
+                                "已创建桌面「Antigravity 启动器」快捷方式: {}",
                                 p.display()
                             )))
                             .await;
@@ -2235,12 +2235,12 @@ async fn run_backend_loop(
                 match remove_ide_shortcut() {
                     Ok(true) => {
                         let _ = evt_tx
-                            .send(BackendEvent::ToastOk("已移除桌面免 TUN 快捷方式".into()))
+                            .send(BackendEvent::ToastOk("已移除桌面「Antigravity 启动器」快捷方式".into()))
                             .await;
                     }
                     Ok(false) => {
                         let _ = evt_tx
-                            .send(BackendEvent::ToastOk("桌面免 TUN 快捷方式不存在".into()))
+                            .send(BackendEvent::ToastOk("桌面「Antigravity 启动器」快捷方式不存在".into()))
                             .await;
                     }
                     Err(e) => {
@@ -2640,7 +2640,7 @@ async fn run_backend_loop(
 
                 if opts.install_shortcut {
                     match install_ide_shortcut(&s) {
-                        Ok(_) => done_items.push("免TUN快捷方式"),
+                        Ok(_) => done_items.push("Antigravity 启动器"),
                         Err(e) => errs.push(format!("快捷方式: {e}")),
                     }
                 }

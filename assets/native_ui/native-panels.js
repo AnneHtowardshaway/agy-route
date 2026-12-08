@@ -4780,7 +4780,7 @@
           h('div',{className:'pt-muted',style:{lineHeight:1.5}},isRemoteSsh
             ?text(`切换会停止远端 ${hostLabel} 上共享这份凭据的 language_server，其他共享凭据的 SSH 窗口也可能中断。凭据更新后会尝试重连当前窗口，聊天记录会保留。`,`Switching stops language servers that share this credential on ${hostLabel} and can interrupt their SSH windows. After updating the credential, agy-route will try to reconnect this window. Chats are preserved.`)
             :isAgManaged
-              ?text('切换前会先经目标出口实时核验 2.37 资格（拦截需验证/地区受限账号），随后切换 18921 出口、更新凭据与设备指纹并免 TUN 重启 Antigravity，本地聊天记录完整保留。','Pre-checks 2.37 eligibility via target proxy, updates 18921 egress, credentials & device fingerprint, and relaunches Antigravity without TUN while preserving local chats.')
+              ?text('切换前会先经目标出口实时核验 2.37 资格（拦截需验证/地区受限账号），随后切换 18921 出口、更新凭据与设备指纹并按独立路由重启 Antigravity，本地聊天记录完整保留。','Pre-checks 2.37 eligibility via target proxy, updates 18921 egress, credentials & device fingerprint, and relaunches Antigravity via isolated routing while preserving local chats.')
               :text('切换账号会写入目标账号的本地系统凭据并自动重启 Antigravity 生效，本地历史聊天记录会自动保留。','Switching updates the local system credential and automatically relaunches Antigravity while preserving local chats.')),
           error&&h('div',{role:'alert',className:'text-error',style:{fontSize:12}},error),
           h('div',{style:{display:'flex',justifyContent:'flex-end',gap:8,paddingTop:4}},
@@ -5795,7 +5795,7 @@
                   :text('动态路由端口暂未在线，请检查 agy-route 托盘守护','Dynamic router offline — check agy-route tray daemon'))),
             h('div',{style:{display:'inline-flex',alignItems:'center',gap:8,flexShrink:0}},
               h(Uy,{variant:'secondary',size:'sm',type:'button',className:'pt-about-btn',onClick:()=>{void env.openAgSwitch?.().catch(()=>{});}},icon('open_in_new',14,{'aria-hidden':true}),h('span',null,text('出口池','Proxies'))),
-              h(Uy,{variant:'primary',size:'sm',type:'button',className:'pt-about-btn',disabled:relaunching,onClick:()=>{void runRelaunch({force:false,saveFirst:false});}},relaunching?text('重启中…','Relaunching…'):text('免 TUN 重启 IDE','Relaunch IDE')))),
+              h(Uy,{variant:'primary',size:'sm',type:'button',className:'pt-about-btn',disabled:relaunching,onClick:()=>{void runRelaunch({force:false,saveFirst:false});}},relaunching?text('重启中…','Relaunching…'):text('独立路由重启 IDE','Relaunch IDE')))),
           h(UP,{
             label:text('当前账号与专属出口','Active account & egress'),
             description:status.activeEmail?`${status.activeEmail} → ${egressLine}`:egressLine,
@@ -5805,7 +5805,7 @@
           feedbackCard&&h('div',{className:'pt-proxy-feedback-row'},feedbackCard)));
       }
       return section(text('网络代理','Network proxy'),h(TP,null,
-        h(UP,{label:text('启用独立代理（免 TUN）','Application proxy (no TUN)'),description:text('默认关闭。不修改客户端文件与快捷方式，通过重启为当前窗口注入代理参数与环境变量；下次冷启动若未启用会自动提示一键重启。','Disabled by default. Injects proxy args and env on relaunch without patching client files or shortcuts, and prompts to relaunch on cold start.'),descriptionId:'agy-setting-description-proxyEnabled','data-testid':'agy-setting-row-proxyEnabled',rightElement:h(XP,{checked:!!options.proxyEnabled,onCheckedChange:value=>{setFeedback(null);setConfirmRunning(false);if(!value)setDetectedCandidates([]);void env.change({proxyEnabled:value});},'aria-label':text('启用独立代理（免 TUN）','Application proxy (no TUN)'),'aria-describedby':'agy-setting-description-proxyEnabled','data-testid':'agy-setting-proxyEnabled'})}),
+        h(UP,{label:text('启用应用级独立代理','Application-level proxy'),description:text('默认关闭。不修改客户端文件与快捷方式，通过重启为当前窗口注入代理参数与环境变量；下次冷启动若未启用会自动提示一键重启。','Disabled by default. Injects proxy args and env on relaunch without patching client files or shortcuts, and prompts to relaunch on cold start.'),descriptionId:'agy-setting-description-proxyEnabled','data-testid':'agy-setting-row-proxyEnabled',rightElement:h(XP,{checked:!!options.proxyEnabled,onCheckedChange:value=>{setFeedback(null);setConfirmRunning(false);if(!value)setDetectedCandidates([]);void env.change({proxyEnabled:value});},'aria-label':text('启用应用级独立代理','Application-level proxy'),'aria-describedby':'agy-setting-description-proxyEnabled','data-testid':'agy-setting-proxyEnabled'})}),
         showStatus&&h('div',{className:'pt-proxy-banner','data-state':statusState,'data-testid':'agy-proxy-status-bar'},
           h('div',{style:{display:'flex',alignItems:'center',gap:8,minWidth:0,flex:1}},
             h('span',{className:'pt-proxy-dot','data-state':statusState}),
@@ -6351,7 +6351,7 @@
         setBusy('create');setFeedback(null);
         try{
           await env.createWindowsDirectLauncher();
-          setFeedback({tone:'ok',text:text('已在桌面创建 Antigravity (免TUN).lnk，双击即可直接启动并应用当前代理配置。','Created Antigravity (免TUN).lnk on your Desktop. Double-click to launch directly with your proxy settings.')});
+          setFeedback({tone:'ok',text:text('已在桌面创建「Antigravity 启动器.lnk」，双击即可按独立路由直接启动。','Created Antigravity 启动器.lnk on your Desktop. Double-click to launch directly with isolated routing.')});
         }catch(error){
           setFeedback({tone:'error',text:error?.message||text('创建桌面快捷方式失败，请确认已安装 Antigravity。','Failed to create desktop shortcut. Ensure Antigravity is installed.')});
         }finally{setBusy('');}
@@ -6361,7 +6361,7 @@
         setBusy('remove');setFeedback(null);
         try{
           await env.removeWindowsDirectLauncher();
-          setFeedback({tone:'ok',text:text('已删除桌面快捷方式 Antigravity (免TUN).lnk。','Deleted desktop shortcut Antigravity (免TUN).lnk.')});
+          setFeedback({tone:'ok',text:text('已删除桌面快捷方式「Antigravity 启动器.lnk」。','Deleted desktop shortcut Antigravity 启动器.lnk.')});
         }catch(error){
           setFeedback({tone:'error',text:error?.message||text('删除桌面快捷方式失败。','Failed to delete desktop shortcut.')});
         }finally{setBusy('');}
@@ -6397,8 +6397,8 @@
         style:{paddingTop:4}
       },feedback.text):null;
       return h(UP,{
-        label:text('Windows 免 TUN 直启快捷方式','Windows direct-launch shortcut'),
-        description:text('在桌面创建 Antigravity (免TUN).lnk，双击一次直启并自动注入独立代理与调试端口。','Create Antigravity (免TUN).lnk on Desktop to launch directly with proxy and debug flags.'),
+        label:text('Windows Antigravity 启动器快捷方式','Windows Antigravity Launcher shortcut'),
+        description:text('在桌面创建「Antigravity 启动器.lnk」，双击一次直启并自动注入独立路由与调试端口。','Create Antigravity 启动器.lnk on Desktop to launch directly with isolated routing and debug flags.'),
         'data-testid':'agy-setting-row-windowsDirectLauncher',
         extraContent:feedbackEl,
         rightElement:h('div',{style:{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap',justifyContent:'flex-end'}},

@@ -562,15 +562,15 @@ pub fn launch_desktop_with_proxy_args(
     Ok(exe)
 }
 
-/// Windows 桌面免 TUN 直启快捷方式路径：`%USERPROFILE%\Desktop\Antigravity (免TUN).lnk`。
+/// Windows 桌面直启快捷方式路径：`%USERPROFILE%\Desktop\Antigravity 启动器.lnk`。
 pub fn ide_shortcut_path() -> Result<PathBuf> {
     let desktop = dirs::desktop_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Desktop")))
         .ok_or_else(|| anyhow!("无法定位 Windows 桌面目录"))?;
-    Ok(desktop.join("Antigravity (免TUN).lnk"))
+    Ok(desktop.join("Antigravity 启动器.lnk"))
 }
 
-/// Windows 开始菜单免 TUN 直启快捷方式路径：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity (免TUN).lnk`。
+/// Windows 开始菜单直启快捷方式路径：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity 启动器.lnk`。
 pub fn ide_start_menu_shortcut_path() -> Option<PathBuf> {
     std::env::var("APPDATA").ok().map(|appdata| {
         PathBuf::from(appdata)
@@ -578,24 +578,51 @@ pub fn ide_start_menu_shortcut_path() -> Option<PathBuf> {
             .join("Windows")
             .join("Start Menu")
             .join("Programs")
-            .join("Antigravity (免TUN).lnk")
+            .join("Antigravity 启动器.lnk")
     })
+}
+
+/// 兼容旧版名称 `Antigravity (免TUN).lnk`（用于平滑迁移与卸载清理）。
+fn legacy_ide_shortcut_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(desktop) = dirs::desktop_dir().or_else(|| dirs::home_dir().map(|h| h.join("Desktop"))) {
+        out.push(desktop.join("Antigravity (免TUN).lnk"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        out.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Antigravity (免TUN).lnk"),
+        );
+    }
+    out
 }
 
 pub fn is_ide_shortcut_installed() -> bool {
     ide_shortcut_path().map(|p| p.exists()).unwrap_or(false)
+        || legacy_ide_shortcut_paths().iter().any(|p| p.exists())
 }
 
-/// 检查已安装的桌面免 TUN 快捷方式是否仍指向当前 `agy-route.exe`；若目录搬家或改名升级导致过期则静默重签。
-/// 仅在快捷方式已存在且路径不匹配时才触发写入，常规冷启动仅做一次字节读取（<0.5ms）。
+/// 检查已安装的桌面「Antigravity 启动器」快捷方式是否仍指向当前 `agy-route.exe`（并自动迁移旧版 `Antigravity (免TUN).lnk`）；
+/// 仅在快捷方式已存在且路径不匹配或仍为旧名时才触发写入，常规冷启动仅做一次字节读取（<0.5ms）。
 pub fn heal_ide_shortcut_if_stale(settings: &AppSettings) -> bool {
     #[cfg(windows)]
     {
+        let has_legacy = legacy_ide_shortcut_paths().iter().any(|p| p.exists());
         let Ok(lnk_path) = ide_shortcut_path() else {
             return false;
         };
         if !lnk_path.exists() {
+            if has_legacy {
+                return install_ide_shortcut(settings).is_ok();
+            }
             return false;
+        }
+        if has_legacy {
+            return install_ide_shortcut(settings).is_ok();
         }
         let Ok(expected_gui) = crate::core::autostart::resolve_gui_executable() else {
             return false;
@@ -651,7 +678,7 @@ fn create_lnk_file(lnk_path: &Path, launcher_exe: &Path) -> Result<()> {
               $s.Arguments = '--launch-ide'; \
               $s.WorkingDirectory = $env:AG_LNK_WORKDIR; \
               $s.IconLocation = $env:AG_LNK_ICON; \
-              $s.Description = 'agy-route 免 TUN 按号隔离直启 Antigravity'; \
+              $s.Description = 'agy-route 按号独立路由启动 Antigravity'; \
               $s.Save()";
 
     let out = Command::new("powershell.exe")
@@ -700,6 +727,11 @@ pub fn install_ide_shortcut(settings: &AppSettings) -> Result<PathBuf> {
         if let Some(start_menu_lnk) = ide_start_menu_shortcut_path() {
             let _ = create_lnk_file(&start_menu_lnk, &launcher_exe);
         }
+        for old in legacy_ide_shortcut_paths() {
+            if old.exists() {
+                let _ = std::fs::remove_file(&old);
+            }
+        }
         Ok(lnk_path)
     }
     #[cfg(not(windows))]
@@ -720,6 +752,12 @@ pub fn remove_ide_shortcut() -> Result<bool> {
     if let Some(sm) = ide_start_menu_shortcut_path() {
         if sm.exists() {
             let _ = std::fs::remove_file(&sm);
+            removed = true;
+        }
+    }
+    for old in legacy_ide_shortcut_paths() {
+        if old.exists() {
+            let _ = std::fs::remove_file(&old);
             removed = true;
         }
     }
