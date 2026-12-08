@@ -1506,7 +1506,7 @@ fn render_quick_switch_or_onboarding(
                                 return;
                             }
                             let _ = this_install_cfx.update(cx, |w, _| {
-                                w.send_cmd(BackendCmd::InstallCamoufox);
+                                w.send_cmd(BackendCmd::InstallCamoufox { proxy_addr: None });
                             });
                         }),
                     )),

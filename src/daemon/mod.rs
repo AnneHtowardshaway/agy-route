@@ -167,7 +167,10 @@ pub enum BackendCmd {
     /// 从浏览器台账（registry.json）按邮箱与 Gmail 点号归一化批量认领存量 Camoufox Profile
     SyncBrowserProfiles,
     /// 一键在线下载并安装官方最新 Camoufox Windows 独立内核至 `<data_dir>/camoufox/`
-    InstallCamoufox,
+    InstallCamoufox {
+        /// 可选显式下载代理（如首次初始化向导中刚选择、尚未落盘的前置跳板）；None 时沿用 settings.default_local_hop
+        proxy_addr: Option<String>,
+    },
     /// 手动绑定或解绑单个账号的 Camoufox Profile 目录
     BindAccountBrowserProfile {
         account_id: String,
@@ -2395,7 +2398,7 @@ async fn run_backend_loop(
                 }
                 *oauth_profile_dir.lock().await = None;
             }
-            BackendCmd::InstallCamoufox => {
+            BackendCmd::InstallCamoufox { proxy_addr } => {
                 if camoufox_installing.swap(true, Ordering::SeqCst) {
                     let _ = evt_tx
                         .send(BackendEvent::ToastOk("Camoufox 内核正在下载安装中，请稍候…".into()))
@@ -2410,8 +2413,14 @@ async fn run_backend_loop(
                 tokio::spawn(async move {
                     let settings = st.load_settings().unwrap_or_default();
                     let data_dir = st.data_dir().to_path_buf();
-                    // 自动选路：优先本机前置 hop -> 否则首个在线桥接端口 -> 否则直连
-                    let proxy_override = if !settings.default_local_hop.trim().is_empty() {
+                    // 自动选路：优先显式传入的代理（如向导当前选中的跳板）-> 已保存的本机前置 hop -> 首个在线桥接端口 -> 直连
+                    let explicit_proxy = proxy_addr
+                        .as_deref()
+                        .map(crate::bridge::normalize_local_hop_input)
+                        .filter(|s| !s.is_empty());
+                    let proxy_override = if explicit_proxy.is_some() {
+                        explicit_proxy
+                    } else if !settings.default_local_hop.trim().is_empty() {
                         Some(settings.default_local_hop.trim().to_string())
                     } else {
                         let snaps = br.status_snapshots().await;

@@ -2994,6 +2994,8 @@ pub fn render_onboarding_modal(
     let this_download_ag = this.clone();
     let this_install_cli = this.clone();
     let this_pick_cli = this.clone();
+    let this_install_camoufox = this.clone();
+    let this_pick_camoufox = this.clone();
     let this_probe_hop = this.clone();
 
     let ag_found = ws.detected_antigravity.path.is_some();
@@ -3014,6 +3016,29 @@ pub fn render_onboarding_modal(
         .detected_agy_cli
         .clone()
         .unwrap_or_else(|| "未检测到 agy.exe（可选；点右侧「一键安装」自动走下方代理安装）".into());
+
+    let cfx_found = ws.camoufox.available;
+    let cfx_installing = ws.camoufox_install.is_some();
+    let cfx_title = if cfx_found {
+        format!(
+            "Camoufox 隔离指纹浏览器已就绪{}",
+            ws.camoufox
+                .version
+                .as_deref()
+                .map(|v| format!(" · {v}"))
+                .unwrap_or_default()
+        )
+    } else {
+        "未安装 Camoufox 隔离指纹浏览器（推荐安装）".to_string()
+    };
+    let cfx_desc = ws
+        .camoufox
+        .executable
+        .clone()
+        .unwrap_or_else(|| {
+            "用于每号独立代理 OAuth 登录、风控验证与申诉防关联；点右侧「一键安装」自动走下方代理下载"
+                .into()
+        });
 
     let unimported_keyring = ws.active_keyring_email.clone().filter(|em| {
         !ws.accounts
@@ -3557,6 +3582,207 @@ pub fn render_onboarding_modal(
                                                         });
                                                     })
                                                     .child("选择路径"),
+                                            ),
+                                    )
+                                }),
+                        )
+                        // Camoufox 隔离指纹浏览器
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .px(px(12.))
+                                .py(px(9.))
+                                .rounded_xl()
+                                .bg(palette.muted_surface_bg)
+                                .border_1()
+                                .border_color(palette.border)
+                                .gap(px(8.))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(10.))
+                                        .child(
+                                            v_flex()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .gap(px(2.))
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap(px(7.))
+                                                        .child(status_dot(
+                                                            if cfx_found {
+                                                                palette.status_ok
+                                                            } else {
+                                                                palette.status_warn
+                                                            },
+                                                            cfx_found,
+                                                            7.,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(palette.text_primary)
+                                                                .child(cfx_title),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(palette.text_muted)
+                                                        .truncate()
+                                                        .child(cfx_desc),
+                                                ),
+                                        )
+                                        .when(!cfx_found, |el| {
+                                            let hop_for_cfx = current_norm_hop.clone();
+                                            el.child(
+                                                h_flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        div()
+                                                            .id("onboarding-install-camoufox")
+                                                            .px(px(10.))
+                                                            .py(px(5.))
+                                                            .rounded_lg()
+                                                            .bg(if cfx_installing {
+                                                                palette.subtle_bg
+                                                            } else {
+                                                                palette.indigo_tint
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if cfx_installing {
+                                                                palette.border
+                                                            } else {
+                                                                palette.accent_indigo.opacity(0.45)
+                                                            })
+                                                            .when(!cfx_installing, |d| {
+                                                                d.cursor_pointer()
+                                                                    .hover(|s| s.opacity(0.88))
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if cfx_installing {
+                                                                palette.text_muted
+                                                            } else {
+                                                                palette.accent_indigo
+                                                            })
+                                                            .on_click(move |_, _, cx| {
+                                                                if cfx_installing {
+                                                                    return;
+                                                                }
+                                                                let proxy_addr = if hop_for_cfx
+                                                                    .is_empty()
+                                                                {
+                                                                    None
+                                                                } else {
+                                                                    Some(hop_for_cfx.clone())
+                                                                };
+                                                                let _ = this_install_camoufox
+                                                                    .update(cx, |w, _| {
+                                                                        w.send_cmd(
+                                                                            BackendCmd::InstallCamoufox {
+                                                                                proxy_addr,
+                                                                            },
+                                                                        );
+                                                                    });
+                                                            })
+                                                            .child(if cfx_installing {
+                                                                "安装中…"
+                                                            } else {
+                                                                "一键安装"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("onboarding-pick-camoufox")
+                                                            .px(px(10.))
+                                                            .py(px(5.))
+                                                            .rounded_lg()
+                                                            .bg(palette.card_solid_bg)
+                                                            .border_1()
+                                                            .border_color(palette.border)
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(palette.subtle_bg))
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(palette.text_primary)
+                                                            .on_click(move |_, _, cx| {
+                                                                let _ = this_pick_camoufox
+                                                                    .update(cx, |w, _| {
+                                                                        w.send_cmd(
+                                                                            BackendCmd::PickExecutablePath {
+                                                                                target: "camoufox"
+                                                                                    .into(),
+                                                                            },
+                                                                        );
+                                                                    });
+                                                            })
+                                                            .child("选择路径"),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                                .when_some(ws.camoufox_install.clone(), |el, prog| {
+                                    let pct = prog
+                                        .total_bytes
+                                        .filter(|&t| t > 0)
+                                        .map(|t| {
+                                            ((prog.downloaded_bytes as f64 / t as f64) * 100.0)
+                                                .clamp(0.0, 100.0)
+                                        })
+                                        .unwrap_or(0.0);
+                                    let detail = if let Some(total) =
+                                        prog.total_bytes.filter(|&t| t > 0)
+                                    {
+                                        format!(
+                                            "{} · {:.0}% ({:.1} / {:.1} MB)",
+                                            prog.stage,
+                                            pct,
+                                            prog.downloaded_bytes as f64 / 1_048_576.0,
+                                            total as f64 / 1_048_576.0
+                                        )
+                                    } else {
+                                        prog.stage.clone()
+                                    };
+                                    el.child(
+                                        v_flex()
+                                            .w_full()
+                                            .gap(px(5.))
+                                            .px(px(10.))
+                                            .py(px(7.))
+                                            .rounded_lg()
+                                            .bg(palette.indigo_tint)
+                                            .border_1()
+                                            .border_color(palette.border)
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_primary)
+                                                    .child(detail),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(5.))
+                                                    .rounded_full()
+                                                    .bg(palette.subtle_bg)
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(relative(
+                                                                (pct as f32 / 100.0).max(0.04),
+                                                            ))
+                                                            .rounded_full()
+                                                            .bg(palette.accent_indigo),
+                                                    ),
                                             ),
                                     )
                                 }),

@@ -1564,7 +1564,7 @@ pub fn render_settings(
                                                 return;
                                             }
                                             let _ = this_install_camoufox.update(cx, |w, _| {
-                                                w.send_cmd(BackendCmd::InstallCamoufox);
+                                                w.send_cmd(BackendCmd::InstallCamoufox { proxy_addr: None });
                                             });
                                         })
                                         .child(lucide_icon(
