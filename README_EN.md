@@ -1,0 +1,297 @@
+<div align="center">
+
+<img src="./assets/icons/brand-logo-128.png" alt="agy-route logo" width="84" height="84" />
+
+# agy-route
+
+**Per-Account Isolated Egress Router, Fingerprinted Browser Capsule, and Round-Robin Scheduler for Google Antigravity (Desktop IDE & `agy` CLI)**
+
+Native Rust + GPUI Desktop App · Zero Node.js / Zero Python Runtime · 100% Local
+
+[简体中文](./README.md) · **English**
+
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/weidu12123/agy-route/releases)
+[![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](./LICENSE)
+[![Release](https://img.shields.io/github/v/release/weidu12123/agy-route?style=flat-square&label=Release&color=6366F1)](https://github.com/weidu12123/agy-route/releases)
+
+[Why agy-route?](#-why-agy-route) · [Features](#-features) · [3-Minute Quick Start](#-3-minute-quick-start-windows) · [Advanced](#-advanced) · [Security & Privacy](#-security-privacy--local-first-design) · [FAQ](#-faq) · [Roadmap](#-roadmap)
+
+<br />
+
+<img src="./docs/screenshots/04-dashboard.png" alt="agy-route Dashboard" width="96%" />
+
+</div>
+
+---
+
+## 🎯 Why agy-route?
+
+Official Antigravity works smoothly out of the box for a single account. Once you manage **multiple accounts**, need **clean isolated egress IPs**, want **hands-free quota relay**, or orchestrate parallel **`agy` CLI workers** from Claude Code / Codex, standard setups quickly break down:
+
+| Multi-Account Pain Point | Traditional Setup | How `agy-route` Solves It |
+| :--- | :--- | :--- |
+| **IP Cross-Contamination & System Proxy Pollution** | Changing the OS proxy affects every app on your machine; sharing one IP across accounts raises risk flags | **Per-Process Isolated Router (`:18921`)**: Locks Google / Antigravity core traffic to each account's dedicated egress (**Fail-Closed**), routes third-party traffic via your local proxy hop, and never touches the OS proxy |
+| **Risky Login, Verification & Appeal Flows** | Switching Google accounts in a regular browser leaks cookies, fingerprints, and mismatched IPs | **Built-In Native Camoufox Isolation**: Dedicated browser profile + matching per-account egress for one-click OAuth login, verification, and TOS appeal flows |
+| **Opaque Quotas & Interrupted Agent Turns** | Hard to track 5-hour vs. weekly quotas across accounts, and manual switching can kill active conversations | **CPA-Style Quota Visibility + Round-Robin Relay**: Clear Gemini 4 & Claude/GPT 5H/weekly bars with 3-layer anti-interrupt locks that only switch when idle |
+| **CLI & Multi-Agent Concurrency** | Difficult to safely share an account pool across terminals or external AI agents without draining primary accounts | **`agyr` CLI Shims + Built-In MCP Server**: Parallel isolated workers with quota stop-loss floor, read-only guardrails, and explicit account whitelists |
+
+---
+
+## ✨ Features
+
+### 1. Account Overview & CPA-Style Quota Visibility
+
+- **Grouped Dual-Window Quotas**: Separately displays **Gemini** (including the Gemini 4 family) and **Claude / GPT** **5-hour** and **weekly** remaining quotas with countdown reset timers, automatically detecting plan tiers and model availability.
+- **True Round-Robin Relay**: Click-to-number your preferred relay order; when quota drops below threshold, `agy-route` advances cyclically to the next healthy account (never bouncing back and forth to a recovered head) guarded by a 3-layer anti-interrupt lock (UI activity + read-only SQLite conversation run state + continuous idle grace) so running agents are never cut off mid-turn.
+- **Staggered Background Patrol**: Low-frequency control-plane checks track tier changes, quota rollovers, and account health with zero inference overhead.
+
+<div align="center">
+  <img src="./docs/screenshots/05-accounts.png" alt="Accounts View with CPA-Style Quota Panels" width="96%" />
+</div>
+
+---
+
+### 2. Native Camoufox Browser Isolation (Login · Verify · Appeal)
+
+- **Zero Playwright / Zero Python**: Launches portable Camoufox directly as a native process, with one-click kernel download right inside the onboarding wizard or Settings.
+- **Per-Account Profile & Same-Egress Lock**: Every account gets its own isolated profile directory, region-aligned fingerprint, and dedicated `:109XX` single-account proxy bridge (never split, never falls back).
+- **Closed-Loop Recovery**: Automatically flags accounts requiring verification or hitting TOS suspension (blocking accidental IDE switches), and provides one-click **`Verify`** / **`Appeal`** actions that open the official Google page directly inside that account's isolated browser and IP.
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/01-account-verify.png" alt="Verification needed badge and one-click verify" /></td>
+    <td width="50%"><img src="./docs/screenshots/02-account-appeal.png" alt="TOS suspension guardrail and one-click appeal" /></td>
+  </tr>
+</table>
+
+<div align="center">
+  <img src="./docs/screenshots/03-camoufox-appeal.png" alt="Isolated Camoufox opening the official Antigravity appeal page" width="88%" />
+</div>
+
+---
+
+### 3. Proxy Bridge Pool & Binding-Load Guardrails
+
+- **Dual-Protocol Native Bridges**: Local HTTP CONNECT + SOCKS5 listeners supporting both **IPv4 and IPv6** upstreams, with optional chaining through a local upstream hop (Clash / FlClash / v2rayN / Xray).
+- **Crowding Risk Alerts**: Card and table views show live egress IP, region, latency, and bound-account load, automatically highlighting **`Crowded (≥3)`** nodes; click any binding badge to expand bound accounts and rebind in seconds.
+- **Instant Multi-Field Search**: Filter proxies in real time by node name, country, egress IP, port, or **bound account email**.
+
+<div align="center">
+  <img src="./docs/screenshots/06-proxies.png" alt="Proxy Bridge Pool and Crowding Alerts" width="96%" />
+</div>
+
+---
+
+### 4. `:18921` 3-Way Smart Split Router
+
+Launches Antigravity with per-process proxy injection so your OS proxy stays untouched, with hot-swapping between **Smart Split** and **Global Account Proxy** without restarting the IDE:
+
+- **Account Egress (Fail-Closed)**: Locked guardrail for core Google / Antigravity domains (`googleapis.com`, `google.com`, `antigravity.*`, `gstatic.com`, etc.) and raw public IPs; if the upstream drops, connections fail closed rather than leaking to direct or local hop.
+- **Local Hop (Default Fallback)**: Routes third-party MCP servers, GitHub, external APIs, and web traffic through your local proxy client (Clash / FlClash / v2rayN) without burning clean residential IP bandwidth.
+- **Direct**: Built-in loopback & private LAN ranges plus custom direct-bypass domains for intranet or domestic services.
+
+<div align="center">
+  <img src="./docs/screenshots/07-routing.png" alt="3-Way Smart Split Routing Engine" width="96%" />
+</div>
+
+---
+
+### 5. Concurrent Multi-Account MCP Server (Claude Code / Codex / Cursor / IDE)
+
+Ships with a standard JSON-RPC 2.0 stdio MCP server (`agy-route-cli mcp`) exposing 6 tools (`agy_list_accounts`, `agy_run`, `agy_spawn`, `agy_status`, `agy_wait`, `agy_kill`) so any MCP-compatible AI client can dispatch parallel, isolated official `agy` CLI workers:
+
+- **Strict Isolation**: Each worker runs over its account's dedicated `:109XX` Fail-Closed bridge with a brief RAII Keyring lease/restore handshake that never disrupts your active IDE session.
+- **Safety Guardrails**: Configurable **quota stop-loss floor** (default `≤ 20%` halts MCP dispatch to preserve primary accounts), **default read-only `--mode plan` + global read-only lock**, and **per-account exposure whitelist**.
+- **One-Click Setup**: Built-in JSON / Codex TOML copy buttons and an AI auto-setup prompt.
+
+<div align="center">
+  <img src="./docs/screenshots/08-mcp.png" alt="MCP Server Quota Guardrails and Account Pool" width="96%" />
+</div>
+
+---
+
+## 🚀 3-Minute Quick Start (Windows)
+
+> **Requirements**: Windows 10 / 11 (x64) with official [Google Antigravity](https://antigravity.google/) installed.
+
+### Step 1: Download & Install
+
+Grab the latest Windows build from [**Releases**](https://github.com/weidu12123/agy-route/releases) (built automatically on GitHub Actions runners with `SHA256SUMS.txt`):
+
+- **Installer (Recommended)**: `agy-route-vX.Y.Z-windows-x86_64-setup.exe`
+  Zero-UAC user-level install to `%LOCALAPPDATA%\Programs\agy-route\`. Automatically stops background tray instances during upgrades and uninstalls.
+- **Portable ZIP**: `agy-route-vX.Y.Z-windows-x86_64-portable.zip`
+  Extract anywhere and run `agy-route.exe`. Moving the folder later is safe — startup self-healing automatically updates enabled shortcuts, autostart, and CLI shims.
+
+### Step 2: Complete the First-Run Wizard
+
+On first launch, a clean single-screen onboarding modal walks you through setup (re-openable anytime from the top of `Settings → General & Tray`):
+
+1. **Auto-Detect**: Locates Antigravity IDE and `agy` CLI automatically.
+2. **Install Camoufox**: Click **One-Click Install** to download the portable isolated browser (supports your selected local proxy for faster download).
+3. **Select Local Hop (Optional)**: Detects running Clash / FlClash / v2rayN / Xray ports on localhost.
+4. **Enable Shortcuts**: Optionally create the desktop **`Antigravity 启动器`** launcher, silent autostart, `agyr` CLI shims, and the `agy` CLI telemetry `statusLine`.
+
+### Step 3: Import Proxies & Sign In
+
+1. Open **Proxies** (`代理桥`) and add or batch-import your SOCKS5 / HTTP endpoints (`socks5://user:pass@host:port`, IPv4/IPv6).
+2. Open **Accounts** (`账号`) → **`+ Import Account`**, bind a proxy node, and launch the isolated Camoufox browser to complete Google OAuth sign-in.
+
+### Step 4: Launch Antigravity via Desktop Launcher
+
+Double-click the desktop **`Antigravity 启动器`** shortcut (or click **Restart IDE** in Dashboard). Antigravity launches directly wired into `:18921` without altering Windows system proxy settings.
+
+---
+
+## 🛠️ Advanced
+
+<details>
+<summary><b>1. Isolated Terminal Launcher (<code>agyr</code>) & Live <code>agy</code> CLI Telemetry Bar (<code>statusLine</code>)</b></summary>
+
+Once CLI shims are installed, use `agyr` from any project directory in a new terminal:
+
+```powershell
+# Launch `agy` CLI using the active account's isolated proxy (reuses :18921 split routing when matching IDE)
+agyr
+
+# Assign a short alias (e.g. `a`) to account #1, then switch & resume conversation in one command
+agy-route-cli cli alias 1 a
+agyr-a -c
+
+# Advance to the next account in relay order and resume the current workspace session
+agyr next -c
+```
+
+You can also enable the native 2-line ANSI telemetry bar (`statusLine`, sync fast-path `<5ms` startup) directly below the `agy` prompt showing model, context usage bar, cache hit rate, live `tok/s`, active account & proxy, and `5H / weekly` remaining quotas:
+
+```powershell
+agy-route-cli statusline install
+agy-route-cli statusline preview
+```
+
+</details>
+
+<details>
+<summary><b>2. Pure-Rust Native IDE Enhancer (Zero Node.js)</b></summary>
+
+`agy-route` embeds a lightweight pure-Rust RFC 6455 CDP host (no Node.js runtime required) configurable under the **IDE Enhance** (`前端注入`) tab:
+
+- Live `5H / weekly` quota & context rings inside the IDE composer;
+- Bottom-left quick switcher showing only healthy switchable accounts (`U+P / Pro / Ultra / Free` filters);
+- Real-time task progress trail, per-account cost/usage attribution, and health timeline.
+
+</details>
+
+<details>
+<summary><b>3. Connecting the MCP Server (Antigravity IDE / Claude Code / Codex CLI)</b></summary>
+
+Copy the ready-made snippet from the **MCP** tab, or install via CLI (automatically creates a `.agy-route.bak` backup before editing):
+
+```powershell
+agy-route-cli mcp-config status
+agy-route-cli mcp-config install antigravity
+agy-route-cli mcp-config install claude
+agy-route-cli mcp-config install codex
+```
+
+Manual stdio configuration:
+
+```json
+{
+  "mcpServers": {
+    "agy-route": {
+      "command": "agy-route-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><b>4. Useful <code>agy-route-cli</code> Commands</b></summary>
+
+```powershell
+agy-route-cli ls --ok                 # List healthy accounts (supports --json)
+agy-route-cli current --json          # Show active account and bound egress route
+agy-route-cli proxy status --up       # Check online proxy bridges
+agy-route-cli launch-ide              # Launch Antigravity IDE with isolated routing
+agy-route-cli ide status              # Inspect IDE proxy injection status
+agy-route-cli ide doctor              # Run full environment diagnostics
+agy-route-cli ide next --dry-run      # Preview next relay candidate
+agy-route-cli ide shortcut install    # Install/repair desktop launcher shortcut
+agy-route-cli autostart on            # Enable silent minimized startup
+```
+
+</details>
+
+<details>
+<summary><b>5. Build from Source (Rust ≥ 1.85)</b></summary>
+
+> Requires **Windows 10 / 11 (x64)** and **Rust ≥ 1.85** (`edition = "2024"`).
+
+```powershell
+# 1. Run full test suite (unit + real-TCP bridge E2E + headless GPUI UI tests)
+cargo test
+
+# 2. Build release binaries (GUI + CLI)
+cargo build --release
+
+# 3. Optional: package Windows installer locally with Inno Setup 6
+iscc installer\agy-route.iss
+
+# 4. Run desktop app
+.\target\release\agy-route.exe
+```
+
+</details>
+
+---
+
+## 🔒 Security, Privacy & Local-First Design
+
+- **100% Local, Zero Telemetry**: No analytics, no tracking, no third-party relay servers. Traffic only flows between your configured proxies and official endpoints.
+- **OS-Level Credential Encryption**: Data is stored locally at `~/.agy-route/agy-route.db` (override via `AGY_ROUTE_DATA_DIR`), with all OAuth tokens and proxy credentials encrypted via **Windows DPAPI** bound to your OS user account.
+- **Strict Fail-Closed Isolation**: Both `:109XX` single-account bridges and the `:18921` Account Egress lane fail closed on upstream errors — never silently falling back to direct connections or another account's IP.
+- **Official Client & Protocol Compliance**: IDE launching, CLI isolation, and MCP orchestration operate purely through the official Antigravity client, unmodified `agy` CLI, and standard proxy protocols — no binary patching or quota circumvention.
+
+---
+
+## ❓ FAQ
+
+**Q: Recent Antigravity versions follow the OS proxy natively — why still use the desktop launcher?**  
+A: The OS proxy is global and can only point to a single exit. Launching Antigravity via `agy-route` injects `:18921` only into the Antigravity process so each account uses its own dedicated IP while third-party traffic splits cleanly to your local hop — leaving all other apps untouched.
+
+**Q: Can I use `agy-route` without Clash / v2rayN?**  
+A: Yes. The local hop is completely optional. If your SOCKS5/HTTP proxies are directly reachable, simply set the fallback route in **Routing** (`出站路由`) to **Direct** (`本机直连`) and leave the local hop empty.
+
+**Q: Why did I still see the old UI after reinstalling or upgrading?**  
+A: Closing the window minimizes `agy-route` to the system tray to keep `:18921` alive. The `v1.0.0` installer automatically terminates background tray instances before upgrading/uninstalling; if upgrading the portable ZIP manually, right-click the tray icon and choose **Quit** first.
+
+**Q: What happens if multiple accounts share one proxy node?**  
+A: It is supported, though dedicated exits are recommended for primary accounts. Nodes bound to `≥ 3` accounts are flagged as **Crowded** in the Proxies view so you can expand and rebind accounts quickly.
+
+**Q: Can I move the portable folder or migrate to another PC?**  
+A: Moving the portable folder on the same machine is seamless — startup self-healing refreshes shortcuts, autostart, and CLI paths automatically. When moving to a different PC, re-import proxies and sign in again since stored credentials are encrypted with machine/user-bound Windows DPAPI keys.
+
+---
+
+## 🗺️ Roadmap
+
+- [x] **v1.0.0 (Windows x64)**: Per-account `:18921` 3-way split router, Camoufox isolated login/verify/appeal loop, CPA-style quota visibility & round-robin relay, proxy crowding guardrails, `agyr` CLI isolation + `statusLine`, concurrent MCP Server.
+- [ ] **v1.1.0 — Native macOS Support**: Full Apple Silicon (`aarch64`) & Intel (`x86_64`) support with `.dmg` packaging.
+- [ ] **v1.1.0 — `agyr acp` Transparent Passthrough**: Per-account isolated stdio passthrough for official Agent Client Protocol (`agy acp`) integrations.
+- [ ] **Ongoing**: Enhanced routing diagnostics, usage analytics, and community-requested improvements.
+
+---
+
+## 🙏 Acknowledgements & License
+
+- Embedded pure-browser IDE enhancement modules (`assets/native_ui/`) are adapted from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) under the MIT License (see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)).
+- Isolated browser workflows are powered by [Camoufox](https://github.com/daijro/camoufox); desktop UI is built with [GPUI](https://www.gpui.rs/).
+
+> **Disclaimer**: `agy-route` is an independent open-source routing and multi-environment utility and is not affiliated with or endorsed by Google or Antigravity. Please comply with Google's Terms of Service and applicable laws.
+
+Released under the [**MIT License**](./LICENSE).

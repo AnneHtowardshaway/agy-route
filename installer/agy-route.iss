@@ -1,10 +1,10 @@
 ; agy-route Windows x64 User-Level Installer (Inno Setup 6)
 ; Zero-UAC install to %LOCALAPPDATA%\Programs\agy-route with LZMA2 compression.
 ; Build locally or in GitHub Actions:
-;   ISCC.exe /DMyAppVersion=0.1.0 /DMyOutputBase=agy-route-v0.1.0-windows-x86_64-setup installer\agy-route.iss
+;   ISCC.exe /DMyAppVersion=1.0.0 /DMyOutputBase=agy-route-v1.0.0-windows-x86_64-setup installer\agy-route.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "1.0.0"
 #endif
 
 #ifndef MyOutputBase
@@ -54,6 +54,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut for agy-route"; Gro
 Source: "..\target\release\agy-route.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\agy-route-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README_EN.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\native_ui\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-agy-powertools.txt"; Flags: ignoreversion
