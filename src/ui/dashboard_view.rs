@@ -10,8 +10,8 @@ use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
-    account_avatar, extract_key_quotas, extract_w_5h_summary,
-    kpi_card, quota_summary_badge, render_model_quota_grid, status_dot, tier_badge,
+    account_avatar, extract_cpa_quota_groups, extract_w_5h_summary,
+    kpi_card, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
 };
 use crate::ui::workspace::{NavTab, Workspace};
 
@@ -321,7 +321,7 @@ fn render_current_session_card(
 
     if let Some(acc) = matched_account {
         let (w_pct, h_pct) = extract_w_5h_summary(acc);
-        let bars = extract_key_quotas(acc);
+        let cpa_groups = extract_cpa_quota_groups(acc);
         let proxy = ws.proxy_for(acc.bound_proxy_id.as_deref());
         let can_switch =
             proxy.is_some_and(|p| p.enabled && p.hk_redirected != Some(true)) && !acc.disabled;
@@ -674,9 +674,9 @@ fn render_current_session_card(
             );
         }
 
-        // Antigravity Tools 风格 2×2 等宽紧凑模型额度网格
-        if !bars.is_empty() {
-            card = card.child(render_model_quota_grid(&bars, palette));
+        // CPA 风格分组额度面板（GEMINI 模型 / CLAUDE 和 GPT 模型，每组展示 5 小时限额 + 周限额）
+        if !cpa_groups.is_empty() {
+            card = card.child(render_cpa_quota_panel(&cpa_groups, palette));
         }
 
         // 底部动作栏：主按钮始终保留「启动 IDE / 重启 IDE」，与「启动 agy」「刷新额度」「接力下一 Pro」并列不互相顶掉

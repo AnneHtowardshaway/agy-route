@@ -463,6 +463,32 @@ pub fn short_reset_time(raw: &str) -> String {
     raw.chars().take(16).collect()
 }
 
+/// CPA 风格自然中文倒计时（如 `5 小时 0 分后刷新` / `6 天 2 小时后刷新`）。
+pub fn format_reset_cn(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        let secs = (dt.timestamp() - chrono::Utc::now().timestamp()).max(0);
+        if secs == 0 {
+            return "即将刷新".to_string();
+        }
+        let total_mins = (secs + 59) / 60;
+        let days = total_mins / 1440;
+        let hours = (total_mins % 1440) / 60;
+        let mins = total_mins % 60;
+        if days > 0 {
+            return format!("{days} 天 {hours} 小时后刷新");
+        }
+        if hours > 0 {
+            return format!("{hours} 小时 {mins} 分后刷新");
+        }
+        return format!("{mins} 分后刷新");
+    }
+    String::new()
+}
+
 /// 提取 Antigravity Tools 口径的 `(weekly%, 5h%)` 配额汇总（优先隔离 Gemini 主配额组，避免 3P 占位 0% 误污染）。
 pub fn extract_w_5h_summary(acc: &AccountRecord) -> (Option<i32>, Option<i32>) {
     let Some(ref q) = acc.quota else {
@@ -717,87 +743,396 @@ pub fn extract_key_quotas(acc: &AccountRecord) -> Vec<(String, i32, String)> {
     out
 }
 
-/// Antigravity Tools 风格 2×2 等宽紧凑模型额度网格（奇数项补齐右占位，绝不拉成孤立长条）。
-pub fn render_model_quota_grid(
-    quota_bars: &[(String, i32, String)],
+/// CPA 风格单条额度窗口（5 小时限额 / 周限额）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CpaQuotaBucketRow {
+    pub pct: i32,
+    pub reset_text: String,
+}
+
+/// CPA 风格分组额度视图（GEMINI 模型 / CLAUDE 和 GPT 模型 / 独立旗舰组）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CpaQuotaGroupView {
+    pub title: String,
+    pub model_tags: Vec<String>,
+    /// 若该账号未开放此分组的高级模型（如学生/Jio Pro 无 Claude），显示淡灰「未开放」提示而非假绿条
+    pub unavailable_hint: Option<String>,
+    pub five_h: Option<CpaQuotaBucketRow>,
+    pub weekly: Option<CpaQuotaBucketRow>,
+}
+
+fn extract_group_5h_weekly_rows(
+    group: &crate::core::models::QuotaGroup,
+) -> (Option<CpaQuotaBucketRow>, Option<CpaQuotaBucketRow>) {
+    let mut five_h: Option<(i32, String)> = None;
+    let mut weekly: Option<(i32, String)> = None;
+    for b in &group.buckets {
+        if !b.remaining_fraction.is_finite() {
+            continue;
+        }
+        let pct = (b.remaining_fraction * 100.0).round().clamp(0.0, 100.0) as i32;
+        let w = b.window.to_ascii_lowercase();
+        let bid = b.bucket_id.to_ascii_lowercase();
+        let is_weekly = w.contains("week") || bid.contains("week") || w.contains("7d") || bid.contains("7d");
+        let target = if is_weekly { &mut weekly } else { &mut five_h };
+        let replace = match target {
+            None => true,
+            Some((old_pct, old_rt)) => pct < *old_pct || (pct == *old_pct && old_rt.is_empty() && !b.reset_time.is_empty()),
+        };
+        if replace {
+            *target = Some((pct, b.reset_time.clone()));
+        }
+    }
+    (
+        five_h.map(|(pct, rt)| CpaQuotaBucketRow {
+            pct,
+            reset_text: format_reset_cn(&rt),
+        }),
+        weekly.map(|(pct, rt)| CpaQuotaBucketRow {
+            pct,
+            reset_text: format_reset_cn(&rt),
+        }),
+    )
+}
+
+/// 提取 CPA 风格分组配额视图（GEMINI 模型 + CLAUDE 和 GPT 模型，每组拆出 5 小时限额与周限额两条清晰进度条，
+/// 同时在组标题旁用轻量短签标出账号实际拥有的具体模型，一目了然区分 Paid/Pixel Pro 与学生/Jio Pro）。
+pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
+    let Some(ref q) = acc.quota else {
+        return Vec::new();
+    };
+    if q.quota_groups.is_empty() && q.models.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. 按 Gemini / Claude&GPT 收集账号实际拥有的去重模型短签与 fallback 余量
+    let mut gemini_models: Vec<(u8, String, i32, String)> = Vec::new();
+    let mut claude_models: Vec<(u8, String, i32, String)> = Vec::new();
+    let mut seen_gemini = std::collections::HashSet::new();
+    let mut seen_claude = std::collections::HashSet::new();
+
+    let mut sorted_models: Vec<(u8, String, String, i32, String, bool)> = Vec::new();
+    for m in &q.models {
+        let lower = m.name.to_ascii_lowercase();
+        let (rank, key, label) = normalize_model_chip(&m.name, m.display_name.as_deref());
+        let is_claude_or_gpt = lower.starts_with("claude") || lower.starts_with("gpt");
+        sorted_models.push((
+            rank,
+            key,
+            label,
+            m.percentage.clamp(0, 100),
+            m.reset_time.clone(),
+            is_claude_or_gpt,
+        ));
+    }
+    sorted_models.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+    for (rank, key, label, pct, rt, is_3p) in sorted_models {
+        if is_3p {
+            if seen_claude.insert(key) {
+                claude_models.push((rank, label, pct, rt));
+            }
+        } else if seen_gemini.insert(key) {
+            gemini_models.push((rank, label, pct, rt));
+        }
+    }
+
+    // 2. 匹配官方 quota_groups
+    let gemini_group = q.quota_groups.iter().find(|g| {
+        let gn = g.display_name.to_ascii_lowercase();
+        (gn.contains("gemini") && !gn.contains("argon") && !gn.contains("carbon"))
+            || g.buckets
+                .iter()
+                .any(|b| b.bucket_id.to_ascii_lowercase().starts_with("gemini"))
+    });
+    let claude_group = q.quota_groups.iter().find(|g| {
+        let gn = g.display_name.to_ascii_lowercase();
+        gn.contains("claude")
+            || gn.contains("gpt")
+            || gn.contains("3p")
+            || g.buckets
+                .iter()
+                .any(|b| b.bucket_id.to_ascii_lowercase().starts_with("3p"))
+    });
+
+    let mut out = Vec::new();
+
+    // 分组 1：GEMINI 模型
+    let (mut g_5h, g_weekly) = gemini_group
+        .map(extract_group_5h_weekly_rows)
+        .unwrap_or((None, None));
+    if g_5h.is_none() && !gemini_models.is_empty() {
+        let worst = gemini_models
+            .iter()
+            .min_by_key(|m| m.2)
+            .unwrap();
+        g_5h = Some(CpaQuotaBucketRow {
+            pct: worst.2,
+            reset_text: format_reset_cn(&worst.3),
+        });
+    }
+    let gemini_tags: Vec<String> = gemini_models.iter().take(3).map(|m| m.1.clone()).collect();
+    if g_5h.is_some() || g_weekly.is_some() || !gemini_tags.is_empty() {
+        out.push(CpaQuotaGroupView {
+            title: "GEMINI 模型".into(),
+            model_tags: gemini_tags,
+            unavailable_hint: None,
+            five_h: g_5h,
+            weekly: g_weekly,
+        });
+    }
+
+    // 分组 2：CLAUDE 和 GPT 模型
+    let has_claude_models = !claude_models.is_empty();
+    let claude_tags: Vec<String> = claude_models.iter().take(3).map(|m| m.1.clone()).collect();
+    let (mut c_5h, c_weekly) = claude_group
+        .map(extract_group_5h_weekly_rows)
+        .unwrap_or((None, None));
+    if c_5h.is_none() && has_claude_models {
+        let worst = claude_models.iter().min_by_key(|m| m.2).unwrap();
+        c_5h = Some(CpaQuotaBucketRow {
+            pct: worst.2,
+            reset_text: format_reset_cn(&worst.3),
+        });
+    }
+
+    // 若账号已拉到具体 models 列表，却完全不含 Claude/GPT，明确展示「未开放」（区分学生/Jio Pro 与满血 Pro）
+    if !q.models.is_empty() && !has_claude_models {
+        out.push(CpaQuotaGroupView {
+            title: "CLAUDE 和 GPT 模型".into(),
+            model_tags: Vec::new(),
+            unavailable_hint: Some("未开放".into()),
+            five_h: None,
+            weekly: None,
+        });
+    } else if c_5h.is_some() || c_weekly.is_some() || has_claude_models {
+        out.push(CpaQuotaGroupView {
+            title: "CLAUDE 和 GPT 模型".into(),
+            model_tags: claude_tags,
+            unavailable_hint: None,
+            five_h: c_5h,
+            weekly: c_weekly,
+        });
+    }
+
+    // 分组 3+：若存在独立 Argon / Carbon 组，追加展示
+    for g in &q.quota_groups {
+        let gn = g.display_name.to_ascii_lowercase();
+        let is_extra = gn.contains("argon") || gn.contains("carbon");
+        if is_extra {
+            let (e_5h, e_w) = extract_group_5h_weekly_rows(g);
+            if e_5h.is_some() || e_w.is_some() {
+                out.push(CpaQuotaGroupView {
+                    title: g.display_name.to_ascii_uppercase(),
+                    model_tags: Vec::new(),
+                    unavailable_hint: None,
+                    five_h: e_5h,
+                    weekly: e_w,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn render_cpa_quota_bar_row(
+    label: &'static str,
+    row: Option<&CpaQuotaBucketRow>,
     palette: &Palette,
 ) -> AnyElement {
-    let mut grid = v_flex().w_full().gap(px(5.));
-    for pair in quota_bars.chunks(2) {
-        let mut row = h_flex().w_full().gap(px(6.));
-        for (label, pct, reset) in pair {
-            let c = palette.quota_color(*pct);
-            let show_reset = !reset.is_empty() && *pct < 100;
-            row = row.child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(9.))
-                    .py(px(6.))
-                    .gap(px(4.))
-                    .rounded_lg()
-                    .bg(palette.muted_surface_bg)
+    let (pct_opt, pct_text, reset_text, color) = match row {
+        Some(r) => {
+            let c = palette.quota_color(r.pct);
+            let status_txt = if r.pct <= 0 {
+                "已耗尽 0%".to_string()
+            } else {
+                format!("可用 {}%", r.pct)
+            };
+            let rt = if r.reset_text.is_empty() {
+                "-".to_string()
+            } else {
+                r.reset_text.clone()
+            };
+            (Some(r.pct), status_txt, rt, c)
+        }
+        None => (None, "-".to_string(), String::new(), palette.border),
+    };
+
+    v_flex()
+        .w_full()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child(label),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if pct_opt.is_some() {
+                                    color
+                                } else {
+                                    palette.text_faint
+                                })
+                                .child(pct_text),
+                        )
+                        .when(!reset_text.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(palette.text_faint)
+                                    .truncate()
+                                    .child(reset_text),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(4.5))
+                .rounded_full()
+                .bg(palette.subtle_bg)
+                .overflow_hidden()
+                .when_some(pct_opt, |el, pct| {
+                    el.child(
+                        div()
+                            .w(relative(pct.clamp(0, 100) as f32 / 100.0))
+                            .h_full()
+                            .rounded_full()
+                            .bg(color),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// CPA 风格白底细边分组额度面板：
+/// `GEMINI 模型`（5 小时限额 + 周限额） / 分割线 / `CLAUDE 和 GPT 模型`（5 小时限额 + 周限额或「未开放」），
+/// 每组标题旁附账号实际拥有的核心模型微胶囊，兼顾极简美感与渠道权限透明度。
+pub fn render_cpa_quota_panel(
+    groups: &[CpaQuotaGroupView],
+    palette: &Palette,
+) -> AnyElement {
+    let mut panel = v_flex()
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .gap(px(9.))
+        .rounded_xl()
+        .bg(palette.muted_surface_bg)
+        .border_1()
+        .border_color(palette.border);
+
+    for (idx, g) in groups.iter().enumerate() {
+        let mut section = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .when(idx > 0, |el| {
+                el.pt(px(8.)).border_t_1().border_color(palette.divider)
+            });
+
+        // 组标题 + 模型能力短签 / 未开放态
+        let mut title_row = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(palette.text_secondary)
+                    .child(g.title.clone()),
+            );
+
+        if let Some(ref hint) = g.unavailable_hint {
+            title_row = title_row.child(
+                div()
+                    .px(px(6.5))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(palette.subtle_bg)
                     .border_1()
                     .border_color(palette.border)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .truncate()
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .when(show_reset, |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(9.5))
-                                                .text_color(palette.text_faint)
-                                                .child(reset.clone()),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c)
-                                            .child(format!("{pct}%")),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(3.5))
-                            .rounded_full()
-                            .bg(palette.subtle_bg)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(relative((*pct).clamp(0, 100) as f32 / 100.0))
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(c),
-                            ),
-                    ),
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_faint)
+                    .child(hint.clone()),
             );
+            section = section.child(title_row);
+        } else {
+            if !g.model_tags.is_empty() {
+                let mut tags_row = h_flex().items_center().gap(px(4.)).flex_wrap();
+                for tag in &g.model_tags {
+                    let is_flagship = tag.starts_with("G4") || tag.starts_with("Opus");
+                    tags_row = tags_row.child(
+                        div()
+                            .px(px(5.5))
+                            .py(px(0.5))
+                            .rounded_md()
+                            .bg(if is_flagship {
+                                palette.indigo_tint
+                            } else {
+                                palette.card_solid_bg
+                            })
+                            .border_1()
+                            .border_color(if is_flagship {
+                                palette.accent_indigo.opacity(0.28)
+                            } else {
+                                palette.border
+                            })
+                            .text_size(px(9.5))
+                            .font_weight(if is_flagship {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_flagship {
+                                palette.accent_indigo
+                            } else {
+                                palette.text_muted
+                            })
+                            .child(tag.clone()),
+                    );
+                }
+                title_row = title_row.child(tags_row);
+            }
+            section = section.child(title_row);
+            section = section.child(render_cpa_quota_bar_row(
+                "5 小时限额",
+                g.five_h.as_ref(),
+                palette,
+            ));
+            if g.weekly.is_some() {
+                section = section.child(render_cpa_quota_bar_row(
+                    "周限额",
+                    g.weekly.as_ref(),
+                    palette,
+                ));
+            }
         }
-        if pair.len() == 1 {
-            row = row.child(div().flex_1().min_w_0());
-        }
-        grid = grid.child(row);
+
+        panel = panel.child(section);
     }
-    grid.into_any_element()
+
+    panel.into_any_element()
 }
 
 /// 提取账号的综合可用配额分（用于 Dashboard 智能推荐与均值计算）。
@@ -820,8 +1155,11 @@ pub fn account_primary_quota_pct(acc: &AccountRecord) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_key_quotas;
-    use crate::core::models::{AccountRecord, DeviceProfile, ModelQuota, OAuthToken, QuotaSnapshot};
+    use super::{extract_cpa_quota_groups, extract_key_quotas};
+    use crate::core::models::{
+        AccountRecord, DeviceProfile, ModelQuota, OAuthToken, QuotaBucket, QuotaGroup,
+        QuotaSnapshot,
+    };
 
     fn make_acc_with_models(models: Vec<ModelQuota>) -> AccountRecord {
         AccountRecord {
@@ -910,5 +1248,82 @@ mod tests {
             .map(|(l, _, _)| l)
             .collect();
         assert_eq!(student_labels, vec!["G3.8 Flash", "G3.5 Lite", "G3.1 Image"]);
+    }
+
+    #[test]
+    fn extract_cpa_quota_groups_shows_5h_and_weekly_and_flags_missing_claude() {
+        let mut paid_pro = make_acc_with_models(vec![
+            mq("gemini-4-carbon", Some("Gemini 4 Carbon"), 100),
+            mq("gemini-3.8-flash-tiered", None, 100),
+            mq("claude-opus-5-5-high", Some("Claude Opus 5.5 (High)"), 100),
+            mq("claude-sonnet-5-5-high", Some("Claude Sonnet 5.5 (High)"), 100),
+        ]);
+        paid_pro.quota.as_mut().unwrap().quota_groups = vec![
+            QuotaGroup {
+                display_name: "Gemini Models".into(),
+                description: None,
+                buckets: vec![
+                    QuotaBucket {
+                        bucket_id: "gemini-5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.81,
+                        reset_time: String::new(),
+                        display_name: None,
+                    },
+                    QuotaBucket {
+                        bucket_id: "gemini-weekly".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: 0.47,
+                        reset_time: String::new(),
+                        display_name: None,
+                    },
+                ],
+            },
+            QuotaGroup {
+                display_name: "Claude and GPT models".into(),
+                description: None,
+                buckets: vec![
+                    QuotaBucket {
+                        bucket_id: "3p-5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: 1.0,
+                        reset_time: String::new(),
+                        display_name: None,
+                    },
+                    QuotaBucket {
+                        bucket_id: "3p-weekly".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: 0.92,
+                        reset_time: String::new(),
+                        display_name: None,
+                    },
+                ],
+            },
+        ];
+
+        let groups = extract_cpa_quota_groups(&paid_pro);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].title, "GEMINI 模型");
+        assert_eq!(groups[0].model_tags, vec!["G4 Carbon", "G3.8 Flash"]);
+        assert_eq!(groups[0].five_h.as_ref().unwrap().pct, 81);
+        assert_eq!(groups[0].weekly.as_ref().unwrap().pct, 47);
+        assert_eq!(groups[1].title, "CLAUDE 和 GPT 模型");
+        assert_eq!(groups[1].model_tags, vec!["Opus 5.5", "Sonnet 5.5"]);
+        assert_eq!(groups[1].five_h.as_ref().unwrap().pct, 100);
+        assert_eq!(groups[1].weekly.as_ref().unwrap().pct, 92);
+        assert!(groups[1].unavailable_hint.is_none());
+
+        // 学生/Jio Pro（无 Claude 模型）应显式标出「未开放」
+        let student_pro = make_acc_with_models(vec![
+            mq("gemini-3.8-flash-tiered", None, 100),
+            mq("gemini-3.5-flash-lite", Some("Gemini 3.5 Flash Lite"), 100),
+        ]);
+        let st_groups = extract_cpa_quota_groups(&student_pro);
+        assert_eq!(st_groups.len(), 2);
+        assert_eq!(st_groups[0].title, "GEMINI 模型");
+        assert_eq!(st_groups[0].five_h.as_ref().unwrap().pct, 100);
+        assert_eq!(st_groups[1].title, "CLAUDE 和 GPT 模型");
+        assert_eq!(st_groups[1].unavailable_hint.as_deref(), Some("未开放"));
+        assert!(st_groups[1].five_h.is_none());
     }
 }

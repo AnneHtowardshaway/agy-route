@@ -8,8 +8,8 @@ use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
-    account_avatar, account_avatar_styled, extract_key_quotas, extract_w_5h_summary,
-    format_last_used, quota_summary_badge, render_model_quota_grid, status_dot, tier_badge,
+    account_avatar, account_avatar_styled, extract_cpa_quota_groups, extract_w_5h_summary,
+    format_last_used, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
 };
 use crate::ui::workspace::{AccountFilter, AccountViewMode, Workspace};
 
@@ -497,7 +497,7 @@ fn render_account_card(
     let is_switching = ws.switching_account.as_deref() == Some(&acc.id);
 
     let (w_pct, h_pct) = extract_w_5h_summary(acc);
-    let quota_bars = extract_key_quotas(acc);
+    let cpa_groups = extract_cpa_quota_groups(acc);
     let cooldown = format_last_used(acc.last_used_at, ws.settings.switch_cooldown_minutes);
 
     let aid_detail = acc.id.clone();
@@ -923,8 +923,8 @@ fn render_account_card(
                         .child(note),
                 ),
         );
-    } else if !quota_bars.is_empty() {
-        card = card.child(render_model_quota_grid(&quota_bars, palette));
+    } else if !cpa_groups.is_empty() {
+        card = card.child(render_cpa_quota_panel(&cpa_groups, palette));
     } else {
         card = card.child(
             h_flex()
