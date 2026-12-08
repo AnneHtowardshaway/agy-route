@@ -30,23 +30,36 @@ pub fn shims_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("shims")
 }
 
-/// 定位当前部署配套的 CLI 可执行文件（优先同目录 `agy-route-cli.exe`，回退当前 exe）。
+/// 定位当前部署配套的 CLI 可执行文件（优先同目录 `agy-route-cli.exe` / `agy-route-cli`，回退当前 exe）。
 pub fn resolve_cli_binary_path() -> Result<PathBuf> {
     let cur = std::env::current_exe().context("获取当前可执行文件路径失败")?;
-    let is_cli = cur
+    let fname = cur
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("agy-route-cli.exe"));
-    if is_cli {
+        .unwrap_or_default();
+    if fname.eq_ignore_ascii_case("agy-route-cli.exe") || fname == "agy-route-cli" {
         return Ok(cur);
     }
-    let sibling = cur.with_file_name("agy-route-cli.exe");
+    #[cfg(windows)]
+    let cli_name = "agy-route-cli.exe";
+    #[cfg(not(windows))]
+    let cli_name = "agy-route-cli";
+
+    let sibling = cur.with_file_name(cli_name);
     if sibling.exists() {
         return Ok(sibling);
     }
     Ok(cur)
 }
 
+#[cfg(windows)]
+const SHIM_EXT: &str = ".cmd";
+#[cfg(not(windows))]
+const SHIM_EXT: &str = "";
+
+const MANAGED_POSIX_SHIM_MARKER: &str = "# Managed by agy-route";
+
+#[cfg(windows)]
 fn render_cmd_shim(cli_exe: &Path, alias: Option<&str>) -> String {
     // 批处理双引号内仍展开 %，必须转义为 %%
     let exe = cli_exe.display().to_string().replace('%', "%%");
@@ -58,23 +71,64 @@ fn render_cmd_shim(cli_exe: &Path, alias: Option<&str>) -> String {
     }
 }
 
+#[cfg(not(windows))]
+fn render_cmd_shim(cli_exe: &Path, alias: Option<&str>) -> String {
+    let exe = cli_exe.display().to_string().replace('\'', "'\\''");
+    match alias {
+        Some(a) if !a.is_empty() => format!(
+            "#!/bin/sh\n{MANAGED_POSIX_SHIM_MARKER}\nexec '{exe}' run-agy --alias {a} \"$@\"\n"
+        ),
+        _ => format!(
+            "#!/bin/sh\n{MANAGED_POSIX_SHIM_MARKER}\nexec '{exe}' run-agy \"$@\"\n"
+        ),
+    }
+}
+
+#[cfg(windows)]
 fn render_direct_cli_shim(cli_exe: &Path) -> String {
     let exe = cli_exe.display().to_string().replace('%', "%%");
     format!("@echo off\r\n\"{exe}\" %*\r\nexit /b %ERRORLEVEL%\r\n")
 }
 
-fn is_managed_shim_filename(name_lower: &str) -> bool {
-    name_lower == "agyr.cmd"
-        || name_lower == "agys.cmd"
-        || name_lower == "agy.cmd"
-        || name_lower == "agy-route-cli.cmd"
-        || name_lower == "agy-switch-cli.cmd"
-        || (name_lower.starts_with("agyr-") && name_lower.ends_with(".cmd"))
-        || (name_lower.starts_with("agys-") && name_lower.ends_with(".cmd"))
-        || (name_lower.starts_with("agy-") && name_lower.ends_with(".cmd"))
+#[cfg(not(windows))]
+fn render_direct_cli_shim(cli_exe: &Path) -> String {
+    let exe = cli_exe.display().to_string().replace('\'', "'\\''");
+    format!("#!/bin/sh\n{MANAGED_POSIX_SHIM_MARKER}\nexec '{exe}' \"$@\"\n")
 }
 
-/// 在 `<data_dir>/shims` 下按当前账号别名与 `override_agy` 开关全量同步 `.cmd` 启动器。
+fn shim_filename(stem: &str) -> String {
+    format!("{stem}{SHIM_EXT}")
+}
+
+fn is_managed_shim_filename(name_lower: &str) -> bool {
+    let stem = name_lower.strip_suffix(".cmd").unwrap_or(name_lower);
+    #[cfg(windows)]
+    if !name_lower.ends_with(".cmd") {
+        return false;
+    }
+    stem == "agyr"
+        || stem == "agys"
+        || stem == "agy"
+        || stem == "agy-route-cli"
+        || stem == "agy-switch-cli"
+        || stem.starts_with("agyr-")
+        || stem.starts_with("agys-")
+        || stem.starts_with("agy-")
+}
+
+fn write_executable_shim(path: &Path, content: &str) -> Result<()> {
+    std::fs::write(path, content)
+        .with_context(|| format!("写入 shim 失败: {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("设置 shim 可执行权限失败: {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// 在 `<data_dir>/shims` 下按当前账号别名与 `override_agy` 开关全量同步终端启动器（Windows `.cmd` / macOS & Linux POSIX `0755` 脚本）。
 pub fn sync_cli_shims(
     data_dir: &Path,
     accounts: &[AccountRecord],
@@ -105,20 +159,17 @@ pub fn sync_cli_shims_with_exe(
     }
 
     let mut generated = Vec::new();
-    std::fs::write(dir.join("agyr.cmd"), render_cmd_shim(cli_exe, None))
-        .with_context(|| "写入 agyr.cmd 失败")?;
+    write_executable_shim(&dir.join(shim_filename("agyr")), &render_cmd_shim(cli_exe, None))?;
     generated.push("agyr".to_string());
-    std::fs::write(
-        dir.join("agy-route-cli.cmd"),
-        render_direct_cli_shim(cli_exe),
-    )
-    .with_context(|| "写入 agy-route-cli.cmd 失败")?;
+    write_executable_shim(
+        &dir.join(shim_filename("agy-route-cli")),
+        &render_direct_cli_shim(cli_exe),
+    )?;
     generated.push("agy-route-cli".to_string());
 
     let mut write_one = |stem: &str, alias: Option<&str>| -> Result<()> {
         let content = render_cmd_shim(cli_exe, alias);
-        std::fs::write(dir.join(format!("{stem}.cmd")), content)
-            .with_context(|| format!("写入 {stem}.cmd 失败"))?;
+        write_executable_shim(&dir.join(shim_filename(stem)), &content)?;
         generated.push(stem.to_string());
         Ok(())
     };
@@ -144,14 +195,18 @@ pub fn sync_cli_shims_with_exe(
     Ok(generated)
 }
 
-/// 若已安装 `agyr.cmd`（或旧版 `agys.cmd`），则静默刷新全部 shim（别名变更 / 开关切换 / 改名升级 / 便携目录移动自愈）。
+/// 若已安装 `agyr`（或旧版 `agys`），则静默刷新全部 shim（别名变更 / 开关切换 / 改名升级 / 便携目录移动自愈）。
 pub fn sync_cli_shims_if_installed(
     data_dir: &Path,
     accounts: &[AccountRecord],
     override_agy: bool,
 ) {
     let dir = shims_dir(data_dir);
-    if dir.join("agyr.cmd").exists() || dir.join("agys.cmd").exists() {
+    if dir.join(shim_filename("agyr")).exists()
+        || dir.join(shim_filename("agys")).exists()
+        || dir.join("agyr.cmd").exists()
+        || dir.join("agys.cmd").exists()
+    {
         let _ = sync_cli_shims(data_dir, accounts, override_agy);
     }
 }
@@ -190,12 +245,11 @@ pub fn inspect_cli_shim_status(data_dir: &Path, override_agy: bool) -> CliShimSt
     let mut cmds = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            let path = entry.path();
             let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if is_managed_shim_filename(&fname) {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    cmds.push(stem.to_string());
-                }
+                let name_raw = entry.file_name().to_string_lossy().to_string();
+                let stem = name_raw.strip_suffix(".cmd").unwrap_or(&name_raw);
+                cmds.push(stem.to_string());
             }
         }
     }
@@ -216,9 +270,9 @@ pub fn inspect_cli_shim_status(data_dir: &Path, override_agy: bool) -> CliShimSt
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
 
-    let has_agyr = dir.join("agyr.cmd").exists();
+    let has_agyr = dir.join(shim_filename("agyr")).exists();
     let in_path = user_path_contains(&dir);
-    let has_agy_override = dir.join("agy.cmd").exists();
+    let has_agy_override = dir.join(shim_filename("agy")).exists();
 
     CliShimStatus {
         installed: has_agyr && in_path,
@@ -468,16 +522,96 @@ fn read_windows_user_path() -> Option<String> {
     std::env::var("PATH").ok()
 }
 
+#[cfg(not(windows))]
+const POSIX_RC_BLOCK_START: &str = "# >>> agy-route shims >>>";
+#[cfg(not(windows))]
+const POSIX_RC_BLOCK_END: &str = "# <<< agy-route shims <<<";
+
+#[cfg(not(windows))]
+fn posix_shell_rc_candidates() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut files = vec![home.join(".zshrc"), home.join(".zprofile")];
+    let shell_lower = std::env::var("SHELL").unwrap_or_default().to_ascii_lowercase();
+    if shell_lower.contains("bash")
+        || home.join(".bashrc").exists()
+        || home.join(".bash_profile").exists()
+    {
+        files.push(home.join(".bashrc"));
+        files.push(home.join(".bash_profile"));
+    }
+    files
+}
+
+#[cfg(not(windows))]
+pub fn upsert_or_remove_posix_rc_block(existing: &str, dir: &Path, add: bool) -> String {
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut inside_block = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == POSIX_RC_BLOCK_START {
+            inside_block = true;
+            continue;
+        }
+        if inside_block {
+            if trimmed == POSIX_RC_BLOCK_END {
+                inside_block = false;
+            }
+            continue;
+        }
+        kept_lines.push(line);
+    }
+    while kept_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        kept_lines.pop();
+    }
+    let mut out = kept_lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    if add {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let escaped_dir = dir.display().to_string().replace('"', "\\\"");
+        out.push_str(&format!(
+            "{POSIX_RC_BLOCK_START}\nexport PATH=\"{escaped_dir}:$PATH\"\n{POSIX_RC_BLOCK_END}\n"
+        ));
+    }
+    out
+}
+
 fn user_path_contains(dir: &Path) -> bool {
     let target = normalize_path_key(&dir.to_string_lossy());
     if target.is_empty() {
         return false;
     }
-    let Some(raw) = read_windows_user_path() else {
-        return false;
-    };
-    raw.split(';')
-        .any(|seg| normalize_path_key(seg) == target)
+    #[cfg(windows)]
+    {
+        let Some(raw) = read_windows_user_path() else {
+            return false;
+        };
+        return raw.split(';').any(|seg| normalize_path_key(seg) == target);
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(raw) = read_windows_user_path()
+            && std::env::split_paths(&raw)
+                .any(|seg| normalize_path_key(&seg.to_string_lossy()) == target)
+        {
+            return true;
+        }
+        let dir_str = dir.display().to_string();
+        for rc in posix_shell_rc_candidates() {
+            if let Ok(content) = std::fs::read_to_string(&rc)
+                && content.contains(POSIX_RC_BLOCK_START)
+                && content.contains(&dir_str)
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -503,7 +637,24 @@ fn ensure_user_path_contains(dir: &Path, add: bool) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn ensure_user_path_contains(_dir: &Path, _add: bool) -> Result<()> {
+fn ensure_user_path_contains(dir: &Path, add: bool) -> Result<()> {
+    let candidates = posix_shell_rc_candidates();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    for (idx, rc_path) in candidates.iter().enumerate() {
+        // 添加时至少确保主 `~/.zshrc` 被创建/写入，其余候选文件仅在已存在时同步更新；移除时仅处理已存在文件
+        if !rc_path.exists() && !(add && idx == 0) {
+            continue;
+        }
+        let existing = std::fs::read_to_string(rc_path).unwrap_or_default();
+        if !add && !existing.contains(POSIX_RC_BLOCK_START) {
+            continue;
+        }
+        let next = upsert_or_remove_posix_rc_block(&existing, dir, add);
+        crate::core::keyring_win::atomic_write(&rc_path.to_path_buf(), next.as_bytes())
+            .with_context(|| format!("更新 shell PATH 配置失败: {}", rc_path.display()))?;
+    }
     Ok(())
 }
 
@@ -757,7 +908,10 @@ mod tests {
             "agy-route-shims-test-{}",
             uuid::Uuid::new_v4()
         ));
+        #[cfg(windows)]
         let fake_cli = PathBuf::from(r"C:\Tools\agy-route-cli.exe");
+        #[cfg(not(windows))]
+        let fake_cli = PathBuf::from("/Applications/agy-route.app/Contents/MacOS/agy-route-cli");
         let accounts = vec![
             dummy_account("u1@gmail.com", "a"),
             dummy_account("u2@gmail.com", "1"),
@@ -767,12 +921,12 @@ mod tests {
         // 默认模式：与原 agy 共存，只生成 agyr + agy-route-cli + agyr-a + agyr-1
         let cmds = sync_cli_shims_with_exe(&tmp, &fake_cli, &accounts, false).unwrap();
         assert_eq!(cmds, vec!["agyr", "agy-route-cli", "agyr-1", "agyr-a"]);
-        assert!(shims_dir(&tmp).join("agyr.cmd").exists());
-        assert!(shims_dir(&tmp).join("agy-route-cli.cmd").exists());
-        assert!(shims_dir(&tmp).join("agyr-a.cmd").exists());
-        assert!(shims_dir(&tmp).join("agyr-1.cmd").exists());
-        assert!(!shims_dir(&tmp).join("agy.cmd").exists());
-        assert!(!shims_dir(&tmp).join("agy-1.cmd").exists());
+        assert!(shims_dir(&tmp).join(shim_filename("agyr")).exists());
+        assert!(shims_dir(&tmp).join(shim_filename("agy-route-cli")).exists());
+        assert!(shims_dir(&tmp).join(shim_filename("agyr-a")).exists());
+        assert!(shims_dir(&tmp).join(shim_filename("agyr-1")).exists());
+        assert!(!shims_dir(&tmp).join(shim_filename("agy")).exists());
+        assert!(!shims_dir(&tmp).join(shim_filename("agy-1")).exists());
 
         // 开启「agy 指向 agyr」后，额外生成 agy + agy-1 + agy-a
         let cmds2 = sync_cli_shims_with_exe(&tmp, &fake_cli, &accounts, true).unwrap();
@@ -780,18 +934,36 @@ mod tests {
             cmds2,
             vec!["agyr", "agy-route-cli", "agyr-1", "agyr-a", "agy", "agy-1", "agy-a"]
         );
-        let agy1 = std::fs::read_to_string(shims_dir(&tmp).join("agy-1.cmd")).unwrap();
+        let agy1 = std::fs::read_to_string(shims_dir(&tmp).join(shim_filename("agy-1"))).unwrap();
+        #[cfg(windows)]
         assert!(agy1.contains("run-agy --alias 1 %*"));
-        let cli_shim = std::fs::read_to_string(shims_dir(&tmp).join("agy-route-cli.cmd")).unwrap();
+        #[cfg(not(windows))]
+        assert!(agy1.contains("run-agy --alias 1 \"$@\""));
+        let cli_shim =
+            std::fs::read_to_string(shims_dir(&tmp).join(shim_filename("agy-route-cli"))).unwrap();
+        #[cfg(windows)]
         assert!(cli_shim.contains("agy-route-cli.exe\" %*"));
+        #[cfg(not(windows))]
+        assert!(cli_shim.contains("agy-route-cli' \"$@\""));
 
         // 删掉别名 a 并关闭 agy 托管后，旧 shim 被自动清理
         let accounts2 = vec![dummy_account("u2@gmail.com", "1")];
         let cmds3 = sync_cli_shims_with_exe(&tmp, &fake_cli, &accounts2, false).unwrap();
         assert_eq!(cmds3, vec!["agyr", "agy-route-cli", "agyr-1"]);
-        assert!(!shims_dir(&tmp).join("agyr-a.cmd").exists());
-        assert!(!shims_dir(&tmp).join("agy.cmd").exists());
-        assert!(!shims_dir(&tmp).join("agy-1.cmd").exists());
+        assert!(!shims_dir(&tmp).join(shim_filename("agyr-a")).exists());
+        assert!(!shims_dir(&tmp).join(shim_filename("agy")).exists());
+        assert!(!shims_dir(&tmp).join(shim_filename("agy-1")).exists());
+
+        #[cfg(not(windows))]
+        {
+            let orig_rc = "export FOO=1\n# user comment\n";
+            let added = upsert_or_remove_posix_rc_block(orig_rc, &shims_dir(&tmp), true);
+            assert!(added.contains("export FOO=1"));
+            assert!(added.contains(POSIX_RC_BLOCK_START));
+            let removed = upsert_or_remove_posix_rc_block(&added, &shims_dir(&tmp), false);
+            assert!(!removed.contains(POSIX_RC_BLOCK_START));
+            assert!(removed.contains("export FOO=1"));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

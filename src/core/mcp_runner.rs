@@ -126,11 +126,15 @@ struct ActiveJobEntry {
     done_tx: watch::Sender<bool>,
 }
 
-/// Windows Job Object 子进程树守卫：将 `agy.exe` 纳入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的作业对象，
-/// 确保 `agy_kill`、超时或退出时瞬间回收整棵进程树（含 `language_server.exe` 与孙子进程），杜绝孤儿回写 Keyring 或管道挂死。
+/// 子进程树守卫：
+/// - Windows：将 `agy.exe` 纳入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的作业对象；
+/// - Unix/macOS：通过 `process_group(0)` 为每个 `agy` Worker 建立独立进程组（PGID = PID），并在终止/Drop 时向 `-pgid` 发送 `SIGKILL`；
+/// 确保 `agy_kill`、超时或退出时瞬间回收整棵进程树（含 `language_server` 与孙子进程），杜绝孤儿回写 Keyring 或管道挂死。
 struct WorkerProcessTreeGuard {
     #[cfg(windows)]
     handle: isize,
+    #[cfg(unix)]
+    pgid: i32,
 }
 
 impl WorkerProcessTreeGuard {
@@ -225,7 +229,16 @@ impl WorkerProcessTreeGuard {
         Some(Self { handle: job })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    fn attach(child: &tokio::process::Child) -> Option<Self> {
+        let pid = child.id()?;
+        if pid == 0 || pid > i32::MAX as u32 {
+            return None;
+        }
+        Some(Self { pgid: pid as i32 })
+    }
+
+    #[cfg(not(any(windows, unix)))]
     fn attach(_child: &tokio::process::Child) -> Option<Self> {
         None
     }
@@ -241,8 +254,28 @@ impl WorkerProcessTreeGuard {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    fn terminate(&self) {
+        const SIGKILL: i32 = 9;
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if self.pgid > 0 {
+            unsafe {
+                let _ = kill(-self.pgid, SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
     fn terminate(&self) {}
+}
+
+#[cfg(unix)]
+impl Drop for WorkerProcessTreeGuard {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 
 #[cfg(windows)]
@@ -757,6 +790,10 @@ impl McpJobManager {
         {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+        }
 
         // 5. 跨进程 + 进程内串行原子握手锁：写入目标 Keyring -> 启动 agy -> 日志确认目标邮箱认证成功 -> 立刻还原原 Keyring！
         let (mut child, job_guard) = {
@@ -782,7 +819,7 @@ impl McpJobManager {
             )?;
 
             let mut spawned = cmd.spawn().with_context(|| {
-                format!("启动 agy.exe 失败（路径：{}）", agy_exe.display())
+                format!("启动 agy CLI 失败（路径：{}）", agy_exe.display())
             })?;
             let tree_guard = WorkerProcessTreeGuard::attach(&spawned);
 

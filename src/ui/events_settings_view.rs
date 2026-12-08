@@ -2158,7 +2158,11 @@ pub fn render_settings(
                                 .w_full()
                                 .gap(px(12.))
                                 .child(div().flex_1().child(field(
-                                    "agy.exe 路径",
+                                    if cfg!(target_os = "macos") {
+                                        "agy CLI 路径"
+                                    } else {
+                                        "agy.exe 路径"
+                                    },
                                     Input::new(&ws.settings_form.agy_executable),
                                 )))
                                 .child(div().flex_1().child(field(

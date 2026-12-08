@@ -1,7 +1,8 @@
-//! 多源 Antigravity 客户端自动探测、PE 文件版本读取与原生 Windows 文件选择对话框。
-//! 纯 Rust + Win32 FFI 实现，零额外运行时/外部进程开销。
+//! 多源 Antigravity 客户端自动探测、应用版本读取（Windows PE / macOS `Info.plist`）与原生文件选择对话框。
+//! 纯 Rust 实现，零额外运行时依赖。
 
 use std::collections::HashSet;
+#[cfg(any(windows, target_os = "macos"))]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,10 +27,80 @@ pub struct DetectedInstall {
 }
 
 fn expected_exe_names(target: SwitchTarget) -> &'static [&'static str] {
-    match target {
-        SwitchTarget::Ide => &["antigravity ide.exe"],
-        SwitchTarget::Classic | SwitchTarget::Agy => &["antigravity.exe"],
+    #[cfg(target_os = "macos")]
+    {
+        match target {
+            SwitchTarget::Ide => &["antigravity ide", "electron"],
+            SwitchTarget::Classic | SwitchTarget::Agy => &["antigravity"],
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match target {
+            SwitchTarget::Ide => &["antigravity ide.exe"],
+            SwitchTarget::Classic | SwitchTarget::Agy => &["antigravity.exe"],
+        }
+    }
+}
+
+/// 从 XML `Info.plist` 文本中读取指定 `<key>...</key>` 紧随的 `<string>...</string>` 值。
+pub fn read_plist_string_key(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{key}</key>");
+    let pos = xml.find(&needle)?;
+    let rest = &xml[pos + needle.len()..];
+    let s_start = rest.find("<string>")?;
+    let val_rest = &rest[s_start + "<string>".len()..];
+    let s_end = val_rest.find("</string>")?;
+    let val = val_rest[..s_end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+/// 若传入 macOS `.app` 应用包目录，自动解析其 `Contents/Info.plist` 中的 `CFBundleExecutable`
+/// 并定位到 `Contents/MacOS/<Executable>` 真实二进制；若本身已是可执行文件则原样返回。
+pub fn resolve_bundle_or_executable(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    if path.is_dir()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        let contents = path.join("Contents");
+        let macos_dir = contents.join("MacOS");
+        let plist_path = contents.join("Info.plist");
+        if let Ok(xml) = std::fs::read_to_string(&plist_path) {
+            if let Some(exec_name) = read_plist_string_key(&xml, "CFBundleExecutable") {
+                let cand = macos_dir.join(exec_name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        for fallback in ["Antigravity", "Antigravity IDE", "Electron", "camoufox"] {
+            let cand = macos_dir.join(fallback);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 提取路径所属的最外层 `.app` 包名称（小写，如 `"antigravity.app"` 或 `"antigravity ide.app"`）。
+pub fn outer_macos_app_bundle_name(path: &Path) -> Option<String> {
+    for comp in path.components() {
+        let s = comp.as_os_str().to_string_lossy();
+        if s.to_ascii_lowercase().ends_with(".app") {
+            return Some(s.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 fn matches_target_exe(path: &Path, target: SwitchTarget) -> bool {
@@ -37,20 +108,59 @@ fn matches_target_exe(path: &Path, target: SwitchTarget) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
+    let full_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     if lower.contains("agy-route")
+        || full_lower.contains("agy-route")
         || lower.contains("agy-switch")
+        || full_lower.contains("agy-switch")
         || lower.contains("ag-switch")
+        || full_lower.contains("ag-switch")
         || lower.contains("antigravity-tools")
+        || full_lower.contains("antigravity-tools")
         || lower.contains("antigravity-manager")
+        || full_lower.contains("antigravity-manager")
+        || full_lower.contains("antigravity 启动器")
         || lower.contains("unins")
         || lower.contains("setup")
         || lower.contains("update")
     {
         return false;
     }
-    expected_exe_names(target)
-        .iter()
-        .any(|expected| lower == *expected)
+
+    #[cfg(target_os = "macos")]
+    {
+        // 排除 Electron Helper 子包与内嵌 Resources/bin/language_server，仅认 .app/Contents/MacOS/ 主程序
+        if full_lower.contains("/contents/frameworks/")
+            || full_lower.contains("/contents/resources/")
+            || lower.starts_with("language_server")
+        {
+            return false;
+        }
+        if let Some(bundle) = outer_macos_app_bundle_name(path) {
+            if !bundle.contains("antigravity") || !full_lower.contains("/contents/macos/") {
+                return false;
+            }
+            let is_ide_bundle = bundle.contains("antigravity ide")
+                || bundle.contains("antigravity-ide")
+                || bundle.contains("antigravity_ide");
+            return match target {
+                SwitchTarget::Ide => is_ide_bundle,
+                SwitchTarget::Classic | SwitchTarget::Agy => !is_ide_bundle,
+            };
+        }
+        // 非 .app 包裸二进制匹配（不允许裸 "electron" 误匹配无关项目）
+        match target {
+            SwitchTarget::Ide => lower == "antigravity ide" || lower == "antigravity-ide",
+            SwitchTarget::Classic | SwitchTarget::Agy => lower == "antigravity",
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        expected_exe_names(target)
+            .iter()
+            .any(|expected| lower == *expected)
+    }
 }
 
 fn normalize_dedup_key(path: &Path) -> String {
@@ -173,17 +283,52 @@ pub fn extract_exe_paths_from_lnk_bytes(bytes: &[u8], expected_file_lower: &str)
     found
 }
 
-/// 读取 PE 文件版本号（返回 `(major, minor, build, rev)` 与格式化字符串 `"major.minor.build.rev"`）。
+/// 读取客户端版本号：
+/// - Windows：读取 PE `VS_FIXEDFILEINFO` 文件版本号；
+/// - macOS：向上定位所属 `.app/Contents/Info.plist` 读取 `CFBundleShortVersionString` / `CFBundleVersion`。
 pub fn read_pe_file_version(path: &Path) -> Option<((u16, u16, u16, u16), String)> {
     #[cfg(windows)]
     {
         win_version::read_file_version(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_bundle_version(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_bundle_version(path: &Path) -> Option<((u16, u16, u16, u16), String)> {
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        {
+            let plist = p.join("Contents").join("Info.plist");
+            let xml = fs::read_to_string(plist).ok()?;
+            let ver_str = read_plist_string_key(&xml, "CFBundleShortVersionString")
+                .or_else(|| read_plist_string_key(&xml, "CFBundleVersion"))?;
+            let mut nums = ver_str
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<u16>().unwrap_or(0));
+            let tuple = (
+                nums.next().unwrap_or(0),
+                nums.next().unwrap_or(0),
+                nums.next().unwrap_or(0),
+                nums.next().unwrap_or(0),
+            );
+            return Some((tuple, ver_str));
+        }
+        cur = p.parent();
+    }
+    None
 }
 
 /// 6 级多源自动探测 Antigravity 客户端（手动配置 → 运行中进程 → 注册表 → 开始菜单/桌面快捷方式 → 环境变量 → 标准目录），
@@ -193,14 +338,13 @@ pub fn detect_antigravity(target: SwitchTarget, settings: &AppSettings) -> Detec
     // priority_tier 越小越优先：0=手动配置, 1=运行中进程, 2+=自动发现候选（同大类内按 PE 版本降序优选）
     let mut raw: Vec<(u8, String, PathBuf)> = Vec::new();
 
-    // 1. 用户手动配置路径
+    // 1. 用户手动配置路径（兼容直接填写 macOS `.app` 包目录或二进制文件）
     let custom = match target {
         SwitchTarget::Ide => settings.antigravity_ide_executable.trim(),
         _ => settings.antigravity_classic_executable.trim(),
     };
     if !custom.is_empty() {
-        let p = PathBuf::from(custom);
-        if p.is_file() {
+        if let Some(p) = resolve_bundle_or_executable(Path::new(custom)) {
             raw.push((0, "手动配置".into(), p));
         }
     }
@@ -324,7 +468,29 @@ pub fn detect_antigravity(target: SwitchTarget, settings: &AppSettings) -> Detec
         }
     }
 
-    // 去重并读取 PE 文件版本
+    #[cfg(target_os = "macos")]
+    {
+        let mut app_roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = dirs::home_dir() {
+            app_roots.push(home.join("Applications"));
+        }
+        let bundle_names: &[&str] = match target {
+            SwitchTarget::Ide => &["Antigravity IDE.app", "antigravity-ide.app"],
+            SwitchTarget::Classic | SwitchTarget::Agy => &["Antigravity.app"],
+        };
+        for root in app_roots {
+            for bname in bundle_names {
+                let bundle = root.join(bname);
+                if let Some(exe) = resolve_bundle_or_executable(&bundle) {
+                    if matches_target_exe(&exe, target) {
+                        raw.push((5, "标准安装目录 (/Applications)".into(), exe));
+                    }
+                }
+            }
+        }
+    }
+
+    // 去重并读取客户端版本
     let mut seen = HashSet::new();
     let mut ranked: Vec<(u8, (u16, u16, u16, u16), InstallCandidate)> = Vec::new();
     for (tier, source, path) in raw {
@@ -450,13 +616,44 @@ fn collect_antigravity_lnks(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 弹出 Windows 原生文件选择框选取 `.exe`（使用 `OFN_NOCHANGEDIR` 防止污染进程当前目录）。
+/// 弹出系统原生文件选择框选取客户端路径（Windows 原生 `GetOpenFileNameW` / macOS 原生 Finder `choose file`）。
 pub fn pick_executable_dialog(title: &str, filter_label: &str, pattern: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         win_dialog::open_file_dialog(title, filter_label, pattern)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (filter_label, pattern);
+        let script = r#"
+            set promptText to system attribute "AGY_DIALOG_PROMPT"
+            try
+                set pickedFile to choose file with prompt promptText
+                return POSIX path of pickedFile
+            on error
+                return ""
+            end try
+        "#;
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .env("AGY_DIALOG_PROMPT", title)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let selected = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if selected.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(&selected);
+        resolve_bundle_or_executable(&p).or(Some(p))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (title, filter_label, pattern);
         None

@@ -46,6 +46,34 @@ pub fn proxy_env_pairs(local_port: u16) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// 生成可在当前平台终端中直接粘贴执行的环境变量片段（Windows 输出 PowerShell，macOS/Linux 输出 POSIX `export`）。
+pub fn format_shell_env_snippet(local_port: u16, email: &str) -> String {
+    #[cfg(windows)]
+    {
+        format_powershell_env_snippet(local_port, email)
+    }
+    #[cfg(not(windows))]
+    {
+        format_posix_env_snippet(local_port, email)
+    }
+}
+
+/// 生成可在 zsh / bash 中直接粘贴或 `eval` 执行的环境变量片段。
+pub fn format_posix_env_snippet(local_port: u16, email: &str) -> String {
+    let url = format!("http://127.0.0.1:{local_port}");
+    format!(
+        "# agy-route isolated proxy for {email}\n\
+         export HTTP_PROXY='{url}'\n\
+         export HTTPS_PROXY='{url}'\n\
+         export ALL_PROXY='{url}'\n\
+         export http_proxy='{url}'\n\
+         export https_proxy='{url}'\n\
+         export all_proxy='{url}'\n\
+         export NO_PROXY='127.0.0.1,localhost,::1'\n\
+         export no_proxy='127.0.0.1,localhost,::1'\n"
+    )
+}
+
 /// 生成可在 PowerShell 中直接粘贴执行的环境变量片段。
 pub fn format_powershell_env_snippet(local_port: u16, email: &str) -> String {
     let url = format!("http://127.0.0.1:{local_port}");
@@ -58,19 +86,43 @@ pub fn format_powershell_env_snippet(local_port: u16, email: &str) -> String {
     )
 }
 
-/// 定位真正的 `agy.exe`（优先用户配置 → `%LOCALAPPDATA%\agy\bin\agy.exe` → 跳过受管 shims 目录的 PATH → `agy.exe`）。
-/// 绝不回退到无后缀的 `"agy"`，防止用户开启「将 agy 指向 agys」后递归调用 `agy.cmd`。
+/// 定位真正的官方 `agy` CLI 可执行文件：
+/// - Windows：用户配置 → `%LOCALAPPDATA%\agy\bin\agy.exe` → 跳过受管 shims 目录的 `PATH` → `agy.exe`
+/// - macOS/Unix：用户配置 → `~/.local/bin/agy` / `/opt/homebrew/bin/agy` / `/usr/local/bin/agy` → 跳过受管 shims 目录的 `PATH` → `~/.local/bin/agy`
+/// 绝不回退到可能命中受管 shim 的裸 `"agy"`，防止开启「将 agy 指向 agyr」后发生递归自调用。
 pub fn find_agy_executable(settings: &AppSettings) -> PathBuf {
     let custom = settings.agy_executable.trim();
     if !custom.is_empty() && Path::new(custom).exists() {
         return PathBuf::from(custom);
     }
+    #[cfg(windows)]
+    let bin_name = "agy.exe";
+    #[cfg(not(windows))]
+    let bin_name = "agy";
+
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let p = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
         if p.exists() {
             return p;
         }
     }
+
+    #[cfg(not(windows))]
+    {
+        let mut std_candidates = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            std_candidates.push(home.join(".local").join("bin").join("agy"));
+        }
+        std_candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        std_candidates.push(PathBuf::from("/usr/local/bin/agy"));
+        for p in std_candidates {
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+
     if let Ok(path_env) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_env) {
             let dir_lower = dir.to_string_lossy().to_ascii_lowercase();
@@ -81,13 +133,23 @@ pub fn find_agy_executable(settings: &AppSettings) -> PathBuf {
             {
                 continue;
             }
-            let cand = dir.join("agy.exe");
+            let cand = dir.join(bin_name);
             if cand.is_file() {
                 return cand;
             }
         }
     }
-    PathBuf::from("agy.exe")
+
+    #[cfg(windows)]
+    {
+        PathBuf::from("agy.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::home_dir()
+            .map(|h| h.join(".local").join("bin").join("agy"))
+            .unwrap_or_else(|| PathBuf::from("/usr/local/bin/agy"))
+    }
 }
 
 /// 定位新版 Antigravity 桌面端或 IDE 可执行文件（6 级多源自动探测 + PE 版本优选）。
@@ -135,16 +197,18 @@ pub fn inspect_ide_runtime(target: SwitchTarget, expected_router_port: u16) -> I
             .and_then(|x| x.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if is_self_or_manager(&name, &exe_lower) || is_language_server_image(&name) {
+        let exe_norm = exe_lower.replace('\\', "/");
+        if is_self_or_manager(&name, &exe_norm)
+            || is_language_server_image(&name)
+            || exe_norm.contains("/contents/frameworks/")
+        {
             continue;
         }
-        let is_ag_binary = name == "antigravity.exe"
-            || name == "antigravity ide.exe"
-            || (exe_lower.contains("antigravity") && !name.starts_with("agy"));
+        let is_ag_binary = is_antigravity_process_match(&name, &exe_norm);
         if !is_ag_binary {
             continue;
         }
-        let is_ide = is_ide_path(&exe_lower) || is_ide_path(&name);
+        let is_ide = is_ide_path(&exe_norm) || is_ide_path(&name);
         let matches = match target {
             SwitchTarget::Ide => is_ide,
             SwitchTarget::Classic => !is_ide,
@@ -230,6 +294,27 @@ fn is_self_or_manager(name_lower: &str, exe_lower: &str) -> bool {
         || exe_lower.contains("antigravity-tools")
         || name_lower.contains("antigravity-manager")
         || exe_lower.contains("antigravity-manager")
+        || exe_lower.contains("antigravity 启动器")
+}
+
+/// 判断进程名与归一化可执行路径（`/` 分隔小写）是否属于官方 Antigravity 桌面端或 Antigravity IDE 主程序
+/// （兼容 macOS `Antigravity IDE.app/Contents/MacOS/Electron` 及 `Antigravity.app/Contents/MacOS/Antigravity`，
+/// 同时排除 Electron `/Contents/Frameworks/` 下的 Helper 子进程与 `agy` CLI）。
+fn is_antigravity_process_match(name_lower: &str, exe_slash_lower: &str) -> bool {
+    if exe_slash_lower.contains("/contents/frameworks/") {
+        return false;
+    }
+    if is_antigravity_app_image(name_lower) {
+        return true;
+    }
+    if name_lower == "electron"
+        && (exe_slash_lower.contains("/antigravity ide.app/contents/macos/")
+            || exe_slash_lower.contains("/antigravity-ide.app/contents/macos/")
+            || exe_slash_lower.contains("/antigravity.app/contents/macos/"))
+    {
+        return true;
+    }
+    exe_slash_lower.contains("antigravity") && !name_lower.starts_with("agy")
 }
 
 fn is_ide_path(s_lower: &str) -> bool {
@@ -268,38 +353,51 @@ pub fn list_running_agy_pids() -> Vec<u32> {
 fn is_language_server_image(name_lower: &str) -> bool {
     name_lower == "language_server.exe"
         || name_lower == "language_server"
-        || (name_lower.starts_with("language_server") && name_lower.ends_with(".exe"))
+        || (name_lower.starts_with("language_server")
+            && (name_lower.ends_with(".exe")
+                || name_lower.contains("macos")
+                || name_lower.contains("darwin")
+                || name_lower.contains("arm")
+                || name_lower.contains("x64")))
 }
 
 fn is_antigravity_app_image(name_lower: &str) -> bool {
     name_lower == "antigravity.exe"
         || name_lower == "antigravity ide.exe"
         || name_lower == "antigravity"
+        || name_lower == "antigravity ide"
 }
 
 fn is_antigravity_ls_path(exe_lower: &str) -> bool {
     if exe_lower.is_empty() {
         return false;
     }
-    let norm = exe_lower.replace('/', "\\");
+    let norm = exe_lower.replace('\\', "/");
     // 明确排除其他常见同名前缀 LSP 宿主（Windsurf / Codeium / Cursor）
-    if norm.contains("\\windsurf\\")
-        || norm.contains("\\codeium\\")
-        || norm.contains("\\cursor\\")
+    if norm.contains("/windsurf/")
+        || norm.contains("/windsurf.app/")
+        || norm.contains("/codeium/")
+        || norm.contains("/cursor/")
+        || norm.contains("/cursor.app/")
     {
         return false;
     }
-    norm.contains("\\antigravity\\resources\\")
-        || norm.contains("\\antigravity\\extensions\\")
-        || norm.contains("\\antigravity ide\\")
-        || norm.contains("\\.gemini\\antigravity")
-        || norm.contains("\\programs\\antigravity\\")
+    norm.contains("/antigravity/resources/")
+        || norm.contains("/antigravity/extensions/")
+        || norm.contains("/antigravity ide/")
+        || norm.contains("/antigravity.app/contents/resources/")
+        || norm.contains("/antigravity ide.app/contents/resources/")
+        || norm.contains("/.gemini/antigravity")
+        || norm.contains("/programs/antigravity/")
 }
 
-/// 精准识别运行中的 Antigravity 桌面端/IDE 主进程（不含 language_server）。
+/// 精准识别运行中的 Antigravity 桌面端/IDE 主进程（不含 language_server 与 `--type=` 渲染子进程）。
 pub fn list_running_app_pids(target: SwitchTarget) -> Vec<u32> {
     let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All);
+    let refresh = ProcessRefreshKind::new()
+        .with_exe(UpdateKind::Always)
+        .with_cmd(UpdateKind::OnlyIfNotSet);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, refresh);
     let self_pid = std::process::id();
     let mut pids = Vec::new();
     for (pid, proc_) in sys.processes() {
@@ -313,13 +411,26 @@ pub fn list_running_app_pids(target: SwitchTarget) -> Vec<u32> {
             .and_then(|x| x.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if is_self_or_manager(&name, &exe) || is_language_server_image(&name) {
+        let exe_norm = exe.replace('\\', "/");
+        if is_self_or_manager(&name, &exe_norm)
+            || is_language_server_image(&name)
+            || exe_norm.contains("/contents/frameworks/")
+        {
             continue;
         }
-        if !is_antigravity_app_image(&name) {
+        if !is_antigravity_process_match(&name, &exe_norm) {
             continue;
         }
-        let is_ide = is_ide_path(&exe) || is_ide_path(&name);
+        // 在 macOS 上排除同二进制衍生的 `--type=...` 子进程，确保优雅退出信号精准送达 Electron 主进程
+        #[cfg(target_os = "macos")]
+        if proc_
+            .cmd()
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("--type="))
+        {
+            continue;
+        }
+        let is_ide = is_ide_path(&exe_norm) || is_ide_path(&name);
         let matches = match target {
             SwitchTarget::Ide => is_ide,
             SwitchTarget::Classic => !is_ide,
@@ -332,7 +443,7 @@ pub fn list_running_app_pids(target: SwitchTarget) -> Vec<u32> {
     pids
 }
 
-/// 精准识别属于 Antigravity 的 `language_server*.exe` 进程（校验父进程或安装目录，避免误杀 Windsurf/Codeium 等无关 LSP）。
+/// 精准识别属于 Antigravity 的 `language_server*` 进程（校验父进程或安装目录，避免误杀 Windsurf/Codeium 等无关 LSP）。
 pub fn list_running_language_server_pids() -> Vec<u32> {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All);
@@ -346,15 +457,29 @@ pub fn list_running_language_server_pids() -> Vec<u32> {
             continue;
         }
         let name = proc_.name().to_string_lossy().to_ascii_lowercase();
-        if is_antigravity_app_image(&name) {
+        let exe_norm = proc_
+            .exe()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if is_antigravity_process_match(&name, &exe_norm) {
             ag_pids.insert(p);
-            if let Some(parent) = proc_.exe().and_then(|x| x.parent()) {
-                let root = parent
-                    .to_string_lossy()
-                    .replace('/', "\\")
-                    .to_ascii_lowercase();
-                if !root.is_empty() && !ag_roots.contains(&root) {
-                    ag_roots.push(root);
+            if let Some(exe_path) = proc_.exe() {
+                // macOS `.app` 取 `.app/Contents` 作为公共根，Windows 取 exe 所在父目录
+                let root_path = exe_path
+                    .ancestors()
+                    .find(|a| {
+                        a.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case("Contents"))
+                    })
+                    .or_else(|| exe_path.parent());
+                if let Some(rp) = root_path {
+                    let root = rp.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                    if !root.is_empty() && !ag_roots.contains(&root) {
+                        ag_roots.push(root);
+                    }
                 }
             }
         }
@@ -372,16 +497,16 @@ pub fn list_running_language_server_pids() -> Vec<u32> {
             .and_then(|x| x.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if is_self_or_manager(&name, &exe) || !is_language_server_image(&name) {
+        let exe_norm = exe.replace('\\', "/");
+        if is_self_or_manager(&name, &exe_norm) || !is_language_server_image(&name) {
             continue;
         }
         let parent_is_ag = proc_
             .parent()
             .map(|pp| ag_pids.contains(&pp.as_u32()))
             .unwrap_or(false);
-        let exe_norm = exe.replace('/', "\\");
-        let under_ag_root = !exe_norm.is_empty()
-            && ag_roots.iter().any(|r| exe_norm.starts_with(r));
+        let under_ag_root =
+            !exe_norm.is_empty() && ag_roots.iter().any(|r| exe_norm.starts_with(r));
         if parent_is_ag || under_ag_root || is_antigravity_ls_path(&exe_norm) {
             pids.push(p);
         }
@@ -421,7 +546,23 @@ fn taskkill_pids(pids: &[u32], force: bool) {
                 .output();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let sig = if force { SIGKILL } else { SIGTERM };
+        for &pid in pids {
+            if pid > 0 && pid <= i32::MAX as u32 {
+                unsafe {
+                    let _ = kill(pid as i32, sig);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (pids, force);
     }
@@ -562,52 +703,83 @@ pub fn launch_desktop_with_proxy_args(
     Ok(exe)
 }
 
-/// Windows 桌面直启快捷方式路径：`%USERPROFILE%\Desktop\Antigravity 启动器.lnk`。
+/// 桌面直启快捷方式路径：
+/// - Windows：`%USERPROFILE%\Desktop\Antigravity 启动器.lnk`
+/// - macOS：`~/Desktop/Antigravity 启动器.app`
 pub fn ide_shortcut_path() -> Result<PathBuf> {
     let desktop = dirs::desktop_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Desktop")))
-        .ok_or_else(|| anyhow!("无法定位 Windows 桌面目录"))?;
-    Ok(desktop.join("Antigravity 启动器.lnk"))
-}
-
-/// Windows 开始菜单直启快捷方式路径：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity 启动器.lnk`。
-pub fn ide_start_menu_shortcut_path() -> Option<PathBuf> {
-    std::env::var("APPDATA").ok().map(|appdata| {
-        PathBuf::from(appdata)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs")
-            .join("Antigravity 启动器.lnk")
-    })
-}
-
-/// 兼容旧版名称 `Antigravity (免TUN).lnk`（用于平滑迁移与卸载清理）。
-fn legacy_ide_shortcut_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(desktop) = dirs::desktop_dir().or_else(|| dirs::home_dir().map(|h| h.join("Desktop"))) {
-        out.push(desktop.join("Antigravity (免TUN).lnk"));
+        .ok_or_else(|| anyhow!("无法定位桌面目录"))?;
+    #[cfg(target_os = "macos")]
+    {
+        Ok(desktop.join("Antigravity 启动器.app"))
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        out.push(
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(desktop.join("Antigravity 启动器.lnk"))
+    }
+}
+
+/// 应用菜单直启入口路径：
+/// - Windows：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity 启动器.lnk`
+/// - macOS：`~/Applications/Antigravity 启动器.app`（供 Spotlight / 启动台索引）
+pub fn ide_start_menu_shortcut_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::home_dir().map(|h| h.join("Applications").join("Antigravity 启动器.app"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var("APPDATA").ok().map(|appdata| {
             PathBuf::from(appdata)
                 .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
                 .join("Programs")
-                .join("Antigravity (免TUN).lnk"),
-        );
+                .join("Antigravity 启动器.lnk")
+        })
+    }
+}
+
+/// 兼容旧版名称 `Antigravity (免TUN)`（用于平滑迁移与卸载清理）。
+fn legacy_ide_shortcut_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(desktop) = dirs::desktop_dir().or_else(|| dirs::home_dir().map(|h| h.join("Desktop"))) {
+            out.push(desktop.join("Antigravity (免TUN).app"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            out.push(home.join("Applications").join("Antigravity (免TUN).app"));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(desktop) = dirs::desktop_dir().or_else(|| dirs::home_dir().map(|h| h.join("Desktop"))) {
+            out.push(desktop.join("Antigravity (免TUN).lnk"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            out.push(
+                PathBuf::from(appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs")
+                    .join("Antigravity (免TUN).lnk"),
+            );
+        }
     }
     out
 }
 
 pub fn is_ide_shortcut_installed() -> bool {
     ide_shortcut_path().map(|p| p.exists()).unwrap_or(false)
+        || ide_start_menu_shortcut_path().map(|p| p.exists()).unwrap_or(false)
         || legacy_ide_shortcut_paths().iter().any(|p| p.exists())
 }
 
-/// 检查已安装的桌面「Antigravity 启动器」快捷方式是否仍指向当前 `agy-route.exe`（并自动迁移旧版 `Antigravity (免TUN).lnk`）；
-/// 仅在快捷方式已存在且路径不匹配或仍为旧名时才触发写入，常规冷启动仅做一次字节读取（<0.5ms）。
+/// 检查已安装的「Antigravity 启动器」快捷方式是否仍指向当前 `agy-route` 可执行文件；
+/// 仅在快捷方式已存在且路径不匹配或仍为旧名时才触发重写自愈。
 pub fn heal_ide_shortcut_if_stale(settings: &AppSettings) -> bool {
     #[cfg(windows)]
     {
@@ -651,7 +823,43 @@ pub fn heal_ide_shortcut_if_stale(settings: &AppSettings) -> bool {
         }
         install_ide_shortcut(settings).is_ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let has_legacy = legacy_ide_shortcut_paths().iter().any(|p| p.exists());
+        let desktop_app = ide_shortcut_path().ok();
+        let apps_app = ide_start_menu_shortcut_path();
+        let any_installed = desktop_app.as_ref().is_some_and(|p| p.exists())
+            || apps_app.as_ref().is_some_and(|p| p.exists());
+        if !any_installed && !has_legacy {
+            return false;
+        }
+        if has_legacy {
+            return install_ide_shortcut(settings).is_ok();
+        }
+        let Ok(expected_gui) = crate::core::autostart::resolve_gui_executable() else {
+            return false;
+        };
+        let expected_marker = format!("\"{}\" --launch-ide", expected_gui.display());
+        let check_bundle = |bundle: &Path| -> bool {
+            let script = bundle.join("Contents").join("MacOS").join("launcher");
+            std::fs::read_to_string(script)
+                .map(|s| s.contains(&expected_marker))
+                .unwrap_or(false)
+        };
+        let desktop_ok = desktop_app
+            .as_ref()
+            .filter(|p| p.exists())
+            .is_none_or(|p| check_bundle(p));
+        let apps_ok = apps_app
+            .as_ref()
+            .filter(|p| p.exists())
+            .is_none_or(|p| check_bundle(p));
+        if desktop_ok && apps_ok {
+            return false;
+        }
+        install_ide_shortcut(settings).is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = settings;
         false
@@ -703,24 +911,92 @@ pub fn detect_agy_cli_path(settings: &AppSettings) -> Option<PathBuf> {
     if p.is_file() { Some(p) } else { None }
 }
 
-/// 在桌面与开始菜单创建无黑框免 TUN 直启快捷方式：双击后经 `agy-route.exe --launch-ide` 自动确保 `18921` 动态路由在线并拉起 Antigravity。
+#[cfg(target_os = "macos")]
+fn create_macos_launcher_bundle(
+    bundle_dir: &Path,
+    launcher_exe: &Path,
+    settings: &AppSettings,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let contents = bundle_dir.join("Contents");
+    let macos_dir = contents.join("MacOS");
+    let res_dir = contents.join("Resources");
+    std::fs::create_dir_all(&macos_dir)
+        .with_context(|| format!("创建启动器包目录失败: {}", macos_dir.display()))?;
+    std::fs::create_dir_all(&res_dir)?;
+
+    // 尝试复用官方 Antigravity.app 或当前 agy-route.app 的原生 .icns 图标
+    let mut icon_candidates = Vec::new();
+    if let Some(ag_exe) = find_desktop_executable(SwitchTarget::Classic, settings) {
+        if let Some(app_contents) = ag_exe.parent().and_then(|p| p.parent()) {
+            icon_candidates.push(app_contents.join("Resources").join("icon.icns"));
+            icon_candidates.push(app_contents.join("Resources").join("Antigravity.icns"));
+        }
+    }
+    icon_candidates.push(PathBuf::from(
+        "/Applications/Antigravity.app/Contents/Resources/icon.icns",
+    ));
+    icon_candidates.push(PathBuf::from(
+        "/Applications/Antigravity IDE.app/Contents/Resources/Antigravity IDE.icns",
+    ));
+    if let Some(self_contents) = launcher_exe.parent().and_then(|p| p.parent()) {
+        icon_candidates.push(self_contents.join("Resources").join("AppIcon.icns"));
+    }
+
+    let mut has_icon = false;
+    let dst_icon = res_dir.join("AppIcon.icns");
+    for src in icon_candidates {
+        if src.is_file() && std::fs::copy(&src, &dst_icon).is_ok() {
+            has_icon = true;
+            break;
+        }
+    }
+
+    let icon_xml = if has_icon {
+        "\t<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>\n"
+    } else {
+        ""
+    };
+    let info_plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+         \t<key>CFBundleIdentifier</key>\n\
+         \t<string>com.agy-route.antigravity-launcher</string>\n\
+         \t<key>CFBundleName</key>\n\
+         \t<string>Antigravity 启动器</string>\n\
+         \t<key>CFBundleDisplayName</key>\n\
+         \t<string>Antigravity 启动器</string>\n\
+         \t<key>CFBundleExecutable</key>\n\
+         \t<string>launcher</string>\n\
+         \t<key>CFBundlePackageType</key>\n\
+         \t<string>APPL</string>\n\
+         \t<key>CFBundleShortVersionString</key>\n\
+         \t<string>1.1.0</string>\n\
+         \t<key>LSUIElement</key>\n\
+         \t<true/>\n\
+         {icon_xml}</dict>\n\
+         </plist>\n"
+    );
+    std::fs::write(contents.join("Info.plist"), info_plist)?;
+
+    let escaped_exe = launcher_exe.display().to_string().replace('"', "\\\"");
+    let launcher_script = format!(
+        "#!/bin/sh\nexec \"{escaped_exe}\" --launch-ide \"$@\"\n"
+    );
+    let script_path = macos_dir.join("launcher");
+    std::fs::write(&script_path, launcher_script)?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// 在桌面与应用目录创建无黑框免 TUN 直启入口：双击后经 `agy-route --launch-ide` 自动确保 `18921` 动态路由在线并拉起 Antigravity。
 pub fn install_ide_shortcut(settings: &AppSettings) -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        let current_exe = std::env::current_exe().context("获取当前可执行文件路径失败")?;
-        // 若由 agy-route-cli.exe 调用，优先指向同目录无黑框的 agy-route.exe
-        let launcher_exe = if current_exe
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|s| s.eq_ignore_ascii_case("agy-route-cli.exe") || s.eq_ignore_ascii_case("agy-switch-cli.exe"))
-            .unwrap_or(false)
-        {
-            let gui = current_exe.with_file_name("agy-route.exe");
-            if gui.exists() { gui } else { current_exe }
-        } else {
-            current_exe
-        };
-
+        let launcher_exe = crate::core::autostart::resolve_gui_executable()?;
         let _ = settings;
         let lnk_path = ide_shortcut_path()?;
         create_lnk_file(&lnk_path, &launcher_exe)?;
@@ -734,36 +1010,67 @@ pub fn install_ide_shortcut(settings: &AppSettings) -> Result<PathBuf> {
         }
         Ok(lnk_path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let launcher_exe = crate::core::autostart::resolve_gui_executable()?;
+        let desktop_bundle = ide_shortcut_path()?;
+        create_macos_launcher_bundle(&desktop_bundle, &launcher_exe, settings)?;
+        if let Some(user_apps_bundle) = ide_start_menu_shortcut_path() {
+            let _ = create_macos_launcher_bundle(&user_apps_bundle, &launcher_exe, settings);
+        }
+        for old in legacy_ide_shortcut_paths() {
+            if old.exists() && old.extension().and_then(|e| e.to_str()) == Some("app") {
+                let _ = std::fs::remove_dir_all(&old);
+            }
+        }
+        Ok(desktop_bundle)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = settings;
-        bail!("仅支持 Windows 平台")
+        bail!("当前平台暂不支持桌面启动器创建")
     }
+}
+
+fn remove_shortcut_entry(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    if path.is_dir()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        std::fs::remove_dir_all(path)
+            .with_context(|| format!("移除启动器应用包失败: {}", path.display()))?;
+        return Ok(true);
+    }
+    std::fs::remove_file(path)
+        .with_context(|| format!("移除桌面快捷方式失败: {}", path.display()))?;
+    Ok(true)
 }
 
 pub fn remove_ide_shortcut() -> Result<bool> {
     let mut removed = false;
     let p = ide_shortcut_path()?;
-    if p.exists() {
-        std::fs::remove_file(&p)
-            .with_context(|| format!("移除桌面快捷方式失败: {}", p.display()))?;
+    if remove_shortcut_entry(&p)? {
         removed = true;
     }
     if let Some(sm) = ide_start_menu_shortcut_path() {
-        if sm.exists() {
-            let _ = std::fs::remove_file(&sm);
+        if let Ok(true) = remove_shortcut_entry(&sm) {
             removed = true;
         }
     }
     for old in legacy_ide_shortcut_paths() {
-        if old.exists() {
-            let _ = std::fs::remove_file(&old);
+        if let Ok(true) = remove_shortcut_entry(&old) {
             removed = true;
         }
     }
     Ok(removed)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn ps_single_quote_escape(raw: &str) -> String {
     raw.replace('\'', "''")
 }
@@ -778,7 +1085,12 @@ pub fn encode_powershell_utf16le(script: &str) -> String {
     STANDARD.encode(bytes)
 }
 
-/// 弹出已注入专属代理环境变量的新终端窗口（优先 Windows Terminal，回退 PowerShell），自动启动 `agy`。
+#[cfg(not(windows))]
+fn posix_single_quote_escape(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// 弹出已注入专属代理环境变量的新终端窗口（Windows 优先 Windows Terminal/PowerShell；macOS 唤起 Terminal.app），自动启动 `agy`。
 pub fn launch_agy_terminal_window(
     email: &str,
     local_port: u16,
@@ -786,11 +1098,6 @@ pub fn launch_agy_terminal_window(
     settings: &AppSettings,
 ) -> Result<()> {
     let agy_exe = find_agy_executable(settings);
-    let agy_str = ps_single_quote_escape(&agy_exe.to_string_lossy());
-    // wt.exe 的 --title 若包含 `;` 也会触发子命令切分，因此替换掉分号
-    let title = format!("agy · {email} · 127.0.0.1:{local_port}").replace(';', " ");
-    let title_ps = ps_single_quote_escape(&title);
-    let email_ps = ps_single_quote_escape(email);
     let proxy_url = format!("http://127.0.0.1:{local_port}");
     let workdir = if !settings.default_workspace_dir.trim().is_empty()
         && Path::new(settings.default_workspace_dir.trim()).is_dir()
@@ -799,56 +1106,108 @@ pub fn launch_agy_terminal_window(
     } else {
         dirs::home_dir()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "C:\\".to_string())
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "C:\\".to_string()
+                } else {
+                    "/".to_string()
+                }
+            })
     };
-    let agy_args = if auto_continue { " --continue" } else { "" };
 
-    let ps_script = format!(
-        "$Host.UI.RawUI.WindowTitle = '{title_ps}'\n\
-         $env:HTTP_PROXY = '{proxy_url}'\n\
-         $env:HTTPS_PROXY = '{proxy_url}'\n\
-         $env:ALL_PROXY = '{proxy_url}'\n\
-         $env:http_proxy = '{proxy_url}'\n\
-         $env:https_proxy = '{proxy_url}'\n\
-         $env:all_proxy = '{proxy_url}'\n\
-         $env:NO_PROXY = '127.0.0.1,localhost,::1'\n\
-         $env:no_proxy = '127.0.0.1,localhost,::1'\n\
-         Write-Host '[agy-route] Account: {email_ps} | Proxy: {proxy_url}' -ForegroundColor Cyan\n\
-         & '{agy_str}'{agy_args}"
-    );
-    let encoded = encode_powershell_utf16le(&ps_script);
-
-    // 优先使用 Windows Terminal (`wt.exe`)，使用 -EncodedCommand 保证命令行不含任何分号，严格只开 1 个标签页
-    let mut wt_cmd = Command::new("wt.exe");
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
     {
-        use std::os::windows::process::CommandExt;
-        wt_cmd.creation_flags(0x0800_0000);
-    }
-    let wt_res = wt_cmd
-        .args([
-            "new-tab",
-            "--title",
-            &title,
-            "-d",
-            &workdir,
-            "powershell.exe",
-            "-NoExit",
-            "-EncodedCommand",
-            &encoded,
-        ])
-        .spawn();
-
-    if wt_res.is_ok() {
+        let cd_q = posix_single_quote_escape(&workdir);
+        let agy_q = posix_single_quote_escape(&agy_exe.to_string_lossy());
+        let proxy_q = posix_single_quote_escape(&proxy_url);
+        let banner_q = posix_single_quote_escape(&format!(
+            "[agy-route] Account: {email} | Proxy: {proxy_url}"
+        ));
+        let cont_flag = if auto_continue { " --continue" } else { "" };
+        let shell_cmd = format!(
+            "cd {cd_q} && \
+             export HTTP_PROXY={proxy_q} HTTPS_PROXY={proxy_q} ALL_PROXY={proxy_q} \
+             http_proxy={proxy_q} https_proxy={proxy_q} all_proxy={proxy_q} \
+             NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' && \
+             printf '\\033[36m%s\\033[0m\\n' {banner_q} && \
+             {agy_q}{cont_flag}"
+        );
+        let apple_script = r#"
+            set cmdText to system attribute "AGY_TERM_CMD"
+            tell application "Terminal"
+                activate
+                do script cmdText
+            end tell
+        "#;
+        let out = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(apple_script)
+            .env("AGY_TERM_CMD", shell_cmd)
+            .output()
+            .context("调用 macOS Terminal.app 启动终端窗口失败")?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("启动 macOS Terminal 窗口失败: {}", err.trim());
+        }
         return Ok(());
     }
 
-    Command::new("powershell.exe")
-        .current_dir(&workdir)
-        .args(["-NoExit", "-EncodedCommand", &encoded])
-        .spawn()
-        .context("拉起 PowerShell 终端窗口失败")?;
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let agy_str = ps_single_quote_escape(&agy_exe.to_string_lossy());
+        // wt.exe 的 --title 若包含 `;` 也会触发子命令切分，因此替换掉分号
+        let title = format!("agy · {email} · 127.0.0.1:{local_port}").replace(';', " ");
+        let title_ps = ps_single_quote_escape(&title);
+        let email_ps = ps_single_quote_escape(email);
+        let agy_args = if auto_continue { " --continue" } else { "" };
+
+        let ps_script = format!(
+            "$Host.UI.RawUI.WindowTitle = '{title_ps}'\n\
+             $env:HTTP_PROXY = '{proxy_url}'\n\
+             $env:HTTPS_PROXY = '{proxy_url}'\n\
+             $env:ALL_PROXY = '{proxy_url}'\n\
+             $env:http_proxy = '{proxy_url}'\n\
+             $env:https_proxy = '{proxy_url}'\n\
+             $env:all_proxy = '{proxy_url}'\n\
+             $env:NO_PROXY = '127.0.0.1,localhost,::1'\n\
+             $env:no_proxy = '127.0.0.1,localhost,::1'\n\
+             Write-Host '[agy-route] Account: {email_ps} | Proxy: {proxy_url}' -ForegroundColor Cyan\n\
+             & '{agy_str}'{agy_args}"
+        );
+        let encoded = encode_powershell_utf16le(&ps_script);
+
+        // 优先使用 Windows Terminal (`wt.exe`)，使用 -EncodedCommand 保证命令行不含任何分号，严格只开 1 个标签页
+        let mut wt_cmd = Command::new("wt.exe");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            wt_cmd.creation_flags(0x0800_0000);
+        }
+        let wt_res = wt_cmd
+            .args([
+                "new-tab",
+                "--title",
+                &title,
+                "-d",
+                &workdir,
+                "powershell.exe",
+                "-NoExit",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .spawn();
+
+        if wt_res.is_ok() {
+            return Ok(());
+        }
+
+        Command::new("powershell.exe")
+            .current_dir(&workdir)
+            .args(["-NoExit", "-EncodedCommand", &encoded])
+            .spawn()
+            .context("拉起 PowerShell 终端窗口失败")?;
+        Ok(())
+    }
 }
 
 /// 在当前终端同步执行带专属代理环境的 `agy.exe`（用于 CLI 模式 `ag-switch use <号> [-c]`）。
@@ -938,10 +1297,27 @@ pub fn shell_open_target(target: &str) -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if trimmed.starts_with('-') {
+            bail!("安全拦截：打开目标不允许以 '-' 开头");
+        }
+        let status = Command::new("/usr/bin/open")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("调用 macOS /usr/bin/open 失败")?;
+        if !status.success() {
+            bail!("macOS open 打开目标失败: {trimmed}");
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = trimmed;
-        bail!("仅支持 Windows 平台")
+        bail!("当前平台暂不支持自动打开目标")
     }
 }
 
@@ -995,11 +1371,25 @@ mod tests {
         assert!(is_antigravity_ls_path(
             r"c:\users\demo\appdata\local\programs\antigravity\resources\app\extensions\language_server.exe"
         ));
+        assert!(is_antigravity_ls_path(
+            "/applications/antigravity.app/contents/resources/bin/language_server"
+        ));
         assert!(!is_antigravity_ls_path(
             r"c:\users\demo\appdata\local\programs\windsurf\resources\app\language_server.exe"
         ));
         assert!(!is_antigravity_ls_path(
+            "/applications/cursor.app/contents/resources/app/language_server_macos_arm"
+        ));
+        assert!(!is_antigravity_ls_path(
             r"c:\tools\codeium\language_server_windows_x64.exe"
+        ));
+        assert!(is_antigravity_process_match(
+            "electron",
+            "/applications/antigravity ide.app/contents/macos/electron"
+        ));
+        assert!(!is_antigravity_process_match(
+            "antigravity helper (renderer)",
+            "/applications/antigravity.app/contents/frameworks/antigravity helper (renderer).app/contents/macos/antigravity helper (renderer)"
         ));
     }
 }

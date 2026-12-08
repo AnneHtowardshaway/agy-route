@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use gpui_kit::Window;
+use gpui_kit::{App, Window};
 
 pub const MENU_ID_SHOW: &str = "ag:show";
 pub const MENU_ID_LAUNCH_IDE: &str = "ag:launch_ide";
@@ -19,7 +19,7 @@ static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static TRAY_SENDER: Mutex<Option<mpsc::Sender<TrayAction>>> = Mutex::new(None);
 static TRAY_RECEIVER: Mutex<Option<mpsc::Receiver<TrayAction>>> = Mutex::new(None);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 thread_local! {
     static TRAY_INSTANCE: std::cell::RefCell<Option<tray_icon::TrayIcon>> = const { std::cell::RefCell::new(None) };
 }
@@ -54,13 +54,14 @@ pub fn init() {
         *slot = Some(rx);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         use tray_icon::{
             Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
             menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
         };
 
+        #[cfg(windows)]
         TrayIconEvent::set_event_handler(Some(|event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -71,6 +72,12 @@ pub fn init() {
                 emit_action(TrayAction::ShowMainWindow);
             }
         }));
+        #[cfg(not(windows))]
+        let _ = (
+            std::mem::size_of::<MouseButton>(),
+            std::mem::size_of::<MouseButtonState>(),
+            std::mem::size_of::<TrayIconEvent>(),
+        );
 
         MenuEvent::set_event_handler(Some(|event: MenuEvent| match event.id.0.as_str() {
             MENU_ID_SHOW => emit_action(TrayAction::ShowMainWindow),
@@ -90,10 +97,11 @@ pub fn init() {
         let _ = menu.append(&quit);
 
         let rgba = render_brand_icon_rgba(64);
+        let menu_on_left_click = cfg!(target_os = "macos");
         if let Ok(icon) = TrayIconImage::from_rgba(rgba, 64, 64)
             && let Ok(tray) = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_menu_on_left_click(false)
+                .with_menu_on_left_click(menu_on_left_click)
                 .with_tooltip("agy-route · Antigravity 账号与代理隔离")
                 .with_icon(icon)
                 .build()
@@ -187,30 +195,50 @@ fn extract_hwnd(window: &Window) -> Option<isize> {
     }
 }
 
-pub fn hide_window(window: &mut Window) {
+pub fn hide_window(window: &mut Window, cx: &mut App) {
     #[cfg(windows)]
-    if let Some(hwnd) = extract_hwnd(window) {
-        const SW_HIDE: i32 = 0;
-        unsafe {
-            ShowWindow(hwnd, SW_HIDE);
+    {
+        let _ = cx;
+        if let Some(hwnd) = extract_hwnd(window) {
+            const SW_HIDE: i32 = 0;
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            return;
         }
-        return;
+        window.minimize_window();
     }
-    window.minimize_window();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        cx.hide();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = cx;
+        window.minimize_window();
+    }
 }
 
-pub fn show_window(window: &mut Window) {
+pub fn show_window(window: &mut Window, cx: &mut App) {
     #[cfg(windows)]
-    if let Some(hwnd) = extract_hwnd(window) {
-        const SW_SHOW: i32 = 5;
-        const SW_RESTORE: i32 = 9;
-        unsafe {
-            ShowWindow(hwnd, SW_SHOW);
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
+    {
+        let _ = cx;
+        if let Some(hwnd) = extract_hwnd(window) {
+            const SW_SHOW: i32 = 5;
+            const SW_RESTORE: i32 = 9;
+            unsafe {
+                ShowWindow(hwnd, SW_SHOW);
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
             }
-            SetForegroundWindow(hwnd);
         }
+    }
+    #[cfg(not(windows))]
+    {
+        cx.activate(true);
     }
     window.activate_window();
 }

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
@@ -1796,7 +1794,7 @@ pub fn render_oauth_modal(
     )
 }
 
-/// 本地批量导入账号凭据弹窗（支持 Antigravity Tools 账号目录 / 逐邮箱 JSON 目录 / 单个 JSON 文件）。
+/// 本地批量导入账号凭据弹窗（支持 Cockpit Tools 本机加密目录 / 导出 JSON 备份包 / `----` 分隔文本 / Antigravity Tools 目录）。
 pub fn render_import_modal(
     ws: &Workspace,
     this: &Entity<Workspace>,
@@ -1808,18 +1806,23 @@ pub fn render_import_modal(
     let this_close = this.clone();
     let this_dismiss = this.clone();
     let this_imp_path = this.clone();
-    let this_q1 = this.clone();
+    let this_imp_text = this.clone();
+    let this_q_cockpit = this.clone();
+    let this_q_agtools = this.clone();
 
+    let cockpit_dir = crate::core::importer::detect_cockpit_tools_accounts_dir()
+        .display()
+        .to_string();
     let ag_tools_dir = dirs::home_dir()
         .map(|h| h.join(".antigravity_tools").join("accounts").display().to_string())
-        .unwrap_or_else(|| r"~/.antigravity_tools/accounts".into());
+        .unwrap_or_else(|| "~/.antigravity_tools/accounts".into());
 
     modal_backdrop(
         "import-modal-backdrop",
         v_flex()
             .id("import-modal-card")
-            .w(px(540.))
-            .max_h(px(600.))
+            .w(px(560.))
+            .max_h(px(640.))
             .overflow_y_scroll()
             .p(px(22.))
             .gap(px(14.))
@@ -1847,7 +1850,7 @@ pub fn render_import_modal(
                                     .text_size(px(15.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
-                                    .child("批量导入账号凭据"),
+                                    .child("批量导入账号凭据（兼容 Cockpit Tools）"),
                             ),
                     )
                     .child(
@@ -1876,7 +1879,7 @@ pub fn render_import_modal(
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
-                            .child("从 JSON 文件或目录批量导入（仅落盘，不自动发网）"),
+                            .child("方式一：从本地目录或导出文件导入（只读解密落盘，不自动发网）"),
                     )
                     .child(
                         h_flex()
@@ -1884,21 +1887,44 @@ pub fn render_import_modal(
                             .flex_wrap()
                             .child(
                                 div()
-                                    .id("imp-quick-agtools")
-                                    .px(px(8.))
-                                    .py(px(3.))
+                                    .id("imp-quick-cockpit")
+                                    .px(px(9.))
+                                    .py(px(3.5))
                                     .rounded_full()
                                     .bg(palette.indigo_tint)
+                                    .border_1()
+                                    .border_color(palette.accent_indigo.opacity(0.35))
                                     .cursor_pointer()
                                     .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.accent_indigo)
                                     .on_click(move |_, window, cx| {
-                                        let p = ag_tools_dir.clone();
-                                        let _ = this_q1.update(cx, |w, cx| {
+                                        let p = cockpit_dir.clone();
+                                        let _ = this_q_cockpit.update(cx, |w, cx| {
                                             w.set_import_quick_path(&p, window, cx);
                                         });
                                     })
-                                    .child("填入 Antigravity Tools 账号目录"),
+                                    .child("填入 Cockpit Tools 账号目录"),
+                            )
+                            .child(
+                                div()
+                                    .id("imp-quick-agtools")
+                                    .px(px(8.))
+                                    .py(px(3.5))
+                                    .rounded_full()
+                                    .bg(palette.subtle_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(palette.text_secondary)
+                                    .on_click(move |_, window, cx| {
+                                        let p = ag_tools_dir.clone();
+                                        let _ = this_q_agtools.update(cx, |w, cx| {
+                                            w.set_import_quick_path(&p, window, cx);
+                                        });
+                                    })
+                                    .child("填入 Antigravity Tools 目录"),
                             ),
                     )
                     .child(Input::new(&m.path_input))
@@ -1907,15 +1933,18 @@ pub fn render_import_modal(
                             .w_full()
                             .justify_between()
                             .items_center()
+                            .gap(px(8.))
                             .child(
                                 div()
+                                    .flex_1()
                                     .text_size(px(11.))
                                     .text_color(palette.text_muted)
-                                    .child("单条 Refresh Token 直录请使用右上角橙色「+」按钮"),
+                                    .child("支持 ~/.cockpit_tools、~/.antigravity_cockpit 或导出的备份 JSON / 文本文件"),
                             )
                             .child(
                                 div()
                                     .id("imp-path-submit")
+                                    .flex_shrink_0()
                                     .px(px(14.))
                                     .py(px(6.5))
                                     .rounded_lg()
@@ -1931,19 +1960,101 @@ pub fn render_import_modal(
                                                     im.path_input.read(cx).value().trim().to_string();
                                                 if p.is_empty() {
                                                     im.error =
-                                                        Some("请填写 JSON 文件或目录路径".into());
+                                                        Some("请填写本地目录或导出文件路径".into());
                                                     cx.notify();
                                                     return;
                                                 }
+                                                let expanded =
+                                                    crate::core::importer::expand_user_path(&p);
+                                                let cmd = if !expanded.exists()
+                                                    && (p.starts_with('{')
+                                                        || p.starts_with('[')
+                                                        || p.contains("----"))
+                                                {
+                                                    BackendCmd::ImportAccountsText(p)
+                                                } else {
+                                                    BackendCmd::ImportAccountsPath(expanded)
+                                                };
                                                 w.import_modal = None;
-                                                w.send_cmd(BackendCmd::ImportAccountsPath(
-                                                    PathBuf::from(p),
-                                                ));
+                                                w.send_cmd(cmd);
                                                 cx.notify();
                                             }
                                         });
                                     })
                                     .child("导入路径"),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(10.))
+                    .p(px(14.))
+                    .rounded_xl()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child("方式二：直接粘贴 Cockpit Tools 导出 JSON 或分隔文本"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.text_muted)
+                            .child("兼容单平台导出 JSON、多平台/全局迁移包及 email----...----1//rt 行（自动保留标签与备注，剥离明文密码与 2FA）"),
+                    )
+                    .child(Input::new(&m.paste_input))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(11.))
+                                    .text_color(palette.text_muted)
+                                    .child("无邮箱单条 Refresh Token 直录请使用「+ 账号导入 → 凭证直录」"),
+                            )
+                            .child(
+                                div()
+                                    .id("imp-paste-submit")
+                                    .flex_shrink_0()
+                                    .px(px(14.))
+                                    .py(px(6.5))
+                                    .rounded_lg()
+                                    .bg(palette.brand_gradient())
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.primary_fg)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_imp_text.update(cx, |w, cx| {
+                                            if let Some(ref mut im) = w.import_modal {
+                                                let raw = im
+                                                    .paste_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                if raw.is_empty() {
+                                                    im.error = Some(
+                                                        "请粘贴导出的 JSON 或分隔行账号文本".into(),
+                                                    );
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                w.import_modal = None;
+                                                w.send_cmd(BackendCmd::ImportAccountsText(raw));
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .child("导入粘贴内容"),
                             ),
                     ),
             )
@@ -3008,14 +3119,21 @@ pub fn render_onboarding_modal(
                 .unwrap_or("未知"),
             p.display()
         ),
-        None => "未自动探测到 Antigravity.exe，可点击右侧官网下载或手动指定路径".to_string(),
+        None => if cfg!(target_os = "macos") {
+            "未自动探测到 Antigravity.app，可点击右侧官网下载或手动指定路径".to_string()
+        } else {
+            "未自动探测到 Antigravity.exe，可点击右侧官网下载或手动指定路径".to_string()
+        },
     };
 
     let cli_found = ws.detected_agy_cli.is_some();
-    let cli_desc = ws
-        .detected_agy_cli
-        .clone()
-        .unwrap_or_else(|| "未检测到 agy.exe（可选；点右侧「一键安装」自动走下方代理安装）".into());
+    let cli_desc = ws.detected_agy_cli.clone().unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "未检测到 agy CLI（可选；点右侧「一键安装」自动走下方代理安装）".into()
+        } else {
+            "未检测到 agy.exe（可选；点右侧「一键安装」自动走下方代理安装）".into()
+        }
+    });
 
     let cfx_found = ws.camoufox.available;
     let cfx_installing = ws.camoufox_install.is_some();
@@ -3063,6 +3181,14 @@ pub fn render_onboarding_modal(
             ));
         }
     }
+    #[cfg(target_os = "macos")]
+    const PRESET_HOPS: &[(&str, &str)] = &[
+        ("127.0.0.1:7890", "ClashX / FlClash (:7890)"),
+        ("127.0.0.1:7897", "Clash Verge / Mihomo (:7897)"),
+        ("127.0.0.1:6152", "Surge (:6152)"),
+        ("127.0.0.1:1087", "V2RayU (:1087)"),
+    ];
+    #[cfg(not(target_os = "macos"))]
     const PRESET_HOPS: &[(&str, &str)] = &[
         ("127.0.0.1:7890", "Clash / FlClash (:7890)"),
         ("127.0.0.1:7897", "Clash Verge (:7897)"),
@@ -3193,8 +3319,16 @@ pub fn render_onboarding_modal(
         .gap(px(8.))
         .child(toggle_row(
             "onboarding-toggle-shortcut",
-            "创建桌面与开始菜单「Antigravity 启动器」快捷方式".into(),
-            "双击无黑框走 127.0.0.1:18921 动态路由，官方升级 Antigravity 零维护".into(),
+            if cfg!(target_os = "macos") {
+                "创建桌面与应用程序「Antigravity 启动器.app」".into()
+            } else {
+                "创建桌面与开始菜单「Antigravity 启动器」快捷方式".into()
+            },
+            if cfg!(target_os = "macos") {
+                "双击或经 Spotlight 直启走 127.0.0.1:18921 动态路由，官方升级 Antigravity 零维护".into()
+            } else {
+                "双击无黑框走 127.0.0.1:18921 动态路由，官方升级 Antigravity 零维护".into()
+            },
             m.install_shortcut,
             Box::new(|w| {
                 if let Some(ref mut om) = w.onboarding_modal {
@@ -3204,8 +3338,12 @@ pub fn render_onboarding_modal(
         ))
         .child(toggle_row(
             "onboarding-toggle-autostart",
-            "开启 Windows 开机静默自启".into(),
-            "开机自动驻留托盘并守护 :18921 路由端口，随时直接打开 IDE".into(),
+            if cfg!(target_os = "macos") {
+                "开启 macOS 登录静默自启 (LaunchAgent)".into()
+            } else {
+                "开启 Windows 开机静默自启".into()
+            },
+            "登录自动驻留菜单栏/托盘并守护 :18921 路由端口，随时直接打开 IDE".into(),
             m.enable_autostart,
             Box::new(|w| {
                 if let Some(ref mut om) = w.onboarding_modal {
@@ -3218,6 +3356,8 @@ pub fn render_onboarding_modal(
             "安装 agyr 与 agy-route-cli 终端命令".into(),
             if cli_found {
                 "写入用户 PATH，任意目录输入 agyr 自动走当前账号隔离代理".into()
+            } else if cfg!(target_os = "macos") {
+                "未检测到 agy CLI，仍可提前安装 agy-route-cli 管理命令（可选）".into()
             } else {
                 "未检测到 agy.exe，仍可提前安装 agy-route-cli 管理命令（可选）".into()
             },
@@ -3244,7 +3384,11 @@ pub fn render_onboarding_modal(
         setup_rows = setup_rows.child(toggle_row(
             "onboarding-toggle-capture",
             format!("顺带捕获本机当前已登录账号（{em}）"),
-            "自动读取 Windows Keyring 与当前指纹入库，稍后绑定专属出口即可安全使用".into(),
+            if cfg!(target_os = "macos") {
+                "自动读取 macOS 钥匙串 (Keychain) 与当前指纹入库，稍后绑定专属出口即可安全使用".into()
+            } else {
+                "自动读取 Windows Keyring 与当前指纹入库，稍后绑定专属出口即可安全使用".into()
+            },
             m.capture_keyring,
             Box::new(|w| {
                 if let Some(ref mut om) = w.onboarding_modal {

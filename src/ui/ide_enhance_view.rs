@@ -1077,7 +1077,11 @@ pub fn render(
                                     div()
                                         .text_size(px(11.))
                                         .text_color(palette.text_muted)
-                                        .child("桌面与开始菜单直启入口"),
+                                        .child(if cfg!(target_os = "macos") {
+                                            "桌面与 ~/Applications 直启入口"
+                                        } else {
+                                            "桌面与开始菜单直启入口"
+                                        }),
                                 ),
                         )
                         .child(

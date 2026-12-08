@@ -1018,6 +1018,13 @@ async fn handle_rpc_request(
                     .arg(format!("/select,{}", p.display()))
                     .spawn();
             }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("-R")
+                    .arg(&p)
+                    .spawn();
+            }
             Ok(json!({ "ok": true }))
         }
         "cliStatusline.status" => {
@@ -1398,19 +1405,55 @@ async fn handle_rpc_request(
     }
 }
 
-fn uri_to_local_path(raw: &str) -> PathBuf {
-    let mut s = raw.trim().to_string();
-    if let Some(rest) = s.strip_prefix("file:///") {
-        s = rest.to_string();
-    } else if let Some(rest) = s.strip_prefix("file://") {
-        s = rest.to_string();
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    s = s
-        .replace("%3A", ":")
-        .replace("%3a", ":")
-        .replace("%20", " ")
-        .replace('/', "\\");
-    PathBuf::from(s)
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn uri_to_local_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let decoded = if let Some(after_scheme) = trimmed.strip_prefix("file://") {
+        let unescaped = percent_decode_utf8(after_scheme);
+        // Windows 盘符 URI 形如 `/C:/Users/...`，剥离前导 `/`；Unix 绝对路径 `/Users/...` 保留前导 `/`
+        let bytes = unescaped.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            unescaped[1..].to_string()
+        } else {
+            unescaped
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    #[cfg(windows)]
+    {
+        PathBuf::from(decoded.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(decoded)
+    }
 }
 
 struct OpenWithAppEntry {
@@ -1476,6 +1519,67 @@ fn detect_windows_open_with_apps() -> Vec<OpenWithAppEntry> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let user_apps = dirs::home_dir()
+            .map(|h| h.join("Applications"))
+            .unwrap_or_else(|| PathBuf::from("/Applications"));
+        let candidates: [(&str, &str, &str, Vec<PathBuf>); 5] = [
+            (
+                "vscode",
+                "VS Code",
+                "vscode",
+                vec![
+                    PathBuf::from("/Applications/Visual Studio Code.app"),
+                    user_apps.join("Visual Studio Code.app"),
+                ],
+            ),
+            (
+                "cursor",
+                "Cursor",
+                "cursor",
+                vec![
+                    PathBuf::from("/Applications/Cursor.app"),
+                    user_apps.join("Cursor.app"),
+                ],
+            ),
+            (
+                "zed",
+                "Zed",
+                "code",
+                vec![
+                    PathBuf::from("/Applications/Zed.app"),
+                    user_apps.join("Zed.app"),
+                ],
+            ),
+            (
+                "sublime",
+                "Sublime Text",
+                "code",
+                vec![
+                    PathBuf::from("/Applications/Sublime Text.app"),
+                    user_apps.join("Sublime Text.app"),
+                ],
+            ),
+            (
+                "textedit",
+                "文本编辑",
+                "editor",
+                vec![PathBuf::from("/System/Applications/TextEdit.app")],
+            ),
+        ];
+        for (id, label, icon, paths) in candidates {
+            if let Some(found) = paths.into_iter().find(|p| p.exists()) {
+                apps.push(OpenWithAppEntry {
+                    id: id.into(),
+                    label: label.into(),
+                    kind: "editor",
+                    icon,
+                    exe: Some(found),
+                });
+            }
+        }
+    }
     apps.push(OpenWithAppEntry {
         id: "default".into(),
         label: "Default app".into(),
@@ -1485,7 +1589,11 @@ fn detect_windows_open_with_apps() -> Vec<OpenWithAppEntry> {
     });
     apps.push(OpenWithAppEntry {
         id: "explorer".into(),
-        label: "File Explorer".into(),
+        label: if cfg!(target_os = "macos") {
+            "Finder".into()
+        } else {
+            "File Explorer".into()
+        },
         kind: "system",
         icon: "explorer",
         exe: None,
@@ -1686,6 +1794,47 @@ fn handle_file_rpc(method: &str, req: &Value) -> Result<Value> {
                     let _ = crate::core::process::shell_open_target(&path.display().to_string());
                 }
             }
+            #[cfg(target_os = "macos")]
+            {
+                if app_id == "explorer" {
+                    let mut cmd = std::process::Command::new("/usr/bin/open");
+                    if !path.is_dir() {
+                        cmd.arg("-R");
+                    }
+                    let _ = cmd.arg(&path).spawn();
+                } else if app_id != "default" && !app_id.is_empty() {
+                    if let Some(entry) = detect_windows_open_with_apps()
+                        .into_iter()
+                        .find(|a| a.id == app_id)
+                        && let Some(app_bundle) = entry.exe
+                    {
+                        let line = req.get("line").and_then(|v| v.as_u64());
+                        let cli_bin = match app_id {
+                            "vscode" => Some(app_bundle.join("Contents/Resources/app/bin/code")),
+                            "cursor" => Some(app_bundle.join("Contents/Resources/app/bin/cursor")),
+                            _ => None,
+                        };
+                        if let (Some(bin), Some(ln)) = (cli_bin.filter(|b| b.is_file()), line.filter(|&l| l > 0)) {
+                            let _ = std::process::Command::new(bin)
+                                .arg("-g")
+                                .arg(format!("{}:{ln}", path.display()))
+                                .spawn();
+                        } else {
+                            let _ = std::process::Command::new("/usr/bin/open")
+                                .arg("-a")
+                                .arg(&app_bundle)
+                                .arg(&path)
+                                .spawn();
+                        }
+                    } else {
+                        let _ = crate::core::process::shell_open_target(&path.display().to_string());
+                    }
+                } else {
+                    let _ = crate::core::process::shell_open_target(&path.display().to_string());
+                }
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let _ = app_id;
             Ok(json!({ "ok": true }))
         }
         "file.reveal" => {
@@ -1700,6 +1849,13 @@ fn handle_file_rpc(method: &str, req: &Value) -> Result<Value> {
                     .arg(format!("/select,{}", path.display()))
                     .spawn();
             }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("-R")
+                    .arg(&path)
+                    .spawn();
+            }
             Ok(json!({ "ok": true }))
         }
         "file.copy" => {
@@ -1708,6 +1864,23 @@ fn handle_file_rpc(method: &str, req: &Value) -> Result<Value> {
             }
             #[cfg(windows)]
             copy_file_to_windows_clipboard(&path)?;
+            #[cfg(target_os = "macos")]
+            {
+                let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let out = std::process::Command::new("/usr/bin/osascript")
+                    .arg("-e")
+                    .arg("set the clipboard to (POSIX file (system attribute \"AGY_CLIP_PATH\"))")
+                    .env("AGY_CLIP_PATH", canonical)
+                    .output();
+                if let Ok(o) = out
+                    && !o.status.success()
+                {
+                    anyhow::bail!(
+                        "写入 macOS 剪贴板失败: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    );
+                }
+            }
             Ok(json!({ "ok": true, "path": path.display().to_string() }))
         }
         _ => Ok(json!({ "ok": true })),

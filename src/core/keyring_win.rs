@@ -12,6 +12,8 @@ use crate::core::models::{AccountRecord, OAuthToken};
 
 pub const CRED_TARGET_NAME: &str = "gemini:antigravity";
 pub const CRED_USER_NAME: &str = "antigravity";
+#[cfg(target_os = "macos")]
+pub const MAC_KEYCHAIN_SERVICE: &str = "gemini";
 const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,13 +100,17 @@ pub fn build_keyring_payload(account: &AccountRecord) -> KeyringPayload {
     }
 }
 
-/// 读取当前 Windows Credential Manager 中 `gemini:antigravity` 原始 UTF-8 JSON 字符串。
+/// 读取当前系统凭据库（Windows Credential Manager 或 macOS Keychain）中生效的原始凭据字符串。
 pub fn read_system_keyring_raw() -> Result<Option<String>> {
     #[cfg(windows)]
     {
         win_cred::read_raw(CRED_TARGET_NAME)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_keychain::read_raw()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(None)
     }
@@ -137,16 +143,20 @@ pub fn read_system_keyring() -> Result<Option<KeyringPayload>> {
     Ok(Some(parsed))
 }
 
-/// 将原始 JSON 写回 Windows Credential Manager（用于基线回滚）。
+/// 将原始凭据载荷写回系统凭据库（Windows Credential Manager 或 macOS Keychain，支持基线无损回滚）。
 pub fn write_system_keyring_raw(raw_json: &str) -> Result<()> {
     #[cfg(windows)]
     {
         win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, raw_json.as_bytes())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_keychain::write_raw(raw_json)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = raw_json;
-        bail!("仅支持 Windows Credential Manager")
+        bail!("当前平台暂不支持系统 Keyring 写入")
     }
 }
 
@@ -166,8 +176,16 @@ pub fn write_and_verify_system_keyring(account: &AccountRecord) -> Result<()> {
 
 /// 将当前系统 Keyring 中生效的账号捕获为可导入条目。
 pub fn capture_current_keyring_account() -> Result<ParsedImportAccount> {
-    let payload = read_system_keyring()?
-        .ok_or_else(|| anyhow!("当前 Windows 凭据管理器中未找到 gemini:antigravity"))?;
+    let payload = read_system_keyring()?.ok_or_else(|| {
+        #[cfg(target_os = "macos")]
+        {
+            anyhow!("当前 macOS 钥匙串 (Keychain) 中未找到 Antigravity 登录凭据 (gemini / antigravity)")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            anyhow!("当前 Windows 凭据管理器中未找到 gemini:antigravity")
+        }
+    })?;
     let email = payload
         .resolve_email()
         .ok_or_else(|| anyhow!("系统凭据既无 id_token_email 也无法从 id_token 解析出邮箱"))?;
@@ -186,6 +204,9 @@ pub fn capture_current_keyring_account() -> Result<ParsedImportAccount> {
             oauth_client_key: Some("antigravity_enterprise".to_string()),
         },
         device_profile: None,
+        notes: None,
+        disabled: false,
+        disabled_reason: None,
     })
 }
 
@@ -351,17 +372,105 @@ mod win_cred {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod mac_keychain {
+    use super::*;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    fn query_service_secret(service: &str) -> Result<Option<String>> {
+        let out = Command::new("/usr/bin/security")
+            .args([
+                "find-generic-password",
+                "-s",
+                service,
+                "-a",
+                CRED_USER_NAME,
+                "-w",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .context("调用 macOS /usr/bin/security 读取钥匙串失败")?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(text));
+        }
+        // exit code 44 = errSecItemNotFound
+        if out.status.code() == Some(44) {
+            return Ok(None);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.to_ascii_lowercase().contains("could not be found") {
+            return Ok(None);
+        }
+        bail!(
+            "读取 macOS 钥匙串 ({service}) 失败: {}",
+            stderr.trim()
+        )
+    }
+
+    pub fn read_raw() -> Result<Option<String>> {
+        if let Some(primary) = query_service_secret(MAC_KEYCHAIN_SERVICE)? {
+            return Ok(Some(primary));
+        }
+        // 兼容可能由第三方工具按 Windows 名称写入的 gemini:antigravity
+        query_service_secret(CRED_TARGET_NAME)
+    }
+
+    /// 对齐官方 `zalando/go-keyring` (`keyring_darwin.go`) 写入协议：
+    /// 统一编码为 `go-keyring-base64:<base64>` 并经 `/usr/bin/security -i` 标准输入管道执行 `-U` 原子更新，
+    /// 避免任何凭据明文或 Base64 出现在进程命令行参数 (`ps aux`) 中。
+    pub fn write_raw(raw_payload: &str) -> Result<()> {
+        let trimmed = raw_payload.trim();
+        let encoded = if let Some(b64) = trimmed.strip_prefix(GO_KEYRING_B64_PREFIX) {
+            let clean_b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+            format!("{GO_KEYRING_B64_PREFIX}{clean_b64}")
+        } else {
+            format!("{GO_KEYRING_B64_PREFIX}{}", STANDARD.encode(trimmed.as_bytes()))
+        };
+
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("启动 macOS /usr/bin/security -i 失败")?;
+
+        let cmd_line = format!(
+            "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
+            MAC_KEYCHAIN_SERVICE, CRED_USER_NAME, encoded
+        );
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(cmd_line.as_bytes())
+                .context("向 /usr/bin/security -i 写入更新指令失败")?;
+        }
+
+        let out = child
+            .wait_with_output()
+            .context("等待 /usr/bin/security -i 完成失败")?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("写入 macOS 钥匙串失败: {}", err.trim());
+        }
+        Ok(())
+    }
+}
+
 /// 跨进程系统 Keyring 互斥锁：防止多个 MCP 进程（如 Claude Code + Codex）与守护进程并发改写
-/// Windows Credential Manager (`gemini:antigravity`) 与 `cli installation_id` 导致永久串号。
+/// 系统凭据库（Windows Credential Manager / macOS Keychain）与 `cli installation_id` 导致串号。
 ///
-/// 在 Windows 上采用 `share_mode(0)` 排他文件锁（无 Win32 Mutex 的线程亲和性限制），
-/// 可安全跨越 Tokio `.await` 在任意工作线程 `Drop` 释放，且进程异常崩溃后由内核自动解锁。
+/// - Windows：采用 `share_mode(0)` 排他文件锁；
+/// - Unix/macOS：采用 `flock(LOCK_EX | LOCK_NB)` 排他文件锁；
+/// 两者均天然满足 `Send + Sync`（可安全跨越 Tokio `spawn_blocking` / `.await` 在任意线程 `Drop`），且进程崩溃后由内核自动解锁。
 pub struct CrossProcessKeyringLock {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     _file: std::fs::File,
     was_abandoned: bool,
-    #[cfg(not(windows))]
-    _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl CrossProcessKeyringLock {
@@ -411,14 +520,55 @@ impl CrossProcessKeyringLock {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    pub fn acquire(timeout_ms: u32) -> Result<Self> {
+        use std::os::unix::io::AsRawFd;
+        use std::time::{Duration, Instant};
+
+        const LOCK_EX: i32 = 0x02;
+        const LOCK_NB: i32 = 0x04;
+        unsafe extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+
+        let lock_path = std::env::temp_dir().join("agy-route-keyring-lease.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .with_context(|| format!("打开跨进程 Keyring 锁文件 {} 失败", lock_path.display()))?;
+
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+            if rc == 0 {
+                return Ok(Self {
+                    _file: file,
+                    was_abandoned: false,
+                });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::WouldBlock {
+                bail!(
+                    "获取跨进程 Keyring flock 失败 ({}): {err}",
+                    lock_path.display()
+                );
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "等待跨进程 Keyring 互斥锁超时 ({timeout_ms}ms)，可能有其他切号/MCP 握手正在进行"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
     pub fn acquire(_timeout_ms: u32) -> Result<Self> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        let m = LOCK.get_or_init(|| std::sync::Mutex::new(()));
-        let guard = m.lock().unwrap_or_else(|e| e.into_inner());
         Ok(Self {
             was_abandoned: false,
-            _guard: guard,
         })
     }
 }
@@ -488,7 +638,23 @@ fn is_pid_alive(pid: u32) -> bool {
     ok != 0 && exit_code == STILL_ACTIVE
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    const EPERM: i32 = 1;
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn is_pid_alive(_pid: u32) -> bool {
     false
 }

@@ -29,20 +29,29 @@ pub fn hub_installation_id_path() -> Result<PathBuf> {
         .join("installation_id"))
 }
 
-/// 获取 Antigravity 桌面端或 IDE 的 Electron userData 目录（如 `%APPDATA%\Antigravity`）。
+/// 获取 Antigravity 桌面端或 IDE 的 Electron userData 目录：
+/// - Windows：`%APPDATA%\Antigravity`（或 `Antigravity IDE`）
+/// - macOS：`~/Library/Application Support/Antigravity`（或 `Antigravity IDE`）
 pub fn desktop_user_data_dir(target: SwitchTarget) -> Result<PathBuf> {
-    let appdata = std::env::var("APPDATA").context("无法读取 APPDATA 环境变量")?;
+    #[cfg(windows)]
+    let base_dir = PathBuf::from(
+        std::env::var("APPDATA").context("无法读取 APPDATA 环境变量")?,
+    );
+    #[cfg(not(windows))]
+    let base_dir = dirs::data_dir()
+        .ok_or_else(|| anyhow!("无法定位系统用户数据目录 (Application Support)"))?;
+
     let folders: &[&str] = match target {
         SwitchTarget::Ide => &["Antigravity IDE", "antigravity-ide", "AntigravityIDE"],
         SwitchTarget::Classic | SwitchTarget::Agy => &["Antigravity", "antigravity"],
     };
     for name in folders {
-        let p = PathBuf::from(&appdata).join(name);
+        let p = base_dir.join(name);
         if p.exists() {
             return Ok(p);
         }
     }
-    Ok(PathBuf::from(&appdata).join(folders[0]))
+    Ok(base_dir.join(folders[0]))
 }
 
 /// 获取 `%APPDATA%\Antigravity\machineid` 路径（36 字节标准 UUID）。
@@ -339,6 +348,9 @@ pub fn restore_baseline(store: &Store) -> Result<Vec<String>> {
         let raw = std::fs::read_to_string(&cred_bak)?;
         write_system_keyring_raw(&raw)?;
         let _ = clear_credential_user_scope(SwitchTarget::Classic);
+        #[cfg(target_os = "macos")]
+        restored.push("macOS Keychain (gemini / antigravity)".into());
+        #[cfg(not(target_os = "macos"))]
         restored.push("Windows Credential Manager (gemini:antigravity)".into());
     }
 

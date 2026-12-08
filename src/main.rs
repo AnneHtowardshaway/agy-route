@@ -27,6 +27,36 @@ fn acquire_single_instance_or_wakeup(control_port: u16) -> Option<std::fs::File>
     }
 }
 
+#[cfg(unix)]
+fn acquire_single_instance_or_wakeup(control_port: u16) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+
+    const LOCK_EX: i32 = 0x02;
+    const LOCK_NB: i32 = 0x04;
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+
+    let lock_path = std::env::temp_dir().join(format!("agy-route-{control_port}.lock"));
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        agy_route::cli::wake_daemon_window(control_port);
+        return None;
+    };
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if rc == 0 {
+        Some(file)
+    } else {
+        agy_route::cli::wake_daemon_window(control_port);
+        None
+    }
+}
+
 fn handle_launch_ide_shortcut(extra_args: &[String]) -> ! {
     let store = Store::open_default().expect("failed to initialize agy-route local store");
     let settings = store.load_settings().unwrap_or_default();
@@ -69,7 +99,7 @@ fn main() {
     let store = Store::open_default().expect("failed to initialize agy-route local store");
     let settings = store.load_settings().unwrap_or_default();
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     let _instance_guard = match acquire_single_instance_or_wakeup(settings.control_port) {
         Some(guard) => guard,
         None => return,
@@ -118,12 +148,17 @@ fn main() {
                         cx.quit();
                         true
                     } else {
-                        tray::hide_window(window);
+                        tray::hide_window(window, cx);
                         false
                     }
                 });
                 cx.new(|cx| Root::new(workspace, window, cx))
             })
             .expect("failed to open agy-route window");
+
+            #[cfg(target_os = "macos")]
+            if start_minimized {
+                cx.hide();
+            }
         });
 }

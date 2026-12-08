@@ -10,12 +10,12 @@ Native Rust + GPUI Desktop App · Zero Node.js / Zero Python Runtime · 100% Loc
 
 [简体中文](./README.md) · **English**
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/weidu12123/agy-route/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/weidu12123/agy-route/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/weidu12123/agy-route?style=flat-square&label=Release&color=6366F1)](https://github.com/weidu12123/agy-route/releases)
 
-[Why agy-route?](#-why-agy-route) · [Features](#-features) · [3-Minute Quick Start](#-3-minute-quick-start-windows) · [Advanced](#-advanced) · [Security & Privacy](#-security-privacy--local-first-design) · [FAQ](#-faq) · [Roadmap](#-roadmap)
+[Why agy-route?](#-why-agy-route) · [Features](#-features) · [3-Minute Quick Start](#-3-minute-quick-start-windows--macos) · [Advanced](#-advanced) · [Security & Privacy](#-security-privacy--local-first-design) · [FAQ](#-faq) · [Roadmap](#-roadmap)
 
 <br />
 
@@ -111,18 +111,20 @@ Ships with a standard JSON-RPC 2.0 stdio MCP server (`agy-route-cli mcp`) exposi
 
 ---
 
-## 🚀 3-Minute Quick Start (Windows)
+## 🚀 3-Minute Quick Start (Windows & macOS)
 
-> **Requirements**: Windows 10 / 11 (x64) with official [Google Antigravity](https://antigravity.google/) installed.
+> **Requirements**: **macOS 12+** (Apple Silicon `arm64` / Intel `x86_64`) or **Windows 10 / 11** (`x64`) with official [Google Antigravity](https://antigravity.google/) installed.
 
 ### Step 1: Download & Install
 
-Grab the latest Windows build from [**Releases**](https://github.com/weidu12123/agy-route/releases) (built automatically on GitHub Actions runners with `SHA256SUMS.txt`):
+Grab the latest build for your OS from [**Releases**](https://github.com/weidu12123/agy-route/releases) (built automatically on GitHub Actions runners with SHA256 checksums):
 
-- **Installer (Recommended)**: `agy-route-vX.Y.Z-windows-x86_64-setup.exe`
-  Zero-UAC user-level install to `%LOCALAPPDATA%\Programs\agy-route\`. Automatically stops background tray instances during upgrades and uninstalls.
-- **Portable ZIP**: `agy-route-vX.Y.Z-windows-x86_64-portable.zip`
-  Extract anywhere and run `agy-route.exe`. Moving the folder later is safe — startup self-healing automatically updates enabled shortcuts, autostart, and CLI shims.
+- **macOS (Apple Silicon & Intel)**:
+  - **DMG Installer**: `agy-route-vX.Y.Z-macos-arm64.dmg` (or `macos-x86_64.dmg`) — open the image and drag `agy-route.app` into `Applications`. (For ad-hoc signed builds, right-click → Open on first launch or run `xattr -cr /Applications/agy-route.app`.)
+  - **Portable ZIP**: `agy-route-vX.Y.Z-macos-<arch>-portable.zip` containing `agy-route.app` and `agy-route-cli`.
+- **Windows (x64)**:
+  - **Installer (Recommended)**: `agy-route-vX.Y.Z-windows-x86_64-setup.exe` — zero-UAC user-level install to `%LOCALAPPDATA%\Programs\agy-route\`.
+  - **Portable ZIP**: `agy-route-vX.Y.Z-windows-x86_64-portable.zip` — extract anywhere and run `agy-route.exe`.
 
 ### Step 2: Complete the First-Run Wizard
 
@@ -230,20 +232,20 @@ agy-route-cli autostart on            # Enable silent minimized startup
 <details>
 <summary><b>5. Build from Source (Rust ≥ 1.85)</b></summary>
 
-> Requires **Windows 10 / 11 (x64)** and **Rust ≥ 1.85** (`edition = "2024"`).
+> Requires **macOS 12+** (`arm64` / `x86_64`) or **Windows 10 / 11 (x64)** and **Rust ≥ 1.85** (`edition = "2024"`).
 
-```powershell
+```bash
 # 1. Run full test suite (unit + real-TCP bridge E2E + headless GPUI UI tests)
 cargo test
 
 # 2. Build release binaries (GUI + CLI)
 cargo build --release
 
-# 3. Optional: package Windows installer locally with Inno Setup 6
-iscc installer\agy-route.iss
+# 3a. Package macOS .app bundle, .dmg disk image & portable ZIP
+./scripts/package-macos.sh
 
-# 4. Run desktop app
-.\target\release\agy-route.exe
+# 3b. Optional (Windows): package installer locally with Inno Setup 6
+# iscc installer\agy-route.iss
 ```
 
 </details>
@@ -253,7 +255,7 @@ iscc installer\agy-route.iss
 ## 🔒 Security, Privacy & Local-First Design
 
 - **100% Local, Zero Telemetry**: No analytics, no tracking, no third-party relay servers. Traffic only flows between your configured proxies and official endpoints.
-- **OS-Level Credential Encryption**: Data is stored locally at `~/.agy-route/agy-route.db` (override via `AGY_ROUTE_DATA_DIR`), with all OAuth tokens and proxy credentials encrypted via **Windows DPAPI** bound to your OS user account.
+- **OS-Level Credential Encryption**: Data is stored locally at `~/.agy-route/agy-route.db` (override via `AGY_ROUTE_DATA_DIR`), with all OAuth tokens and proxy credentials encrypted via **Windows DPAPI** on Windows and **CommonCrypto AES-256 + HMAC-SHA256 (machine-bound key derivation)** on macOS, integrating natively with Windows Credential Manager and macOS Keychain.
 - **Strict Fail-Closed Isolation**: Both `:109XX` single-account bridges and the `:18921` Account Egress lane fail closed on upstream errors — never silently falling back to direct connections or another account's IP.
 - **Official Client & Protocol Compliance**: IDE launching, CLI isolation, and MCP orchestration operate purely through the official Antigravity client, unmodified `agy` CLI, and standard proxy protocols — no binary patching or quota circumvention.
 
@@ -281,7 +283,7 @@ A: Moving the portable folder on the same machine is seamless — startup self-h
 ## 🗺️ Roadmap
 
 - [x] **v1.0.0 (Windows x64)**: Per-account `:18921` 3-way split router, Camoufox isolated login/verify/appeal loop, CPA-style quota visibility & round-robin relay, proxy crowding guardrails, `agyr` CLI isolation + `statusLine`, concurrent MCP Server.
-- [ ] **v1.1.0 — Native macOS Support**: Full Apple Silicon (`aarch64`) & Intel (`x86_64`) support with `.dmg` packaging.
+- [x] **v1.1.0 — Native macOS Support**: Full Apple Silicon (`aarch64`) & Intel (`x86_64`) support with native `agy-route.app`, `.dmg` packaging, macOS Keychain & CommonCrypto encryption, menu bar tray, `Antigravity 启动器.app`, LaunchAgent autostart, and POSIX `agyr` CLI shims.
 - [ ] **v1.1.0 — `agyr acp` Transparent Passthrough**: Per-account isolated stdio passthrough for official Agent Client Protocol (`agy acp`) integrations.
 - [ ] **Ongoing**: Enhanced routing diagnostics, usage analytics, and community-requested improvements.
 
