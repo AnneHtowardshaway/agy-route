@@ -2121,9 +2121,15 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
                 }
             }
             if !buckets.is_empty() {
+                let description = g
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
                 parsed_groups.push(QuotaGroup {
                     display_name,
-                    description: None,
+                    description,
                     buckets,
                 });
             }
@@ -2132,6 +2138,19 @@ pub fn apply_powertools_sync_active(acc: &mut AccountRecord, snapshot: &Value) -
 
     if !parsed_groups.is_empty() {
         let q = acc.quota.get_or_insert_with(QuotaSnapshot::default);
+        // 若本次实时上报未携带 description，保留旧快照中同名分组的官方模型描述，防止冲掉 Gemini 4 清单
+        for pg in &mut parsed_groups {
+            if pg.description.is_none() {
+                if let Some(old_desc) = q
+                    .quota_groups
+                    .iter()
+                    .find(|og| og.display_name.eq_ignore_ascii_case(&pg.display_name))
+                    .and_then(|og| og.description.clone())
+                {
+                    pg.description = Some(old_desc);
+                }
+            }
+        }
         q.quota_groups = parsed_groups;
         q.fetched_at = Utc::now().timestamp();
         changed = true;

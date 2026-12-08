@@ -564,7 +564,7 @@ pub fn normalize_model_chip(name: &str, display_name: Option<&str>) -> (u8, Stri
         }
     };
 
-    // 0) Gemini 4 / Carbon / Argon / Neon 旗舰
+    // 0) Gemini 4 / Argon / Carbon / Neon / Hydrogen 旗舰
     if lower.contains("argon") || disp_lower.contains("argon") {
         return (0, "g4-argon".into(), "G4 Argon".into());
     }
@@ -573,6 +573,9 @@ pub fn normalize_model_chip(name: &str, display_name: Option<&str>) -> (u8, Stri
     }
     if lower.contains("neon") || disp_lower.contains("neon") {
         return (2, "g4-neon".into(), "G4 Neon".into());
+    }
+    if lower.contains("hydrogen") || disp_lower.contains("hydrogen") {
+        return (3, "g4-hydrogen".into(), "G4 Hydrogen".into());
     }
     if lower.starts_with("gemini-4") || disp_lower.contains("gemini 4") {
         let label = if lower.contains("flash") {
@@ -583,7 +586,7 @@ pub fn normalize_model_chip(name: &str, display_name: Option<&str>) -> (u8, Stri
             "Gemini 4".to_string()
         };
         let key = format!("g4-{}", label.to_ascii_lowercase());
-        return (3, key, label);
+        return (4, key, label);
     }
 
     // 1) Gemini Pro (3.1 / 3 / 2.5)
@@ -795,8 +798,48 @@ fn extract_group_5h_weekly_rows(
     )
 }
 
+/// 从官方 `retrieveUserQuotaSummary` 返回的 `group.description` 中提取真实用户可见模型短签。
+/// 例：`"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon)..."`
+/// -> `["G4 Carbon", "G4 Neon", "G4 Hydrogen"]`。
+pub fn parse_group_description_tags(desc: &str) -> Vec<String> {
+    let body = desc
+        .split_once(':')
+        .map(|(_, rhs)| rhs)
+        .unwrap_or(desc)
+        .trim();
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ranked: Vec<(u8, String)> = Vec::new();
+    for raw in body.split(',') {
+        let item = raw.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let lower = item.to_ascii_lowercase();
+        // 跳过 Orchestrator (...) 冗余别名（同属 Neon/Carbon/Argon 家族）
+        if lower.starts_with("orchestrator") {
+            continue;
+        }
+        let (rank, key, label) = if lower == "gemini pro" {
+            (12u8, "gemini-pro".into(), "Gemini Pro".into())
+        } else if lower == "gemini flash" {
+            (42u8, "gemini-flash".into(), "Gemini Flash".into())
+        } else {
+            normalize_model_chip(item, Some(item))
+        };
+        if seen.insert(key) {
+            ranked.push((rank, label));
+        }
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.into_iter().take(3).map(|(_, l)| l).collect()
+}
+
 /// 提取 CPA 风格分组配额视图（GEMINI 模型 + CLAUDE 和 GPT 模型，每组拆出 5 小时限额与周限额两条清晰进度条，
-/// 同时在组标题旁用轻量短签标出账号实际拥有的具体模型，一目了然区分 Paid/Pixel Pro 与学生/Jio Pro）。
+/// 优先从官方 `group.description` 提取真实开放模型如 `G4 Carbon / G4 Neon / G4 Hydrogen` 与 `Opus 5.5`，
+/// 绝不拿内部底层 `gemini-3.8-flash-tiered` 冒充 Gemini 旗舰）。
 pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
     let Some(ref q) = acc.quota else {
         return Vec::new();
@@ -862,16 +905,27 @@ pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
         .map(extract_group_5h_weekly_rows)
         .unwrap_or((None, None));
     if g_5h.is_none() && !gemini_models.is_empty() {
-        let worst = gemini_models
-            .iter()
-            .min_by_key(|m| m.2)
-            .unwrap();
+        let worst = gemini_models.iter().min_by_key(|m| m.2).unwrap();
         g_5h = Some(CpaQuotaBucketRow {
             pct: worst.2,
             reset_text: format_reset_cn(&worst.3),
         });
     }
-    let gemini_tags: Vec<String> = gemini_models.iter().take(3).map(|m| m.1.clone()).collect();
+    // 优先使用官方 group.description；缺省时仅展示明确的 Gemini 4 / Pro（rank <= 10），不拿内部 3.8-flash-tiered 冒充主模型
+    let gemini_desc_tags = gemini_group
+        .and_then(|g| g.description.as_deref())
+        .map(parse_group_description_tags)
+        .unwrap_or_default();
+    let gemini_tags: Vec<String> = if !gemini_desc_tags.is_empty() {
+        gemini_desc_tags
+    } else {
+        gemini_models
+            .iter()
+            .filter(|m| m.0 <= 10)
+            .take(3)
+            .map(|m| m.1.clone())
+            .collect()
+    };
     if g_5h.is_some() || g_weekly.is_some() || !gemini_tags.is_empty() {
         out.push(CpaQuotaGroupView {
             title: "GEMINI 模型".into(),
@@ -884,7 +938,15 @@ pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
 
     // 分组 2：CLAUDE 和 GPT 模型
     let has_claude_models = !claude_models.is_empty();
-    let claude_tags: Vec<String> = claude_models.iter().take(3).map(|m| m.1.clone()).collect();
+    let claude_desc_tags = claude_group
+        .and_then(|g| g.description.as_deref())
+        .map(parse_group_description_tags)
+        .unwrap_or_default();
+    let claude_tags: Vec<String> = if !claude_desc_tags.is_empty() {
+        claude_desc_tags
+    } else {
+        claude_models.iter().take(3).map(|m| m.1.clone()).collect()
+    };
     let (mut c_5h, c_weekly) = claude_group
         .map(extract_group_5h_weekly_rows)
         .unwrap_or((None, None));
@@ -897,7 +959,7 @@ pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
     }
 
     // 若账号已拉到具体 models 列表，却完全不含 Claude/GPT，明确展示「未开放」（区分学生/Jio Pro 与满血 Pro）
-    if !q.models.is_empty() && !has_claude_models {
+    if !q.models.is_empty() && !has_claude_models && claude_group.is_none() {
         out.push(CpaQuotaGroupView {
             title: "CLAUDE 和 GPT 模型".into(),
             model_tags: Vec::new(),
@@ -1261,7 +1323,10 @@ mod tests {
         paid_pro.quota.as_mut().unwrap().quota_groups = vec![
             QuotaGroup {
                 display_name: "Gemini Models".into(),
-                description: None,
+                description: Some(
+                    "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon)"
+                        .into(),
+                ),
                 buckets: vec![
                     QuotaBucket {
                         bucket_id: "gemini-5h".into(),
@@ -1281,7 +1346,9 @@ mod tests {
             },
             QuotaGroup {
                 display_name: "Claude and GPT models".into(),
-                description: None,
+                description: Some(
+                    "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5".into(),
+                ),
                 buckets: vec![
                     QuotaBucket {
                         bucket_id: "3p-5h".into(),
@@ -1304,7 +1371,10 @@ mod tests {
         let groups = extract_cpa_quota_groups(&paid_pro);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "GEMINI 模型");
-        assert_eq!(groups[0].model_tags, vec!["G4 Carbon", "G3.8 Flash"]);
+        assert_eq!(
+            groups[0].model_tags,
+            vec!["G4 Carbon", "G4 Neon", "G4 Hydrogen"]
+        );
         assert_eq!(groups[0].five_h.as_ref().unwrap().pct, 81);
         assert_eq!(groups[0].weekly.as_ref().unwrap().pct, 47);
         assert_eq!(groups[1].title, "CLAUDE 和 GPT 模型");
@@ -1313,7 +1383,7 @@ mod tests {
         assert_eq!(groups[1].weekly.as_ref().unwrap().pct, 92);
         assert!(groups[1].unavailable_hint.is_none());
 
-        // 学生/Jio Pro（无 Claude 模型）应显式标出「未开放」
+        // 学生/Jio Pro（无 Claude 模型，不贴误导性 3.8 标签）应显式标出「未开放」
         let student_pro = make_acc_with_models(vec![
             mq("gemini-3.8-flash-tiered", None, 100),
             mq("gemini-3.5-flash-lite", Some("Gemini 3.5 Flash Lite"), 100),
@@ -1321,6 +1391,7 @@ mod tests {
         let st_groups = extract_cpa_quota_groups(&student_pro);
         assert_eq!(st_groups.len(), 2);
         assert_eq!(st_groups[0].title, "GEMINI 模型");
+        assert!(st_groups[0].model_tags.is_empty());
         assert_eq!(st_groups[0].five_h.as_ref().unwrap().pct, 100);
         assert_eq!(st_groups[1].title, "CLAUDE 和 GPT 模型");
         assert_eq!(st_groups[1].unavailable_hint.as_deref(), Some("未开放"));

@@ -699,7 +699,20 @@ pub fn merge_live_probe_into_account(acc: &mut AccountRecord, probe: &IdeLivePro
     }
 
     let snap = acc.quota.get_or_insert_with(Default::default);
-    snap.quota_groups = groups;
+    let mut merged_groups = groups;
+    for pg in &mut merged_groups {
+        if pg.description.is_none() {
+            if let Some(old_desc) = snap
+                .quota_groups
+                .iter()
+                .find(|og| og.display_name.eq_ignore_ascii_case(&pg.display_name))
+                .and_then(|og| og.description.clone())
+            {
+                pg.description = Some(old_desc);
+            }
+        }
+    }
+    snap.quota_groups = merged_groups;
     snap.fetched_at = probe.observed_at;
     true
 }

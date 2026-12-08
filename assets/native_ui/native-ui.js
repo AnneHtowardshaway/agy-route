@@ -1755,6 +1755,7 @@
         .filter(g => g && typeof g === 'object')
         .map(g => ({
           displayName: typeof g.displayName === 'string' ? g.displayName : '',
+          ...(typeof g.description === 'string' && g.description.trim() ? { description: g.description.trim() } : {}),
           buckets: (Array.isArray(g.buckets) ? g.buckets : [])
             .filter(b => b && b.disabled !== true)
             .map(b => {
