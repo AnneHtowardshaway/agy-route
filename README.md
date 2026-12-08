@@ -298,3 +298,6 @@ A：直接移动便携版程序目录后双击运行 `agy-route.exe`，启动自
 > **免责声明**：本项目为独立开源的网络路由与多环境效率工具，与 Google 或 Antigravity 官方无任何隶属或背书关系。请自觉遵守 Google 服务条款与当地法律法规。
 
 本项目基于 [**MIT License**](./LICENSE) 开源。
+
+##友链
+http://linux.do
