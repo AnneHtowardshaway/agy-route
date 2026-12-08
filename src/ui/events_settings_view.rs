@@ -972,6 +972,65 @@ pub fn render_settings(
                 .gap(px(14.))
                 .child(
                     card_shell()
+                        .child(section_header(CatalogIcon::Sparkles, "首次初始化与路径自愈"))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .rounded_xl()
+                                .bg(palette.muted_surface_bg)
+                                .border_1()
+                                .border_color(palette.border)
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child("环境体检与一键接管向导"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(palette.text_muted)
+                                                .child("支持随时重跑环境探测与四件套配置；每次启动也会自动校准搬家后的快捷方式/自启/shims/statusLine 路径"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-reopen-onboarding")
+                                        .flex_shrink_0()
+                                        .px(px(11.))
+                                        .py(px(6.))
+                                        .rounded_lg()
+                                        .bg(palette.card_solid_bg)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = this_open_onboarding.update(cx, |w, cx| {
+                                                w.send_cmd(BackendCmd::DetectEnvironment);
+                                                w.open_onboarding_modal(cx);
+                                            });
+                                        })
+                                        .child("打开初始化向导"),
+                                ),
+                        ),
+                )
+                .child(
+                    card_shell()
                         .child(section_header(CatalogIcon::Rocket, "常规与托盘"))
                         .child(
                             setting_row_base("toggle-autostart")
@@ -1114,65 +1173,6 @@ pub fn render_settings(
                                         .child("巡检范围"),
                                 )
                                 .child(scope_pills),
-                        ),
-                )
-                .child(
-                    card_shell()
-                        .child(section_header(CatalogIcon::Sparkles, "首次初始化与路径自愈"))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child("环境体检与一键接管向导"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("支持随时重跑环境探测与四件套配置；每次启动也会自动校准搬家后的快捷方式/自启/shims/statusLine 路径"),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-reopen-onboarding")
-                                        .flex_shrink_0()
-                                        .px(px(11.))
-                                        .py(px(6.))
-                                        .rounded_lg()
-                                        .bg(palette.card_solid_bg)
-                                        .border_1()
-                                        .border_color(palette.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(palette.subtle_bg))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_open_onboarding.update(cx, |w, cx| {
-                                                w.send_cmd(BackendCmd::DetectEnvironment);
-                                                w.open_onboarding_modal(cx);
-                                            });
-                                        })
-                                        .child("打开初始化向导"),
-                                ),
                         ),
                 )
                 .into_any_element()

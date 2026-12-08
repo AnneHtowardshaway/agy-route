@@ -65,3 +65,26 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} (opens first-run setup wizard)"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure StopRunningAgyRoute();
+var
+  ResultCode: Integer;
+begin
+  // agy-route hides to system tray on WM_CLOSE, so explicitly stop any running tray instance
+  // before overwriting files or uninstalling to prevent stale single-instance windows from staying alive.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM agy-route.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM agy-route-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningAgyRoute();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningAgyRoute();
+  Result := True;
+end;
