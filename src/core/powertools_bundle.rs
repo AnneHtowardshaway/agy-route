@@ -192,7 +192,7 @@ pub fn default_powertools_settings() -> Value {
         "overviewCodexQuota": false,
         "titlebarQuickPanel": false,
         "composerQuotaHalo": false,
-        "composerQuotaHaloWindow": "auto",
+        "composerQuotaHaloWindow": "5h",
         "composerQuotaHaloTone": "semantic",
         "composerWorkingBeam": false,
         "composerWorkingBeamPalette": "gemini",

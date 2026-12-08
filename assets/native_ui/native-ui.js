@@ -26,7 +26,7 @@
     const roots = new Map(), pending = new Map(), changedLabels = new Map(), haloKeys = new WeakMap(), subagentExpandKeys = new WeakMap(), proxiedSubagentNodes = new Set(), subagentTipTargets = new Set(), modelFlexAnchors = new WeakMap(), responseDoneCache = new WeakMap();
     let sequence = 0, state = null, lastId = '', busy = false, disposed = false, lastDocStyleKey = '';
     let notify = null;
-    const defaults = { enabled: true, customCssEnabled: false, sshCommandPaste: true, pasteCollapse: false, pasteCollapseThreshold: 2000, sidebarFolderDrop: true, sidebarFolderDropPin: false, customFont: '', customFontWeight: 0, compact: true, userBubbleTint: false, userBubblePreset: 'accent', userBubbleColor: '#2F75C3', userBubbleStrength: 20, contextRing: true, speedStats: true, composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuota: false, composerQuotaWindow: 'both', timing: true, toolDetails: true, turnMeta: false, responseBranch: true, bundledRules: true, messageEdit: true, fileContextMenu: true, sessionSearch: true, autoAllow: false, autoAllowScope: 'once', autoAllowTurboOnly: true, progress: true, progressOrb: true, overviewQuota: false, overviewCodexQuota: false, titlebarQuickPanel: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100, sidebarRunningBeam: false, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'sweep', sidebarRunningBeamSpeed: 100, sidebarHideNativeSpinner: true, sidebarRunningGroup: false, sidebarRunningGroupKeepUnread: false, sidebarRunningGroupKeepRead: false, subagentTelemetry: true, keepTurnOutline:true, keepOverviewOpen:true, pinOverview:false, taskbarBadge:true, macAutoRelaunch:true, autoCheckUpdates:true, autoInstallUpdates:false, updateChannel:'stable', multiAccount:false, accountSwitcher:true, accountViewMode:'list', accountQuotaWindow:'5h', autoSwitchAccount:false, autoSwitchQuotaGroup:'any', proxyEnabled:false, proxyUrl:'', proxyBypass:'localhost,127.0.0.1,::1', proxyForceHttp1:false, syncEnabled:false, syncDir:'', syncDeviceName:'', syncSshHosts:'', syncPrivacyMode:false, syncSharedQuotaPool:false, stageUpdates:true, efficientIO:false, language: 'zh-CN', overviewRange: 'weeklyQuota', pricingMode: 'standard', tokenUnit: 'compact', currency: 'USD', contextLimit: 0, sidebarProjectLimit: 0, betaThinkingTranslate: false, betaActivityTranslate: false, betaSidebarTitleTranslate: false, betaThinkingEngine: 'free', betaThinkingDisplay: 'replace', betaThinkingTrigger: 'auto', betaComposerPredict: false, betaAiModel: '', betaAiTranslateModel: '', betaAiPredictModel: '', externalSubagents: false, externalWorkerTarget: '', externalCodexEffort: '', externalCodexServiceTier: '', externalPermission: 'read-only', ...(globalThis.__agyDefaultSettings && typeof globalThis.__agyDefaultSettings === 'object' ? globalThis.__agyDefaultSettings : {}) };
+    const defaults = { enabled: true, customCssEnabled: false, sshCommandPaste: true, pasteCollapse: false, pasteCollapseThreshold: 2000, sidebarFolderDrop: true, sidebarFolderDropPin: false, customFont: '', customFontWeight: 0, compact: true, userBubbleTint: false, userBubblePreset: 'accent', userBubbleColor: '#2F75C3', userBubbleStrength: 20, contextRing: true, speedStats: true, composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuota: false, composerQuotaWindow: 'both', timing: true, toolDetails: true, turnMeta: false, responseBranch: true, bundledRules: true, messageEdit: true, fileContextMenu: true, sessionSearch: true, autoAllow: false, autoAllowScope: 'once', autoAllowTurboOnly: true, progress: true, progressOrb: true, overviewQuota: false, overviewCodexQuota: false, titlebarQuickPanel: false, composerQuotaHalo: false, composerQuotaHaloWindow: '5h', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100, sidebarRunningBeam: false, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'sweep', sidebarRunningBeamSpeed: 100, sidebarHideNativeSpinner: true, sidebarRunningGroup: false, sidebarRunningGroupKeepUnread: false, sidebarRunningGroupKeepRead: false, subagentTelemetry: true, keepTurnOutline:true, keepOverviewOpen:true, pinOverview:false, taskbarBadge:true, macAutoRelaunch:true, autoCheckUpdates:true, autoInstallUpdates:false, updateChannel:'stable', multiAccount:false, accountSwitcher:true, accountViewMode:'list', accountQuotaWindow:'5h', autoSwitchAccount:false, autoSwitchQuotaGroup:'any', proxyEnabled:false, proxyUrl:'', proxyBypass:'localhost,127.0.0.1,::1', proxyForceHttp1:false, syncEnabled:false, syncDir:'', syncDeviceName:'', syncSshHosts:'', syncPrivacyMode:false, syncSharedQuotaPool:false, stageUpdates:true, efficientIO:false, language: 'zh-CN', overviewRange: 'weeklyQuota', pricingMode: 'standard', tokenUnit: 'compact', currency: 'USD', contextLimit: 0, sidebarProjectLimit: 0, betaThinkingTranslate: false, betaActivityTranslate: false, betaSidebarTitleTranslate: false, betaThinkingEngine: 'free', betaThinkingDisplay: 'replace', betaThinkingTrigger: 'auto', betaComposerPredict: false, betaAiModel: '', betaAiTranslateModel: '', betaAiPredictModel: '', externalSubagents: false, externalWorkerTarget: '', externalCodexEffort: '', externalCodexServiceTier: '', externalPermission: 'read-only', ...(globalThis.__agyDefaultSettings && typeof globalThis.__agyDefaultSettings === 'object' ? globalThis.__agyDefaultSettings : {}) };
     const FALLBACK_CURRENCY_META = {
       USD: { code: 'USD', symbol: '$', decimals: 2, fallback: 1, min: 1, max: 1, label: 'USD ($)' },
       CNY: { code: 'CNY', symbol: '¥', decimals: 2, fallback: 6.7, min: 3, max: 15, label: 'CNY (¥)' },
@@ -6262,7 +6262,7 @@
       const resolved = resolveComposerQuotaBuckets(modelLabel);
       if (!resolved) return null;
       const { fiveH, weekly, groupName } = resolved;
-      const mode = winMode || options.composerQuotaHaloWindow || 'auto';
+      const mode = winMode || options.composerQuotaHaloWindow || '5h';
       const active = mode === 'weekly'
         ? (weekly || fiveH)
         : (mode === '5h' || mode === 'both')
@@ -6272,7 +6272,7 @@
     }
 
     function resolveComposerQuotaItems(modelLabel, winMode) {
-      const mode = winMode || options.composerQuotaWindow || 'auto';
+      const mode = winMode || options.composerQuotaWindow || 'both';
       if (mode === 'both') {
         const resolved = resolveComposerQuotaBuckets(modelLabel);
         if (!resolved) return [];
@@ -7352,7 +7352,7 @@
       const composerRingSig = (d, quotaItems) => {
         const tone = options.composerIndicatorTone === 'muted' ? 'muted' : 'semantic';
         const compact = options.composerIndicatorCompact ? 1 : 0;
-        const quotaWin = options.composerQuotaWindow || 'auto';
+        const quotaWin = options.composerQuotaWindow || 'both';
         const qList = Array.isArray(quotaItems) ? quotaItems : (quotaItems ? [quotaItems] : []);
         const quotaSig = options.composerQuota && qList.length
           ? `${quotaWin}:${qList.map(q => `${Math.round(q.fraction * 100)}:${q.window}:${q.groupName || ''}`).join(',')}`
@@ -7398,7 +7398,7 @@
           const running = Boolean(composerData?.turns?.at(-1)?.status === 'running');
           const haloExec = options.composerWorkingBeam && cid ? adapter.executionState?.(cid) : null;
           const haloBeamActive = Boolean(haloExec?.conversationId === cid && isComposerBeamExecActive(haloExec));
-          const haloSig = `${cid}|${label}|${running ? 1 : 0}|${haloBeamActive ? 1 : 0}|${options.composerQuotaHalo ? 1 : 0}|${options.composerQuotaHaloWindow || 'auto'}|${options.composerQuotaHaloTone || 'semantic'}|${options.composerWorkingBeam ? 1 : 0}|${options.composerWorkingBeamPalette || ''}|${options.composerWorkingBeamSpeed || 100}|${beamPreview ? 1 : 0}`;
+          const haloSig = `${cid}|${label}|${running ? 1 : 0}|${haloBeamActive ? 1 : 0}|${options.composerQuotaHalo ? 1 : 0}|${options.composerQuotaHaloWindow || '5h'}|${options.composerQuotaHaloTone || 'semantic'}|${options.composerWorkingBeam ? 1 : 0}|${options.composerWorkingBeamPalette || ''}|${options.composerWorkingBeamSpeed || 100}|${beamPreview ? 1 : 0}`;
           renderRoot(haloKey, card, card.firstChild, card, h(ComposerHalo, { frame: card, modelLabel: label, conversationId: cid, running }), 'quota-halo', haloSig);
         }
       }

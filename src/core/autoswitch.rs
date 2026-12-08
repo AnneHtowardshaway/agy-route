@@ -254,7 +254,7 @@ pub fn rank_auto_switch_candidates(
 /// 支持「常用账号编排队列 + 回退池 + 防乒乓阈值保护」的接力候选排序：
 /// 1. 严格排除禁用号、未绑有效出口/送中出口号、403/TOS 封禁/需验证号、不支持当前模型的号与余量未高于有效下限的号；
 /// 2. 有效下限 `max(min_pct, trigger_pct)`（严格大于），避免切过去立刻再次触发阈值造成乒乓循环；
-/// 3. 若配置了 `preferred_order`：编排队列内的健康账号永远排在队列外账号前，并严格按队列 `#1 -> #2 -> #3` 顺位排序；
+/// 3. 若配置了 `preferred_order`：编排队列内的健康账号永远排在队列外账号前，并以当前账号为起点按环形顺位循环推进（如 A→B→C→A；B 用完即使 A 已恢复也优先切 C，C 之后才绕回 A）；
 /// 4. 若 `fallback_to_pool = false` 且 `preferred_order` 非空，则严格仅在编排队列内选号；
 /// 5. 池内回退账号仍沿用智能评分：优先消耗「已开启周倒计时」的账号 → PRO 优先 → 5h 余量降序 → 周余量降序 → 最久未使用优先。
 #[allow(clippy::too_many_arguments)]
@@ -303,16 +303,30 @@ pub fn rank_auto_switch_candidates_with_order(
     let effective_min_pct = min_pct.max(trigger_pct.clamp(0, 50)).clamp(0, 95);
     let min_fraction = (effective_min_pct as f64) / 100.0;
 
+    let mut ordered_ids: Vec<&str> = Vec::new();
     let mut order_map: HashMap<&str, usize> = HashMap::new();
-    for (idx, id) in preferred_order.iter().enumerate() {
+    for id in preferred_order {
         let trimmed = id.trim();
-        if !trimmed.is_empty() {
-            order_map.entry(trimmed).or_insert(idx);
+        if !trimmed.is_empty() && !order_map.contains_key(trimmed) {
+            let idx = ordered_ids.len();
+            ordered_ids.push(trimmed);
+            order_map.insert(trimmed, idx);
         }
     }
-    let has_queue = !order_map.is_empty();
+    let order_len = ordered_ids.len();
+    let has_queue = order_len > 0;
+    let current_order_idx = active_account_id
+        .and_then(|id| order_map.get(id).copied())
+        .or_else(|| {
+            active_email.and_then(|em| {
+                accounts
+                    .iter()
+                    .find(|a| a.email.eq_ignore_ascii_case(em))
+                    .and_then(|a| order_map.get(a.id.as_str()).copied())
+            })
+        });
 
-    let mut ranked: Vec<(AutoSwitchCandidate, u8, i64)> = Vec::new();
+    let mut ranked: Vec<(AutoSwitchCandidate, Option<usize>, u8, i64)> = Vec::new();
 
     for acc in accounts {
         if acc.disabled {
@@ -325,7 +339,16 @@ pub fn rank_auto_switch_candidates_with_order(
             continue;
         }
 
-        let queue_position = order_map.get(acc.id.as_str()).map(|idx| idx + 1);
+        let order_idx = order_map.get(acc.id.as_str()).copied();
+        let queue_position = order_idx.map(|idx| idx + 1);
+        let cycle_rank = order_idx.map(|idx| {
+            if let Some(cur_idx) = current_order_idx {
+                // 环形顺位：以当前账号位置为起点顺时针推进 (cur+1 .. len-1, 0 .. cur-1)
+                (idx + order_len - cur_idx) % order_len
+            } else {
+                idx
+            }
+        });
         if has_queue && !fallback_to_pool && queue_position.is_none() {
             continue;
         }
@@ -470,15 +493,16 @@ pub fn rank_auto_switch_candidates_with_order(
                 queue_position,
                 reason,
             },
+            cycle_rank,
             tier_rank,
             acc.last_used_at.unwrap_or(0),
         ));
     }
 
-    ranked.sort_by(|(a, ta, lua), (b, tb, lub)| {
-        // 编排队列内账号永远优先于队列外回退号，且队内严格按用户设定顺位排序
-        match (a.queue_position, b.queue_position) {
-            (Some(pa), Some(pb)) => pa.cmp(&pb),
+    ranked.sort_by(|(a, cra, ta, lua), (b, crb, tb, lub)| {
+        // 编排队列内账号永远优先于队列外回退号，队内以当前账号为起点按环形顺位循环排序
+        match (cra, crb) {
+            (Some(pa), Some(pb)) => pa.cmp(pb),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => b
@@ -499,7 +523,7 @@ pub fn rank_auto_switch_candidates_with_order(
         }
     });
 
-    ranked.into_iter().map(|(c, _, _)| c).collect()
+    ranked.into_iter().map(|(c, _, _, _)| c).collect()
 }
 
 /// 按规则检测实时观测到的分组里是否存在低于触发阈值的桶（`remaining_fraction <= trigger_pct / 100`）。
@@ -1360,6 +1384,96 @@ mod tests {
         );
         let strict_ids: Vec<&str> = strict.iter().map(|c| c.account_id.as_str()).collect();
         assert_eq!(strict_ids, vec!["a1"]);
+    }
+
+    #[test]
+    fn preferred_order_cycles_round_robin_without_bouncing_back_to_recovered_head() {
+        let now = 1_800_000_000i64;
+        let proxies = vec![make_proxy("p_ok", "us-clean", 10901, true, Some(false))];
+        let a = make_acc("a", "a@gmail.com", "PRO", Some("p_ok"), 1.0, 0.90, 200000, now);
+        let b = make_acc("b", "b@gmail.com", "PRO", Some("p_ok"), 1.0, 0.90, 200000, now);
+        let c = make_acc("c", "c@gmail.com", "PRO", Some("p_ok"), 1.0, 0.90, 200000, now);
+        let d = make_acc("d", "d@gmail.com", "PRO", Some("p_ok"), 1.0, 0.90, 200000, now);
+        let accounts = vec![a, b, c, d];
+        let order = vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ];
+
+        // 1) 当前在 a -> 下一顺位顺序应为 b, c, d
+        let from_a = rank_auto_switch_candidates_with_order(
+            &accounts,
+            &proxies,
+            Some("a"),
+            Some("a@gmail.com"),
+            "gemini",
+            "",
+            "any",
+            5,
+            10,
+            &order,
+            false,
+            now,
+        );
+        let ids_a: Vec<&str> = from_a.iter().map(|x| x.account_id.as_str()).collect();
+        assert_eq!(ids_a, vec!["b", "c", "d"]);
+
+        // 2) 当前在 b，即使 a 已恢复 100%，也必须先切 c -> d -> 最后才绕回 a
+        let from_b = rank_auto_switch_candidates_with_order(
+            &accounts,
+            &proxies,
+            Some("b"),
+            Some("b@gmail.com"),
+            "gemini",
+            "",
+            "any",
+            5,
+            10,
+            &order,
+            false,
+            now,
+        );
+        let ids_b: Vec<&str> = from_b.iter().map(|x| x.account_id.as_str()).collect();
+        assert_eq!(ids_b, vec!["c", "d", "a"]);
+        assert_eq!(from_b[0].queue_position, Some(3));
+
+        // 3) 仅传 active_email 时同样正确识别当前位置（当前在 c -> d, a, b）
+        let from_c_by_email = rank_auto_switch_candidates_with_order(
+            &accounts,
+            &proxies,
+            None,
+            Some("c@gmail.com"),
+            "gemini",
+            "",
+            "any",
+            5,
+            10,
+            &order,
+            false,
+            now,
+        );
+        let ids_c: Vec<&str> = from_c_by_email.iter().map(|x| x.account_id.as_str()).collect();
+        assert_eq!(ids_c, vec!["d", "a", "b"]);
+
+        // 4) 当前在队尾 d -> 正常一圈绕回 a, b, c
+        let from_d = rank_auto_switch_candidates_with_order(
+            &accounts,
+            &proxies,
+            Some("d"),
+            Some("d@gmail.com"),
+            "gemini",
+            "",
+            "any",
+            5,
+            10,
+            &order,
+            false,
+            now,
+        );
+        let ids_d: Vec<&str> = from_d.iter().map(|x| x.account_id.as_str()).collect();
+        assert_eq!(ids_d, vec!["a", "b", "c"]);
     }
 
     #[test]
