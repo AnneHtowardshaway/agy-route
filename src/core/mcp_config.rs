@@ -173,7 +173,13 @@ fn read_installed_codex_entry_status(path: &Path) -> (bool, Option<String>) {
 
 /// 检测本机 Antigravity、Claude Code 与 Codex CLI 的 `agy-route` MCP 配置状态。
 pub fn inspect_mcp_config_status() -> McpConfigStatus {
-    let cli_exe = resolve_cli_binary_path().unwrap_or_else(|_| PathBuf::from("agy-route-cli.exe"));
+    let cli_exe = resolve_cli_binary_path().unwrap_or_else(|_| {
+        if cfg!(windows) {
+            PathBuf::from("agy-route-cli.exe")
+        } else {
+            PathBuf::from("agy-route-cli")
+        }
+    });
     let ag_path = antigravity_mcp_config_path().unwrap_or_default();
     let claude_path = claude_mcp_config_path().unwrap_or_default();
     let codex_path = codex_mcp_config_path().unwrap_or_default();

@@ -456,13 +456,24 @@ fn decode_workspace_meta(blob: &[u8]) -> Option<Value> {
             if uri.is_empty() {
                 continue;
             }
-            let mut p = uri
-                .trim_start_matches("file:///")
-                .trim_start_matches("file://")
-                .replace("%3A", ":")
-                .replace("%3a", ":")
-                .replace("%20", " ")
-                .replace('\\', "/");
+            let mut p = if let Some(after_scheme) = uri.strip_prefix("file://") {
+                let unescaped = after_scheme
+                    .replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%20", " ")
+                    .replace('\\', "/");
+                let b = unescaped.as_bytes();
+                if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+                    unescaped[1..].to_string()
+                } else {
+                    unescaped
+                }
+            } else {
+                uri.replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%20", " ")
+                    .replace('\\', "/")
+            };
             if p.ends_with('/') && p.len() > 1 {
                 p.pop();
             }

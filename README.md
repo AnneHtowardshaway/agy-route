@@ -10,12 +10,12 @@
 
 **简体中文** · [English](./README_EN.md)
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/weidu12123/agy-route/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%20%26%20x64-0078D4?style=flat-square)](https://github.com/weidu12123/agy-route/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/weidu12123/agy-route?style=flat-square&label=Release&color=6366F1)](https://github.com/weidu12123/agy-route/releases)
 
-[为什么需要它](#-为什么需要-agy-route) · [功能一览](#-功能一览) · [3 分钟快速上手](#-3-分钟快速上手windows) · [进阶玩法](#-进阶玩法) · [安全与架构](#-安全隐私与本地化设计) · [FAQ](#-常见问题-faq) · [Roadmap](#-roadmap)
+[为什么需要它](#-为什么需要-agy-route) · [功能一览](#-功能一览) · [3 分钟快速上手](#-3-分钟快速上手windows--macos) · [进阶玩法](#-进阶玩法) · [安全与架构](#-安全隐私与本地化设计) · [FAQ](#-常见问题-faq) · [Roadmap](#-roadmap)
 
 <br />
 
@@ -111,18 +111,20 @@
 
 ---
 
-## 🚀 3 分钟快速上手（Windows）
+## 🚀 3 分钟快速上手（Windows & macOS）
 
-> **系统要求**：Windows 10 / 11 (x64)，已安装官方 [Google Antigravity](https://antigravity.google/)。
+> **系统要求**：**macOS 12+**（Apple Silicon `arm64` / Intel `x86_64`）或 **Windows 10 / 11** (`x64`)，已安装官方 [Google Antigravity](https://antigravity.google/)。
 
 ### 第 1 步：下载并安装
 
-前往 [**Releases**](https://github.com/weidu12123/agy-route/releases) 下载最新版本（均由 GitHub Actions 自动构建并附带 `SHA256SUMS.txt`）：
+前往 [**Releases**](https://github.com/weidu12123/agy-route/releases) 下载对应平台版本（均由 GitHub Actions 自动构建并附带 SHA256 校验）：
 
-- **推荐 · 安装包版**：`agy-route-vX.Y.Z-windows-x86_64-setup.exe`
-  免 UAC 用户级安装至 `%LOCALAPPDATA%\Programs\agy-route\`，升级与卸载自动清理后台托盘进程。
-- **便携绿色版**：`agy-route-vX.Y.Z-windows-x86_64-portable.zip`
-  解压到任意目录运行 `agy-route.exe` 即可；后续移动文件夹时，启动自愈会自动修正快捷方式、自启与命令行路径。
+- **macOS 原生版（Apple Silicon / Intel）**：
+  - `agy-route-vX.Y.Z-macos-arm64.dmg`（M1 / M2 / M3 / M4 系列芯片）或 `macos-x86_64.dmg`：双击打开并将 `agy-route.app` 拖入 `Applications` 即可；首次打开若遇未公证提示，可在访达右键点击“打开”或执行 `xattr -cr /Applications/agy-route.app`。
+  - `agy-route-vX.Y.Z-macos-<arch>-portable.zip`：便携压缩包，内含 `agy-route.app` 与独立 `agy-route-cli`。
+- **Windows 安装包版 / 便携绿色版**：
+  - `agy-route-vX.Y.Z-windows-x86_64-setup.exe`：免 UAC 用户级安装至 `%LOCALAPPDATA%\Programs\agy-route\`，升级与卸载自动清理后台托盘进程。
+  - `agy-route-vX.Y.Z-windows-x86_64-portable.zip`：解压到任意目录运行 `agy-route.exe` 即可；移动目录时启动自愈会自动修正快捷方式、自启与命令行路径。
 
 ### 第 2 步：完成首次启动向导
 
@@ -233,20 +235,20 @@ agy-route-cli autostart on            # 开启开机静默自启
 <details>
 <summary><b>5. 从源码编译（Rust ≥ 1.85）</b></summary>
 
-> 编译环境：Windows 10 / 11 (x64) + Rust ≥ 1.85（`edition = "2024"`）。
+> 编译环境：macOS 12+ (`arm64` / `x86_64`) 或 Windows 10 / 11 (`x64`) + Rust ≥ 1.85（`edition = "2024"`）。
 
-```powershell
+```bash
 # 1. 运行全量测试（单元测试 + 真实 TCP 代理桥 E2E + Headless GPUI 测试）
 cargo test
 
-# 2. 编译 Release 产物（桌面端 agy-route.exe + 命令行 agy-route-cli.exe）
+# 2. 编译 Release 产物（桌面端 agy-route + 命令行 agy-route-cli）
 cargo build --release
 
-# 3. 可选：使用 Inno Setup 6 本地打包 Windows 安装程序
-iscc installer\agy-route.iss
+# 3a. macOS 一键打包 agy-route.app + .dmg 安装镜像 + portable.zip
+./scripts/package-macos.sh
 
-# 4. 启动应用
-.\target\release\agy-route.exe
+# 3b. Windows 可选使用 Inno Setup 6 本地打包安装程序
+# iscc installer\agy-route.iss
 ```
 
 </details>
@@ -256,7 +258,7 @@ iscc installer\agy-route.iss
 ## 🔒 安全、隐私与本地化设计
 
 - **100% 本地运行、零遥测**：不收集任何使用统计、不连接任何第三方中转服务器；所有网络请求仅在你配置的代理与官方服务端之间发生。
-- **凭据本机加密存储**：数据默认保存在 `~/.agy-route/agy-route.db`（可通过环境变量 `AGY_ROUTE_DATA_DIR` 自定义目录），所有 OAuth Token 与代理账号密码均通过 **Windows DPAPI** 绑定当前系统用户加密落盘。
+- **凭据本机加密存储**：数据默认保存在 `~/.agy-route/agy-route.db`（可通过环境变量 `AGY_ROUTE_DATA_DIR` 自定义目录），所有 OAuth Token 与代理账号密码在 Windows 上通过 **Windows DPAPI**、在 macOS 上通过 **CommonCrypto AES-256 + HMAC-SHA256（结合本机硬件指纹密钥派生）** 加密落盘，系统凭据无缝对接 Windows Credential Manager 与 macOS Keychain。
 - **Fail-Closed 严格防串 IP**：单号代理桥（`:109XX`）与三路分流的“账号出口”列均采用 Fail-Closed 策略——上游不可达时直接阻断连接，绝不静默降级为本机直连或借用其他账号出口。
 - **尊重官方客户端与协议**：IDE 启动、CLI 隔离与 MCP 调度均基于官方客户端、官方 `agy` CLI 与标准代理层实现，不篡改二进制、不绕过官方限额与条款。
 
@@ -284,7 +286,7 @@ A：直接移动便携版程序目录后双击运行 `agy-route.exe`，启动自
 ## 🗺️ Roadmap
 
 - [x] **v1.0.0 (Windows x64)**：单号独立三路分流路由、Camoufox 隔离指纹闭环、CPA 风格额度全景与轮询接力、代理池拥挤度治理、`agyr` 终端隔离 + `statusLine`、并发 MCP Server。
-- [ ] **v1.1.0 — macOS 原生适配**：支持 Apple Silicon (`aarch64`) 与 Intel (`x86_64`)，提供 `.dmg` 安装包与同等路由/隔离能力。
+- [x] **v1.1.0 — macOS 原生适配**：完整支持 Apple Silicon (`aarch64`) 与 Intel (`x86_64`)，提供原生 `agy-route.app`、`.dmg` 安装包、macOS Keychain / CommonCrypto 加密、菜单栏驻留、`Antigravity 启动器.app`、LaunchAgent 自启与 POSIX `agyr` 终端隔离。
 - [ ] **v1.1.0 — `agyr acp` 透明直通**：基于官方 Agent Client Protocol (`agy acp`) 提供账号隔离的 stdio 透明代理，无缝接入更多支持 ACP 的编辑器与 Agent 客户端。
 - [ ] **持续演进**：更多路由诊断视图、额度统计报表与社区共建特性。
 

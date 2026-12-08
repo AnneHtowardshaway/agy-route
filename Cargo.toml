@@ -1,6 +1,6 @@
 [package]
 name = "agy-route"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
@@ -30,6 +30,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+aes-gcm = "0.10"
 base64 = "0.22"
 url = "2"
 dirs = "6"
@@ -38,7 +39,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 raw-window-handle = "0.6"
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = "0.26.1"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -53,6 +54,8 @@ opt-level = 2
 
 [profile.dev.package]
 gpui-pre = { opt-level = 3 }
+gpui-pre-apple = { opt-level = 3 }
+gpui-pre-macos = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
 gpui-pre-windows = { opt-level = 3 }
 gpui-base = { opt-level = 3 }

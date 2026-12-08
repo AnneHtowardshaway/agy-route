@@ -11,6 +11,7 @@ use crate::core::models::{
 };
 
 const DPAPI_PREFIX: &str = "dpapi_v1:";
+const MAC_CRYPTO_PREFIX: &str = "mac_cc_v1:";
 
 /// 解析运行数据目录：优先 `AGY_ROUTE_DATA_DIR`（兼容旧 `AGY_SWITCH_DATA_DIR` / `AG_SWITCH_DATA_DIR`），
 /// 默认 `%USERPROFILE%\.agy-route`；若新目录尚未建立且旧目录 `.agy-switch` 或 `.ag-switcher` 已存在，则平滑沿用旧目录防丢数据。
@@ -41,9 +42,14 @@ pub fn resolve_data_dir() -> Result<PathBuf> {
     Ok(primary)
 }
 
-/// 敏感字段本地保护：在 Windows 上通过当前用户作用域 DPAPI 加密，避免明文落盘。
+/// 敏感字段本地保护：
+/// - Windows：通过当前用户作用域 DPAPI 加密（`dpapi_v1:`）；
+/// - macOS：通过 CommonCrypto AES-256-CBC + HMAC-SHA256 结合本机硬件指纹派生密钥加密（`mac_cc_v1:`），避免明文落盘且免钥匙串重复授权弹窗。
 pub fn protect_secret(plain: &str) -> Result<String> {
-    if plain.is_empty() || plain.starts_with(DPAPI_PREFIX) {
+    if plain.is_empty()
+        || plain.starts_with(DPAPI_PREFIX)
+        || plain.starts_with(MAC_CRYPTO_PREFIX)
+    {
         return Ok(plain.to_string());
     }
     #[cfg(windows)]
@@ -51,7 +57,12 @@ pub fn protect_secret(plain: &str) -> Result<String> {
         let encrypted = win_dpapi::protect(plain.as_bytes())?;
         Ok(format!("{DPAPI_PREFIX}{}", STANDARD.encode(encrypted)))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let encrypted = mac_crypto::protect(plain.as_bytes())?;
+        Ok(format!("{MAC_CRYPTO_PREFIX}{}", STANDARD.encode(encrypted)))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(plain.to_string())
     }
@@ -61,22 +72,37 @@ pub fn unprotect_secret(stored: &str) -> Result<String> {
     if stored.is_empty() {
         return Ok(String::new());
     }
-    let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) else {
-        return Ok(stored.to_string());
-    };
-    #[cfg(windows)]
-    {
-        let raw = STANDARD
-            .decode(b64)
-            .context("Base64 解码 DPAPI 密文失败")?;
-        let plain = win_dpapi::unprotect(&raw)?;
-        String::from_utf8(plain).context("DPAPI 解密结果不是合法 UTF-8")
+    if let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) {
+        #[cfg(windows)]
+        {
+            let raw = STANDARD
+                .decode(b64)
+                .context("Base64 解码 DPAPI 密文失败")?;
+            let plain = win_dpapi::unprotect(&raw)?;
+            return String::from_utf8(plain).context("DPAPI 解密结果不是合法 UTF-8");
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = b64;
+            bail!("非 Windows 平台无法解密 Windows DPAPI 密文（请在当前设备重新导入节点或重新登录账号）");
+        }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = b64;
-        bail!("非 Windows 平台无法解密 DPAPI 密文")
+    if let Some(b64) = stored.strip_prefix(MAC_CRYPTO_PREFIX) {
+        #[cfg(target_os = "macos")]
+        {
+            let raw = STANDARD
+                .decode(b64)
+                .context("Base64 解码 macOS 凭据密文失败")?;
+            let plain = mac_crypto::unprotect(&raw)?;
+            return String::from_utf8(plain).context("macOS 凭据解密结果不是合法 UTF-8");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = b64;
+            bail!("非 macOS 平台无法解密 macOS 本机加密凭据（请在当前设备重新导入节点或重新登录账号）");
+        }
     }
+    Ok(stored.to_string())
 }
 
 #[cfg(windows)]
@@ -198,6 +224,244 @@ mod win_dpapi {
             v
         };
         Ok(result)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac_crypto {
+    use anyhow::{Context, Result, bail};
+    use std::ffi::c_void;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::OnceLock;
+
+    const K_CC_ENCRYPT: u32 = 0;
+    const K_CC_DECRYPT: u32 = 1;
+    const K_CC_ALGORITHM_AES: u32 = 0;
+    const K_CC_OPTION_PKCS7_PADDING: u32 = 0x0001;
+    const K_CC_KEY_SIZE_AES256: usize = 32;
+    const K_CC_BLOCK_SIZE_AES128: usize = 16;
+    const K_CC_HMAC_ALG_SHA256: u32 = 2;
+    const HMAC_TAG_LEN: usize = 32;
+    const K_CC_SUCCESS: i32 = 0;
+
+    unsafe extern "C" {
+        fn CCRandomGenerateBytes(bytes: *mut c_void, count: usize) -> i32;
+        fn CCCrypt(
+            op: u32,
+            alg: u32,
+            options: u32,
+            key: *const c_void,
+            key_length: usize,
+            iv: *const c_void,
+            data_in: *const c_void,
+            data_in_length: usize,
+            data_out: *mut c_void,
+            data_out_available: usize,
+            data_out_moved: *mut usize,
+        ) -> i32;
+        fn CCHmac(
+            algorithm: u32,
+            key: *const c_void,
+            key_length: usize,
+            data: *const c_void,
+            data_length: usize,
+            mac_out: *mut c_void,
+        );
+    }
+
+    fn fill_random(buf: &mut [u8]) -> Result<()> {
+        let rc = unsafe { CCRandomGenerateBytes(buf.as_mut_ptr() as *mut c_void, buf.len()) };
+        if rc != K_CC_SUCCESS {
+            bail!("CommonCrypto CCRandomGenerateBytes 失败 (status={rc})");
+        }
+        Ok(())
+    }
+
+    fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; HMAC_TAG_LEN] {
+        let mut out = [0u8; HMAC_TAG_LEN];
+        unsafe {
+            CCHmac(
+                K_CC_HMAC_ALG_SHA256,
+                key.as_ptr() as *const c_void,
+                key.len(),
+                data.as_ptr() as *const c_void,
+                data.len(),
+                out.as_mut_ptr() as *mut c_void,
+            );
+        }
+        out
+    }
+
+    fn read_hardware_machine_salt() -> String {
+        if let Ok(out) = std::process::Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if line.contains("IOPlatformUUID") {
+                    if let Some((_, rhs)) = line.split_once('=') {
+                        let uuid = rhs.trim().trim_matches('"').trim();
+                        if !uuid.is_empty() {
+                            return format!("agy-route-mac-hw:{uuid}");
+                        }
+                    }
+                }
+            }
+        }
+        "agy-route-mac-hw:fallback-v1".to_string()
+    }
+
+    fn load_or_create_seed() -> Result<[u8; 32]> {
+        let dir = super::resolve_data_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        let key_path = dir.join(".master.key");
+        if let Ok(bytes) = std::fs::read(&key_path) {
+            if bytes.len() == 32 {
+                let _ = std::fs::set_permissions(
+                    &key_path,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                return Ok(arr);
+            }
+        }
+
+        let mut seed = [0u8; 32];
+        fill_random(&mut seed)?;
+        let tmp_path = dir.join(format!(".master.key.{}.tmp", std::process::id()));
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .with_context(|| format!("创建本地主密钥文件失败: {}", tmp_path.display()))?;
+            f.write_all(&seed)?;
+            f.sync_all()?;
+        }
+        // 并发首次初始化保护：若其他进程刚创建成功则优先复用落盘密钥，防止互相覆盖
+        if key_path.exists() {
+            let _ = std::fs::remove_file(&tmp_path);
+            if let Ok(existing) = std::fs::read(&key_path) {
+                if existing.len() == 32 {
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&existing);
+                    return Ok(arr);
+                }
+            }
+        }
+        std::fs::rename(&tmp_path, &key_path)
+            .with_context(|| format!("原子写入本地主密钥失败: {}", key_path.display()))?;
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        Ok(seed)
+    }
+
+    fn derived_keys() -> Result<([u8; 32], [u8; 32])> {
+        static CACHE: OnceLock<([u8; 32], [u8; 32])> = OnceLock::new();
+        if let Some(keys) = CACHE.get() {
+            return Ok(*keys);
+        }
+        let seed = load_or_create_seed()?;
+        let hw_salt = read_hardware_machine_salt();
+        let master_prk = hmac_sha256(hw_salt.as_bytes(), &seed);
+        let enc_key = hmac_sha256(&master_prk, b"agy-route:mac_cc_v1:aes256-enc");
+        let mac_key = hmac_sha256(&master_prk, b"agy-route:mac_cc_v1:hmac-sha256");
+        let pair = (enc_key, mac_key);
+        let _ = CACHE.set(pair);
+        Ok(pair)
+    }
+
+    pub fn protect(plain: &[u8]) -> Result<Vec<u8>> {
+        let (enc_key, mac_key) = derived_keys()?;
+        let mut iv = [0u8; K_CC_BLOCK_SIZE_AES128];
+        fill_random(&mut iv)?;
+
+        let max_out = plain.len() + K_CC_BLOCK_SIZE_AES128;
+        let mut cipher = vec![0u8; max_out];
+        let mut moved: usize = 0;
+        let rc = unsafe {
+            CCCrypt(
+                K_CC_ENCRYPT,
+                K_CC_ALGORITHM_AES,
+                K_CC_OPTION_PKCS7_PADDING,
+                enc_key.as_ptr() as *const c_void,
+                K_CC_KEY_SIZE_AES256,
+                iv.as_ptr() as *const c_void,
+                plain.as_ptr() as *const c_void,
+                plain.len(),
+                cipher.as_mut_ptr() as *mut c_void,
+                cipher.len(),
+                &mut moved,
+            )
+        };
+        if rc != K_CC_SUCCESS {
+            bail!("CommonCrypto AES-256 加密失败 (status={rc})");
+        }
+        cipher.truncate(moved);
+
+        let mut auth_input = Vec::with_capacity(9 + iv.len() + cipher.len());
+        auth_input.extend_from_slice(b"mac_cc_v1");
+        auth_input.extend_from_slice(&iv);
+        auth_input.extend_from_slice(&cipher);
+        let tag = hmac_sha256(&mac_key, &auth_input);
+
+        let mut out = Vec::with_capacity(iv.len() + cipher.len() + tag.len());
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(&cipher);
+        out.extend_from_slice(&tag);
+        Ok(out)
+    }
+
+    pub fn unprotect(blob: &[u8]) -> Result<Vec<u8>> {
+        if blob.len() < K_CC_BLOCK_SIZE_AES128 + K_CC_BLOCK_SIZE_AES128 + HMAC_TAG_LEN {
+            bail!("macOS 加密凭据长度非法");
+        }
+        let (enc_key, mac_key) = derived_keys()?;
+        let iv = &blob[..K_CC_BLOCK_SIZE_AES128];
+        let tag_start = blob.len() - HMAC_TAG_LEN;
+        let cipher = &blob[K_CC_BLOCK_SIZE_AES128..tag_start];
+        let actual_tag = &blob[tag_start..];
+
+        let mut auth_input = Vec::with_capacity(9 + iv.len() + cipher.len());
+        auth_input.extend_from_slice(b"mac_cc_v1");
+        auth_input.extend_from_slice(iv);
+        auth_input.extend_from_slice(cipher);
+        let expected_tag = hmac_sha256(&mac_key, &auth_input);
+
+        let mut diff = 0u8;
+        for (a, b) in actual_tag.iter().zip(expected_tag.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
+            bail!("macOS 加密凭据完整性校验失败（密钥不匹配或密文损坏）");
+        }
+
+        let mut plain = vec![0u8; cipher.len() + K_CC_BLOCK_SIZE_AES128];
+        let mut moved: usize = 0;
+        let rc = unsafe {
+            CCCrypt(
+                K_CC_DECRYPT,
+                K_CC_ALGORITHM_AES,
+                K_CC_OPTION_PKCS7_PADDING,
+                enc_key.as_ptr() as *const c_void,
+                K_CC_KEY_SIZE_AES256,
+                iv.as_ptr() as *const c_void,
+                cipher.as_ptr() as *const c_void,
+                cipher.len(),
+                plain.as_mut_ptr() as *mut c_void,
+                plain.len(),
+                &mut moved,
+            )
+        };
+        if rc != K_CC_SUCCESS {
+            bail!("CommonCrypto AES-256 解密失败 (status={rc})");
+        }
+        plain.truncate(moved);
+        Ok(plain)
     }
 }
 
@@ -1266,5 +1530,35 @@ mod tests {
         assert_eq!(store.list_accounts().unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn secret_protection_encrypts_non_empty_and_rejects_tampering() {
+        let sample = "1//0g_secret_refresh_token_demo_value";
+        let protected = protect_secret(sample).expect("protect secret");
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            assert_ne!(protected, sample, "secret must not remain plaintext");
+            #[cfg(target_os = "macos")]
+            assert!(protected.starts_with(MAC_CRYPTO_PREFIX));
+            #[cfg(windows)]
+            assert!(protected.starts_with(DPAPI_PREFIX));
+
+            // 幂等保护：重复调用不二次包裹
+            assert_eq!(protect_secret(&protected).unwrap(), protected);
+
+            // 篡改密文末尾标签必须触发完整性拒绝
+            let mut corrupted_bytes = protected.into_bytes();
+            let last_idx = corrupted_bytes.len() - 2;
+            corrupted_bytes[last_idx] = if corrupted_bytes[last_idx] == b'A' {
+                b'B'
+            } else {
+                b'A'
+            };
+            let corrupted = String::from_utf8(corrupted_bytes).unwrap();
+            assert!(unprotect_secret(&corrupted).is_err());
+        }
+        let roundtrip = unprotect_secret(&protect_secret(sample).unwrap()).expect("unprotect");
+        assert_eq!(roundtrip, sample);
     }
 }

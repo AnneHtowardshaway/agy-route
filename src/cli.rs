@@ -21,13 +21,14 @@ use crate::core::discovery::detect_antigravity;
 use crate::core::fingerprint::restore_baseline;
 use crate::core::ide_ui::{dispose_page_overlay_surfaces, probe_and_inject_once_cli};
 use crate::core::importer::{
-    commit_imported_accounts, import_from_browser_registry, import_proxies_from_text,
-    parse_accounts_from_path,
+    commit_imported_accounts, detect_cockpit_tools_accounts_dir, ensure_non_empty_import,
+    format_import_summary, import_from_browser_registry, import_proxies_from_text,
+    parse_accounts_from_path_report,
 };
 use crate::core::keyring_win::capture_current_keyring_account;
 use crate::core::models::{AppSettings, BridgeMode, SwitchTarget};
 use crate::core::process::{
-    exec_agy_inline, format_powershell_env_snippet, ide_shortcut_path,
+    exec_agy_inline, format_powershell_env_snippet, format_shell_env_snippet, ide_shortcut_path,
     ide_start_menu_shortcut_path, inspect_ide_runtime, install_ide_shortcut,
     is_ide_shortcut_installed, launch_desktop_with_proxy, remove_ide_shortcut,
 };
@@ -218,7 +219,7 @@ fn print_help() {
             "入库与系统维护",
             &[
                 ("add-rt <代理名|端口> <refresh_token>", "经指定出口验证 RT 并自动识别邮箱入库（免浏览器）"),
-                ("import <文件或目录>", "导入历史账号凭据（仅落盘，不并发刷号）"),
+                ("import <文件|目录|--cockpit>", "导入 Cockpit Tools / 历史账号凭据（仅落盘，不并发刷号）"),
                 ("capture", "捕获当前 Windows Keyring 登录账号"),
                 ("autostart <on|off|status>", "开启/关闭 Windows 开机自启（托盘守护 18921）"),
                 ("restore-baseline", "回滚至首次接管前的原机凭据与指纹"),
@@ -583,13 +584,19 @@ fn cmd_current(rest: &[String]) -> Result<i32> {
 }
 
 fn cmd_env(rest: &[String]) -> Result<i32> {
+    let force_ps = rest.iter().any(|a| a == "--pwsh" || a == "--powershell");
     let query = rest
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("用法: agy-route env <序号|邮箱>"))?;
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .ok_or_else(|| anyhow::anyhow!("用法: agy-route env <序号|邮箱> [--pwsh]"))?;
     let store = Store::open_default()?;
     let acc = resolve_account_query(&store, query)?;
     let proxy = resolve_bound_proxy(&store, &acc)?;
-    print!("{}", format_powershell_env_snippet(proxy.effective_port(), &acc.email));
+    if force_ps {
+        print!("{}", format_powershell_env_snippet(proxy.effective_port(), &acc.email));
+    } else {
+        print!("{}", format_shell_env_snippet(proxy.effective_port(), &acc.email));
+    }
     Ok(0)
 }
 
@@ -648,23 +655,12 @@ pub fn wake_daemon_window(control_port: u16) {
     let _ = daemon_http_request(control_port, "POST", "/api/window/show", None, 2);
 }
 
-/// 确保后台 `agy-route.exe --minimized` 托盘守护在线（承载 18921 动态路由与全部 109XX 桥接）。
+/// 确保后台 `agy-route --minimized` 托盘守护在线（承载 18921 动态路由与全部 109XX 桥接）。
 pub fn ensure_daemon_running(control_port: u16) -> Result<()> {
     if is_port_listening(control_port) {
         return Ok(());
     }
-    let current = std::env::current_exe()?;
-    let gui_exe = if current
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.eq_ignore_ascii_case("agy-route-cli.exe"))
-        .unwrap_or(false)
-    {
-        let sibling = current.with_file_name("agy-route.exe");
-        if sibling.exists() { sibling } else { current }
-    } else {
-        current
-    };
+    let gui_exe = crate::core::autostart::resolve_gui_executable()?;
 
     std::process::Command::new(&gui_exe)
         .arg("--minimized")
@@ -683,7 +679,7 @@ pub fn ensure_daemon_running(control_port: u16) -> Result<()> {
         std::thread::sleep(Duration::from_millis(150));
     }
     bail!(
-        "等待 agy-route 后台守护 (127.0.0.1:{control_port}) 就绪超时，请手动打开 agy-route.exe"
+        "等待 agy-route 后台守护 (127.0.0.1:{control_port}) 就绪超时，请手动打开 agy-route 主程序"
     )
 }
 
@@ -1388,8 +1384,13 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
 
             let desk_ok = desktop_lnk.as_ref().map(|p| p.exists()).unwrap_or(false);
             let sm_ok = start_menu_lnk.as_ref().map(|p| p.exists()).unwrap_or(false);
+            let secondary_sc_label = if cfg!(target_os = "macos") {
+                "~/Applications"
+            } else {
+                "开始菜单"
+            };
             let sc_line = format!(
-                "免 TUN 快捷方式  桌面 {} · 开始菜单 {}",
+                "免 TUN 启动器  桌面 {} · {secondary_sc_label} {}",
                 if desk_ok {
                     theme.green("已安装")
                 } else {
@@ -1403,15 +1404,20 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
             );
             println!(
                 "  {}",
-                if desk_ok {
+                if desk_ok || sm_ok {
                     theme.ok_line(&sc_line)
                 } else {
                     theme.info_line(&sc_line)
                 }
             );
 
+            let auto_label = if cfg!(target_os = "macos") {
+                "macOS 登录自启"
+            } else {
+                "Windows 开机自启"
+            };
             let auto_line = format!(
-                "Windows 开机自启  {} {}",
+                "{auto_label}  {} {}",
                 if auto_st.enabled {
                     theme.green("已开启")
                 } else {
@@ -2415,14 +2421,20 @@ async fn cmd_add_rt(args: &[String]) -> Result<i32> {
 }
 
 fn cmd_import(rest: &[String]) -> Result<i32> {
-    let p = rest
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("用法: agy-route import <文件或目录>"))?;
+    let p = rest.first().ok_or_else(|| {
+        anyhow::anyhow!("用法: agy-route import <JSON文件|文本文件|账号目录|--cockpit>")
+    })?;
+    let target_path = if p == "--cockpit" || p.eq_ignore_ascii_case("cockpit") {
+        detect_cockpit_tools_accounts_dir()
+    } else {
+        PathBuf::from(p)
+    };
     let store = Store::open_default()?;
-    let items = parse_accounts_from_path(&PathBuf::from(p))?;
-    let (added, updated) = commit_imported_accounts(&store, items)?;
+    let report = parse_accounts_from_path_report(&target_path)?;
+    ensure_non_empty_import(&report)?;
+    let (added, updated) = commit_imported_accounts(&store, report.accounts.clone())?;
     notify_gui_reload(&store);
-    println!("导入账号完成（仅落盘，不触发网络刷新）：新增 {added}，更新 {updated}");
+    println!("{}", format_import_summary(added, updated, &report));
     Ok(0)
 }
 

@@ -36,9 +36,10 @@ use crate::core::browser::{
 use crate::core::discovery::{DetectedInstall, detect_antigravity, pick_executable_dialog};
 use crate::core::fingerprint::restore_baseline;
 use crate::core::importer::{
-    commit_imported_accounts, detect_browser_registry, extract_refresh_token_input,
-    import_from_browser_registry, import_proxies_from_text, import_single_refresh_token,
-    parse_accounts_from_path,
+    commit_imported_accounts, detect_browser_registry, ensure_non_empty_import,
+    extract_refresh_token_input, format_import_summary, import_from_browser_registry,
+    import_proxies_from_text, import_single_refresh_token, parse_accounts_from_path_report,
+    parse_accounts_from_text_report,
 };
 use crate::core::keyring_win::capture_current_keyring_account;
 use crate::core::models::{
@@ -184,6 +185,7 @@ pub enum BackendCmd {
     /// 一键过验证：先经专属桥接刷新最新未过期验证链接，再用同出口 Camoufox 直接打开
     VerifyAccountInBrowser(String),
     ImportAccountsPath(PathBuf),
+    ImportAccountsText(String),
     CaptureSystemKeyring,
     ImportSingleToken {
         email: String,
@@ -2003,22 +2005,42 @@ async fn run_backend_loop(
                 let art = auto_rt.clone();
                 let tx = evt_tx.clone();
                 tokio::spawn(async move {
-                    let (title, label, pattern) = match target.as_str() {
-                        "camoufox" => (
-                            "选择 Camoufox 可执行文件 (camoufox.exe)",
-                            "Camoufox (camoufox.exe)",
-                            "camoufox.exe;*.exe",
-                        ),
-                        "agy" => (
-                            "选择 Antigravity CLI 可执行文件 (agy.exe)",
-                            "Antigravity CLI (agy.exe)",
-                            "agy.exe;*.exe",
-                        ),
-                        _ => (
-                            "选择 Antigravity 可执行文件 (Antigravity.exe)",
-                            "Antigravity (Antigravity.exe)",
-                            "Antigravity.exe;*.exe",
-                        ),
+                    let (title, label, pattern) = if cfg!(target_os = "macos") {
+                        match target.as_str() {
+                            "camoufox" => (
+                                "选择 Camoufox.app 应用包或可执行文件",
+                                "Camoufox (Camoufox.app)",
+                                "*.app",
+                            ),
+                            "agy" => (
+                                "选择 Antigravity CLI 可执行文件 (agy)",
+                                "Antigravity CLI (agy)",
+                                "*",
+                            ),
+                            _ => (
+                                "选择 Antigravity.app 应用包或可执行文件",
+                                "Antigravity (Antigravity.app)",
+                                "*.app",
+                            ),
+                        }
+                    } else {
+                        match target.as_str() {
+                            "camoufox" => (
+                                "选择 Camoufox 可执行文件 (camoufox.exe)",
+                                "Camoufox (camoufox.exe)",
+                                "camoufox.exe;*.exe",
+                            ),
+                            "agy" => (
+                                "选择 Antigravity CLI 可执行文件 (agy.exe)",
+                                "Antigravity CLI (agy.exe)",
+                                "agy.exe;*.exe",
+                            ),
+                            _ => (
+                                "选择 Antigravity 可执行文件 (Antigravity.exe)",
+                                "Antigravity (Antigravity.exe)",
+                                "Antigravity.exe;*.exe",
+                            ),
+                        }
                     };
                     let picked = tokio::task::spawn_blocking(move || {
                         pick_executable_dialog(title, label, pattern)
@@ -2059,12 +2081,12 @@ async fn run_backend_loop(
                         .as_deref()
                         .map(crate::bridge::normalize_local_hop_input)
                         .filter(|s| !s.is_empty());
-                    let _ = tx
-                        .send(BackendEvent::ToastOk(
-                            "正在打开 PowerShell 执行官方 agy CLI 安装脚本，完成后将自动刷新状态..."
-                                .into(),
-                        ))
-                        .await;
+                    let toast_init = if cfg!(target_os = "macos") {
+                        "正在打开终端执行官方 agy CLI 安装脚本，完成后将自动刷新状态..."
+                    } else {
+                        "正在打开 PowerShell 执行官方 agy CLI 安装脚本，完成后将自动刷新状态..."
+                    };
+                    let _ = tx.send(BackendEvent::ToastOk(toast_init.into())).await;
                     let res = tokio::task::spawn_blocking(move || -> Result<()> {
                         #[cfg(windows)]
                         {
@@ -2100,10 +2122,65 @@ async fn run_backend_loop(
                             let _ = child.wait();
                             Ok(())
                         }
-                        #[cfg(not(windows))]
+                        #[cfg(target_os = "macos")]
+                        {
+                            let done_marker = std::env::temp_dir().join(format!(
+                                "agy-route-cli-install-{}.done",
+                                uuid::Uuid::new_v4()
+                            ));
+                            let _ = std::fs::remove_file(&done_marker);
+                            let marker_q = format!("'{}'", done_marker.display().to_string().replace('\'', "'\\''"));
+                            let proxy_prefix = norm_proxy
+                                .as_deref()
+                                .map(|raw| {
+                                    let u = if raw.contains("://") {
+                                        raw.to_string()
+                                    } else {
+                                        format!("http://{raw}")
+                                    };
+                                    let q = format!("'{}'", u.replace('\'', "'\\''"));
+                                    format!(
+                                        "export HTTP_PROXY={q} HTTPS_PROXY={q} ALL_PROXY={q} http_proxy={q} https_proxy={q} all_proxy={q} && "
+                                    )
+                                })
+                                .unwrap_or_default();
+                            let shell_cmd = format!(
+                                "{proxy_prefix}printf '\\033[36m[agy-route] 正在执行 Google 官方 Antigravity CLI 安装脚本...\\033[0m\\n' && \
+                                 (curl -fsSL https://antigravity.google/cli/install.sh | bash); \
+                                 touch {marker_q}; \
+                                 printf '\\n\\033[32m安装流程已结束，可关闭本窗口返回 agy-route。\\033[0m\\n'"
+                            );
+                            let apple_script = r#"
+                                set cmdText to system attribute "AGY_INSTALL_CMD"
+                                tell application "Terminal"
+                                    activate
+                                    do script cmdText
+                                end tell
+                            "#;
+                            let out = std::process::Command::new("/usr/bin/osascript")
+                                .arg("-e")
+                                .arg(apple_script)
+                                .env("AGY_INSTALL_CMD", shell_cmd)
+                                .output()
+                                .map_err(|e| anyhow!("启动 macOS Terminal 安装窗口失败: {e}"))?;
+                            if !out.status.success() {
+                                let err = String::from_utf8_lossy(&out.stderr);
+                                anyhow::bail!("拉起 macOS Terminal 失败: {}", err.trim());
+                            }
+                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                            while std::time::Instant::now() < deadline {
+                                if done_marker.exists() {
+                                    let _ = std::fs::remove_file(&done_marker);
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                            }
+                            Ok(())
+                        }
+                        #[cfg(not(any(windows, target_os = "macos")))]
                         {
                             let _ = norm_proxy;
-                            anyhow::bail!("当前仅支持 Windows 一键安装 agy CLI")
+                            anyhow::bail!("当前平台暂不支持一键安装 agy CLI")
                         }
                     })
                     .await
@@ -2762,15 +2839,30 @@ async fn run_backend_loop(
                 });
             }
             BackendCmd::ImportAccountsPath(path) => {
-                match parse_accounts_from_path(&path)
-                    .and_then(|items| commit_imported_accounts(&store, items))
-                {
-                    Ok((added, updated)) => {
-                        let _ = evt_tx
-                            .send(BackendEvent::ToastOk(format!(
-                                "账号导入完成（仅落盘，未触发网络刷新）：新增 {added}，更新 {updated}"
-                            )))
-                            .await;
+                match parse_accounts_from_path_report(&path).and_then(|report| {
+                    ensure_non_empty_import(&report)?;
+                    let (added, updated) =
+                        commit_imported_accounts(&store, report.accounts.clone())?;
+                    Ok(format_import_summary(added, updated, &report))
+                }) {
+                    Ok(msg) => {
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::ImportAccountsText(raw) => {
+                match parse_accounts_from_text_report(&raw, None).and_then(|report| {
+                    ensure_non_empty_import(&report)?;
+                    let (added, updated) =
+                        commit_imported_accounts(&store, report.accounts.clone())?;
+                    Ok(format_import_summary(added, updated, &report))
+                }) {
+                    Ok(msg) => {
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
                     }
                     Err(e) => {
                         let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;

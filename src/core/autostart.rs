@@ -1,5 +1,7 @@
-//! Windows 开机自动启动管理（当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。
-//! 直接调用 Win32 `advapi32` 原生注册表 API，零 UAC 弹窗、零外部进程闪窗，默认以 `--minimized` 静默驻留托盘。
+//! 跨平台开机自动启动管理：
+//! - Windows：当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（原生 Win32 `advapi32`，零 UAC）；
+//! - macOS：当前用户 `~/Library/LaunchAgents/com.agy-route.daemon.plist`（原生 LaunchAgent）；
+//! 默认均以 `--minimized` 静默驻留托盘守护 `:18921` 路由端口。
 
 use std::path::{Path, PathBuf};
 
@@ -24,13 +26,20 @@ pub fn resolve_gui_executable() -> Result<PathBuf> {
 }
 
 pub fn resolve_gui_executable_from(current: &Path) -> PathBuf {
-    if current
+    let fname = current
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|s| s.eq_ignore_ascii_case("agy-route-cli.exe") || s.eq_ignore_ascii_case("agy-switch-cli.exe"))
-        .unwrap_or(false)
+        .unwrap_or_default();
+    if fname.eq_ignore_ascii_case("agy-route-cli.exe")
+        || fname.eq_ignore_ascii_case("agy-switch-cli.exe")
     {
         let sibling = current.with_file_name("agy-route.exe");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    if fname == "agy-route-cli" || fname == "agy-switch-cli" {
+        let sibling = current.with_file_name("agy-route");
         if sibling.exists() {
             return sibling;
         }
@@ -238,6 +247,101 @@ mod win_reg {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod mac_launch_agent {
+    use super::*;
+
+    pub const LAUNCH_AGENT_LABEL: &str = "com.agy-route.daemon";
+
+    pub fn plist_path() -> Result<PathBuf> {
+        let home = dirs::home_dir().context("无法定位用户主目录")?;
+        Ok(home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LAUNCH_AGENT_LABEL}.plist")))
+    }
+
+    fn xml_escape(raw: &str) -> String {
+        raw.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    fn xml_unescape(raw: &str) -> String {
+        raw.replace("&apos;", "'")
+            .replace("&quot;", "\"")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&amp;", "&")
+    }
+
+    pub fn render_plist(exe_path: &Path) -> String {
+        let exe_escaped = xml_escape(&exe_path.display().to_string());
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>Label</key>\n\
+             \t<string>{LAUNCH_AGENT_LABEL}</string>\n\
+             \t<key>ProgramArguments</key>\n\
+             \t<array>\n\
+             \t\t<string>{exe_escaped}</string>\n\
+             \t\t<string>--minimized</string>\n\
+             \t</array>\n\
+             \t<key>RunAtLoad</key>\n\
+             \t<true/>\n\
+             \t<key>KeepAlive</key>\n\
+             \t<false/>\n\
+             \t<key>ProcessType</key>\n\
+             \t<string>Interactive</string>\n\
+             </dict>\n\
+             </plist>\n"
+        )
+    }
+
+    pub fn extract_exe_from_plist(xml: &str) -> Option<PathBuf> {
+        let key_pos = xml.find("<key>ProgramArguments</key>")?;
+        let after_key = &xml[key_pos..];
+        let arr_start = after_key.find("<array>")?;
+        let after_arr = &after_key[arr_start + "<array>".len()..];
+        let str_start = after_arr.find("<string>")?;
+        let content = &after_arr[str_start + "<string>".len()..];
+        let str_end = content.find("</string>")?;
+        let exe = xml_unescape(content[..str_end].trim());
+        if exe.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(exe))
+        }
+    }
+
+    pub fn read_command() -> Option<String> {
+        let p = plist_path().ok()?;
+        let raw = std::fs::read_to_string(p).ok()?;
+        let exe = extract_exe_from_plist(&raw)?;
+        Some(format_autostart_command(&exe))
+    }
+
+    pub fn write_agent(exe_path: &Path) -> Result<()> {
+        let p = plist_path()?;
+        let content = render_plist(exe_path);
+        crate::core::keyring_win::atomic_write(&p, content.as_bytes())
+            .with_context(|| format!("写入 macOS LaunchAgent 失败: {}", p.display()))
+    }
+
+    pub fn delete_agent() -> Result<()> {
+        let p = plist_path()?;
+        if p.exists() {
+            std::fs::remove_file(&p)
+                .with_context(|| format!("移除 macOS LaunchAgent 失败: {}", p.display()))?;
+        }
+        Ok(())
+    }
+}
+
 pub fn autostart_status() -> AutostartStatus {
     let expected = resolve_gui_executable()
         .map(|p| format_autostart_command(&p))
@@ -257,7 +361,19 @@ pub fn autostart_status() -> AutostartStatus {
             path_matches,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let existing = mac_launch_agent::read_command();
+        let enabled = existing.is_some();
+        let path_matches = existing.as_deref() == Some(expected.as_str());
+        AutostartStatus {
+            enabled,
+            command: existing,
+            expected_command: expected,
+            path_matches,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         AutostartStatus {
             enabled: false,
@@ -299,10 +415,20 @@ pub fn set_autostart(enabled: bool) -> Result<AutostartStatus> {
         }
         Ok(autostart_status())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if enabled {
+            let exe = resolve_gui_executable()?;
+            mac_launch_agent::write_agent(&exe)?;
+        } else {
+            mac_launch_agent::delete_agent()?;
+        }
+        Ok(autostart_status())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enabled;
-        anyhow::bail!("仅支持 Windows 开机自启")
+        anyhow::bail!("当前平台暂不支持开机自启配置")
     }
 }
 
@@ -317,5 +443,18 @@ mod tests {
             cmd,
             r#""C:\Tools\agy-route\agy-route.exe" --minimized"#
         );
+        assert_eq!(
+            resolve_gui_executable_from(Path::new("/Applications/agy-route.app/Contents/MacOS/agy-route")),
+            PathBuf::from("/Applications/agy-route.app/Contents/MacOS/agy-route")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_launch_agent_plist_roundtrips_executable_with_spaces() {
+        let p = Path::new("/Users/demo/Applications/agy-route & tools.app/Contents/MacOS/agy-route");
+        let xml = mac_launch_agent::render_plist(p);
+        let extracted = mac_launch_agent::extract_exe_from_plist(&xml).unwrap();
+        assert_eq!(extracted, p);
     }
 }

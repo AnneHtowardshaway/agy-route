@@ -1,4 +1,4 @@
-name: CI (Windows)
+name: CI (Windows & macOS)
 
 on:
   push:
@@ -7,8 +7,13 @@ on:
     branches: [main]
 
 jobs:
-  test-windows:
-    runs-on: windows-latest
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
