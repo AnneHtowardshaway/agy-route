@@ -221,6 +221,8 @@ struct FetchModelsResp {
     models: HashMap<String, RawModelInfo>,
     #[serde(rename = "agentModelSorts", default)]
     agent_model_sorts: Vec<AgentModelSort>,
+    #[serde(rename = "clientModelSorts", default)]
+    client_model_sorts: Vec<AgentModelSort>,
     #[serde(rename = "imageGenerationModelIds", default)]
     image_generation_model_ids: Vec<String>,
     #[serde(rename = "tieredModelIds", default)]
@@ -720,7 +722,11 @@ async fn fetch_single_account_quota_with_options(
     let mut quota_groups = qs.groups;
 
     let mut supported_ids: HashSet<String> = HashSet::new();
-    for sort in &models_resp.agent_model_sorts {
+    for sort in models_resp
+        .agent_model_sorts
+        .iter()
+        .chain(models_resp.client_model_sorts.iter())
+    {
         for g in &sort.groups {
             for id in &g.model_ids {
                 supported_ids.insert(id.trim().to_ascii_lowercase());
@@ -744,11 +750,24 @@ async fn fetch_single_account_quota_with_options(
         if info.disabled == Some(true)
             || lower.contains("-disabled")
             || lower.ends_with("_disabled")
-            || lower == "gemini-flash-worker-agy"
+            || lower.contains("worker")
+            || lower.starts_with("tab_")
+            || lower.starts_with("chat_")
         {
             continue;
         }
-        if !supported_ids.is_empty() && !supported_ids.contains(&lower) {
+        let is_named_flagship = info
+            .display_name
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty())
+            && (lower.starts_with("gemini-4")
+                || lower.starts_with("gemini-3")
+                || lower.contains("carbon")
+                || lower.contains("argon")
+                || lower.contains("neon")
+                || lower.starts_with("claude-")
+                || lower.starts_with("gpt-"));
+        if !supported_ids.is_empty() && !supported_ids.contains(&lower) && !is_named_flagship {
             continue;
         }
 

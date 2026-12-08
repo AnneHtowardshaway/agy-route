@@ -9,7 +9,7 @@ use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
     account_avatar, account_avatar_styled, extract_key_quotas, extract_w_5h_summary,
-    format_last_used, quota_summary_badge, status_dot, tier_badge,
+    format_last_used, quota_summary_badge, render_model_quota_grid, status_dot, tier_badge,
 };
 use crate::ui::workspace::{AccountFilter, AccountViewMode, Workspace};
 
@@ -924,70 +924,7 @@ fn render_account_card(
                 ),
         );
     } else if !quota_bars.is_empty() {
-        let mut q_grid = v_flex().w_full().gap(px(6.));
-        for pair in quota_bars.chunks(2) {
-            let mut row = h_flex().w_full().gap(px(6.));
-            for (label, pct, reset) in pair {
-                let c = palette.quota_color(*pct);
-                row = row.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .gap(px(4.))
-                        .rounded_xl()
-                        .bg(palette.subtle_bg)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_secondary)
-                                        .truncate()
-                                        .child(label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c)
-                                        .child(format!("{pct}%")),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.5))
-                                .rounded_full()
-                                .bg(palette.border)
-                                .child(
-                                    div()
-                                        .w(relative((*pct).clamp(0, 100) as f32 / 100.0))
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(c),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(palette.text_faint)
-                                .child(if reset.is_empty() {
-                                    "已就绪".to_string()
-                                } else {
-                                    format!("重置 {reset}")
-                                }),
-                        ),
-                );
-            }
-            q_grid = q_grid.child(row);
-        }
-        card = card.child(q_grid);
+        card = card.child(render_model_quota_grid(&quota_bars, palette));
     } else {
         card = card.child(
             h_flex()

@@ -1,4 +1,5 @@
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::core::models::AccountRecord;
@@ -250,7 +251,7 @@ pub fn tier_badge(tier: &str, palette: &Palette) -> impl IntoElement {
     }
 }
 
-/// Antigravity Tools 标志性 `W: X% | 5H: Y%` 配额汇总胶囊。
+/// 配额汇总胶囊：`5H: Y% · W: X%`（5 小时限额优先放前，周限额在后）。
 pub fn quota_summary_badge(weekly: Option<i32>, five_h: Option<i32>, palette: &Palette) -> AnyElement {
     if weekly.is_none() && five_h.is_none() {
         return div().into_any_element();
@@ -265,11 +266,11 @@ pub fn quota_summary_badge(weekly: Option<i32>, five_h: Option<i32>, palette: &P
     let bg = palette.quota_tint(worst);
 
     let mut parts = Vec::new();
-    if let Some(w) = weekly {
-        parts.push(format!("W:{w}%"));
-    }
     if let Some(h) = five_h {
         parts.push(format!("5H:{h}%"));
+    }
+    if let Some(w) = weekly {
+        parts.push(format!("W:{w}%"));
     }
 
     h_flex()
@@ -500,47 +501,303 @@ pub fn extract_w_5h_summary(acc: &AccountRecord) -> (Option<i32>, Option<i32>) {
     (weekly, five_h)
 }
 
-/// 提取最多 4 组关键配额进度条（优先官方分组桶，其次核心模型家族）。
+/// 将模型 ID / displayName 归一化为 Antigravity Tools 风格短名 + 家族去重键 + 展示优先级。
+///
+/// 合并同一模型的 `-high / -medium / -low / -thinking / -tiered` 档位变体，让卡片精确展示账号真实拥有的模型能力。
+pub fn normalize_model_chip(name: &str, display_name: Option<&str>) -> (u8, String, String) {
+    let lower = name.trim().to_ascii_lowercase();
+    let disp = display_name.unwrap_or("").trim();
+    let disp_lower = disp.to_ascii_lowercase();
+
+    // 抽主版本号（支持 5-5 / 4-6 / 3.8 / 3.1 / 4 等）
+    let extract_ver = |s: &str, prefix: &str| -> Option<String> {
+        let rest = s.split(prefix).nth(1)?;
+        let mut segs: Vec<&str> = Vec::new();
+        for tok in rest.split(|c: char| !c.is_ascii_digit() && c != '.') {
+            if tok.is_empty() {
+                if !segs.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            if tok.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                segs.push(tok);
+                if tok.contains('.') || segs.len() >= 2 {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if segs.is_empty() {
+            None
+        } else if segs[0].contains('.') {
+            Some(segs[0].to_string())
+        } else {
+            Some(segs.join("."))
+        }
+    };
+
+    // 0) Gemini 4 / Carbon / Argon / Neon 旗舰
+    if lower.contains("argon") || disp_lower.contains("argon") {
+        return (0, "g4-argon".into(), "G4 Argon".into());
+    }
+    if lower.contains("carbon") || disp_lower.contains("carbon") {
+        return (1, "g4-carbon".into(), "G4 Carbon".into());
+    }
+    if lower.contains("neon") || disp_lower.contains("neon") {
+        return (2, "g4-neon".into(), "G4 Neon".into());
+    }
+    if lower.starts_with("gemini-4") || disp_lower.contains("gemini 4") {
+        let label = if lower.contains("flash") {
+            "G4 Flash".to_string()
+        } else if lower.contains("pro") {
+            "G4 Pro".to_string()
+        } else {
+            "Gemini 4".to_string()
+        };
+        let key = format!("g4-{}", label.to_ascii_lowercase());
+        return (3, key, label);
+    }
+
+    // 1) Gemini Pro (3.1 / 3 / 2.5)
+    if lower.starts_with("gemini-") && lower.contains("pro") {
+        let ver = extract_ver(&lower, "gemini-").unwrap_or_else(|| "3".into());
+        return (10, format!("gemini-{ver}-pro"), format!("G{ver} Pro"));
+    }
+
+    // 2) Claude Opus（合并 high/medium/low/thinking 变体）
+    if lower.starts_with("claude-opus") || disp_lower.contains("claude opus") {
+        let ver = extract_ver(&lower, "opus-")
+            .or_else(|| extract_ver(&disp_lower, "opus "))
+            .unwrap_or_default();
+        let label = if ver.is_empty() {
+            "Opus".into()
+        } else {
+            format!("Opus {ver}")
+        };
+        return (20, format!("claude-opus-{ver}"), label);
+    }
+
+    // 3) Claude Sonnet（合并 high/medium/low/thinking 变体）
+    if lower.starts_with("claude-sonnet") || disp_lower.contains("claude sonnet") {
+        let ver = extract_ver(&lower, "sonnet-")
+            .or_else(|| extract_ver(&disp_lower, "sonnet "))
+            .unwrap_or_default();
+        let label = if ver.is_empty() {
+            "Sonnet".into()
+        } else {
+            format!("Sonnet {ver}")
+        };
+        return (25, format!("claude-sonnet-{ver}"), label);
+    }
+
+    // 4) 其他 Claude / GPT
+    if lower.starts_with("claude") {
+        let clean = disp
+            .replace("Claude ", "")
+            .split('(')
+            .next()
+            .unwrap_or("Claude")
+            .trim()
+            .to_string();
+        return (28, format!("claude-{}", clean.to_ascii_lowercase()), clean);
+    }
+    if lower.starts_with("gpt") {
+        let label = if lower.contains("oss") {
+            "GPT OSS".to_string()
+        } else if !disp.is_empty() {
+            disp.split('(').next().unwrap_or(disp).trim().to_string()
+        } else {
+            "GPT".to_string()
+        };
+        return (30, format!("gpt-{}", label.to_ascii_lowercase()), label);
+    }
+
+    // 5) Gemini Flash / Lite / Image
+    if lower.starts_with("gemini-") {
+        let ver = extract_ver(&lower, "gemini-").unwrap_or_default();
+        if lower.contains("image") {
+            let label = if ver.is_empty() {
+                "G Image".into()
+            } else {
+                format!("G{ver} Image")
+            };
+            return (55, format!("gemini-{ver}-image"), label);
+        }
+        if lower.contains("lite") {
+            let label = if ver.is_empty() {
+                "G Lite".into()
+            } else {
+                format!("G{ver} Lite")
+            };
+            return (50, format!("gemini-{ver}-lite"), label);
+        }
+        if lower.contains("flash") {
+            let label = if ver.is_empty() {
+                "G Flash".into()
+            } else {
+                format!("G{ver} Flash")
+            };
+            return (40, format!("gemini-{ver}-flash"), label);
+        }
+    }
+
+    let fallback = if !disp.is_empty() {
+        disp.split('(').next().unwrap_or(disp).trim().to_string()
+    } else {
+        name.trim().to_string()
+    };
+    (80, lower, fallback)
+}
+
+/// 提取最多 4 项关键模型配额（Antigravity Tools 风格：优先按真实 `models` 归并展示具体模型，
+/// 让满血 Paid/Pixel Pro 与无高级模型的学生/Jio Pro 一目了然；仅当 `models` 为空时回退 `quota_groups`）。
 pub fn extract_key_quotas(acc: &AccountRecord) -> Vec<(String, i32, String)> {
     let Some(ref q) = acc.quota else {
         return Vec::new();
     };
+
+    if !q.models.is_empty() {
+        // key -> (rank, label, min_pct, reset_raw)
+        let mut merged: std::collections::HashMap<String, (u8, String, i32, String)> =
+            std::collections::HashMap::new();
+        for m in &q.models {
+            let (rank, key, label) = normalize_model_chip(&m.name, m.display_name.as_deref());
+            let pct = m.percentage.clamp(0, 100);
+            merged
+                .entry(key)
+                .and_modify(|entry| {
+                    if pct < entry.2 {
+                        entry.2 = pct;
+                        if !m.reset_time.trim().is_empty() {
+                            entry.3 = m.reset_time.clone();
+                        }
+                    } else if entry.3.is_empty() && !m.reset_time.trim().is_empty() {
+                        entry.3 = m.reset_time.clone();
+                    }
+                })
+                .or_insert((rank, label, pct, m.reset_time.clone()));
+        }
+
+        let mut items: Vec<(u8, String, i32, String)> = merged.into_values().collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.truncate(4);
+        return items
+            .into_iter()
+            .map(|(_, label, pct, reset)| (label, pct, short_reset_time(&reset)))
+            .collect();
+    }
+
+    // 仅当该快照没有 models 列表时，退回 quota_groups 精简短名展示
     let mut out = Vec::new();
     for g in &q.quota_groups {
         let (pct_opt, reset) = crate::core::quota::pick_strictest_bucket(&g.buckets);
         if let Some(pct) = pct_opt {
+            let gn = g.display_name.to_ascii_lowercase();
+            let short_name = if gn.contains("argon") {
+                "G4 Argon".to_string()
+            } else if gn.contains("carbon") {
+                "G4 Carbon".to_string()
+            } else if gn.contains("claude") || gn.contains("gpt") || gn.contains("3p") {
+                "Claude / GPT".to_string()
+            } else if gn.contains("gemini") {
+                "Gemini".to_string()
+            } else {
+                g.display_name.clone()
+            };
             out.push((
-                g.display_name.clone(),
+                short_name,
                 pct,
                 short_reset_time(reset.as_deref().unwrap_or("")),
             ));
         }
     }
-    if !out.is_empty() {
-        out.truncate(4);
-        return out;
-    }
-
-    let targets = [
-        ("Carbon", "carbon"),
-        ("Argon", "argon"),
-        ("Neon / Flash", "flash"),
-        ("Claude", "claude"),
-    ];
-    for (label, kw) in targets {
-        if let Some(m) = q
-            .models
-            .iter()
-            .find(|m| m.name.to_ascii_lowercase().contains(kw))
-        {
-            out.push((
-                label.to_string(),
-                m.percentage,
-                short_reset_time(&m.reset_time),
-            ));
-        }
-    }
+    out.truncate(4);
     out
+}
+
+/// Antigravity Tools 风格 2×2 等宽紧凑模型额度网格（奇数项补齐右占位，绝不拉成孤立长条）。
+pub fn render_model_quota_grid(
+    quota_bars: &[(String, i32, String)],
+    palette: &Palette,
+) -> AnyElement {
+    let mut grid = v_flex().w_full().gap(px(5.));
+    for pair in quota_bars.chunks(2) {
+        let mut row = h_flex().w_full().gap(px(6.));
+        for (label, pct, reset) in pair {
+            let c = palette.quota_color(*pct);
+            let show_reset = !reset.is_empty() && *pct < 100;
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(9.))
+                    .py(px(6.))
+                    .gap(px(4.))
+                    .rounded_lg()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .truncate()
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .when(show_reset, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .text_color(palette.text_faint)
+                                                .child(reset.clone()),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c)
+                                            .child(format!("{pct}%")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.5))
+                            .rounded_full()
+                            .bg(palette.subtle_bg)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(relative((*pct).clamp(0, 100) as f32 / 100.0))
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(c),
+                            ),
+                    ),
+            );
+        }
+        if pair.len() == 1 {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        grid = grid.child(row);
+    }
+    grid.into_any_element()
 }
 
 /// 提取账号的综合可用配额分（用于 Dashboard 智能推荐与均值计算）。
@@ -558,5 +815,100 @@ pub fn account_primary_quota_pct(acc: &AccountRecord) -> Option<i32> {
                 Some(sum / bars.len() as i32)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_key_quotas;
+    use crate::core::models::{AccountRecord, DeviceProfile, ModelQuota, OAuthToken, QuotaSnapshot};
+
+    fn make_acc_with_models(models: Vec<ModelQuota>) -> AccountRecord {
+        AccountRecord {
+            id: "acc-1".into(),
+            email: "test@example.com".into(),
+            name: None,
+            token: OAuthToken {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expiry_timestamp: 0,
+                id_token: None,
+                project_id: None,
+                oauth_client_key: None,
+            },
+            device_profile: DeviceProfile::generate(),
+            bound_proxy_id: None,
+            browser_profile_dir: None,
+            cli_alias: String::new(),
+            quota: Some(QuotaSnapshot {
+                subscription_tier: Some("PRO".into()),
+                models,
+                ..Default::default()
+            }),
+            disabled: false,
+            disabled_reason: None,
+            notes: String::new(),
+            created_at: 0,
+            last_used_at: None,
+        }
+    }
+
+    fn mq(name: &str, display_name: Option<&str>, pct: i32) -> ModelQuota {
+        ModelQuota {
+            name: name.into(),
+            percentage: pct,
+            reset_time: String::new(),
+            display_name: display_name.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn extract_key_quotas_distinguishes_full_pro_vs_student_pro_models() {
+        // 1) 满血 Pro（含 G4 Carbon + Opus 5.5 + Sonnet 5.5 + G3.8 Flash，合并 high/low 变体取最低值）
+        let full_pro = make_acc_with_models(vec![
+            mq("gemini-4-carbon", Some("Gemini 4 Carbon"), 85),
+            mq("claude-opus-5-5-high", Some("Claude Opus 5.5 (High)"), 90),
+            mq("claude-opus-5-5-low", Some("Claude Opus 5.5 (Low)"), 72),
+            mq("claude-sonnet-5-5-high", Some("Claude Sonnet 5.5 (High)"), 100),
+            mq("gemini-3.8-flash-tiered", None, 100),
+            mq("gemini-3.5-flash-lite", Some("Gemini 3.5 Flash Lite"), 100),
+        ]);
+        let full_bars = extract_key_quotas(&full_pro);
+        let full_labels: Vec<(&str, i32)> = full_bars.iter().map(|(l, p, _)| (l.as_str(), *p)).collect();
+        assert_eq!(
+            full_labels,
+            vec![
+                ("G4 Carbon", 85),
+                ("Opus 5.5", 72),
+                ("Sonnet 5.5", 100),
+                ("G3.8 Flash", 100),
+            ]
+        );
+
+        // 2) 无 Gemini 4、有 Opus 5.5 的 Pro
+        let mid_pro = make_acc_with_models(vec![
+            mq("claude-opus-5-5-high", Some("Claude Opus 5.5 (High)"), 100),
+            mq("claude-opus-5-5-medium", Some("Claude Opus 5.5 (Medium)"), 100),
+            mq("claude-sonnet-5-5-high", Some("Claude Sonnet 5.5 (High)"), 100),
+            mq("gemini-3.8-flash-tiered", None, 95),
+            mq("gemini-3.5-flash-lite", Some("Gemini 3.5 Flash Lite"), 95),
+        ]);
+        let mid_labels: Vec<String> = extract_key_quotas(&mid_pro)
+            .into_iter()
+            .map(|(l, _, _)| l)
+            .collect();
+        assert_eq!(mid_labels, vec!["Opus 5.5", "Sonnet 5.5", "G3.8 Flash", "G3.5 Lite"]);
+
+        // 3) 学生/Jio Pro（无高级模型，仅 Flash / Lite / Image）
+        let student_pro = make_acc_with_models(vec![
+            mq("gemini-3.8-flash-tiered", None, 100),
+            mq("gemini-3.5-flash-lite", Some("Gemini 3.5 Flash Lite"), 100),
+            mq("gemini-3.1-flash-image", Some("Gemini 3.1 Flash Image"), 100),
+        ]);
+        let student_labels: Vec<String> = extract_key_quotas(&student_pro)
+            .into_iter()
+            .map(|(l, _, _)| l)
+            .collect();
+        assert_eq!(student_labels, vec!["G3.8 Flash", "G3.5 Lite", "G3.1 Image"]);
     }
 }

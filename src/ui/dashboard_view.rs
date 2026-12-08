@@ -11,7 +11,7 @@ use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
     account_avatar, extract_key_quotas, extract_w_5h_summary,
-    kpi_card, quota_summary_badge, status_dot, tier_badge,
+    kpi_card, quota_summary_badge, render_model_quota_grid, status_dot, tier_badge,
 };
 use crate::ui::workspace::{NavTab, Workspace};
 
@@ -674,74 +674,9 @@ fn render_current_session_card(
             );
         }
 
-        // 等高配额卡（固定两行结构，彻底消除高低错位）
+        // Antigravity Tools 风格 2×2 等宽紧凑模型额度网格
         if !bars.is_empty() {
-            let mut q_row = h_flex().w_full().gap(px(10.)).items_stretch();
-            for (label, pct, reset) in bars {
-                let c = palette.quota_color(pct);
-                let sub_text = if reset.is_empty() {
-                    if pct >= 100 {
-                        "满血就绪".to_string()
-                    } else {
-                        "按需刷新".to_string()
-                    }
-                } else {
-                    format!("重置 {reset}")
-                };
-                q_row = q_row.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .p(px(11.))
-                        .gap(px(6.))
-                        .rounded_xl()
-                        .bg(palette.muted_surface_bg)
-                        .border_1()
-                        .border_color(palette.divider)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_secondary)
-                                        .truncate()
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c)
-                                        .child(format!("{pct}%")),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.5))
-                                .rounded_full()
-                                .bg(palette.border)
-                                .child(
-                                    div()
-                                        .w(relative(pct.clamp(0, 100) as f32 / 100.0))
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(c),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(palette.text_faint)
-                                .child(sub_text),
-                        ),
-                );
-            }
-            card = card.child(q_row);
+            card = card.child(render_model_quota_grid(&bars, palette));
         }
 
         // 底部动作栏：主按钮始终保留「启动 IDE / 重启 IDE」，与「启动 agy」「刷新额度」「接力下一 Pro」并列不互相顶掉
