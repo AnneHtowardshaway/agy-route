@@ -123,15 +123,37 @@ pub fn status_dot(color: Hsla, glow: bool, size_px: f32) -> impl IntoElement {
     dot
 }
 
-/// 账号圆角字母头像（按订阅等级采用差异化柔和渐变；支持 muted 灰度降噪）。
+/// 账号圆角字母头像（按订阅等级采用差异化柔和渐变；支持 muted 灰度降噪与隐私遮蔽）。
 pub fn account_avatar(email: &str, tier: &str, size_px: f32, palette: &Palette) -> impl IntoElement {
-    account_avatar_styled(email, tier, false, size_px, palette)
+    account_avatar_styled_masked(email, tier, false, false, size_px, palette)
+}
+
+/// 支持隐私遮蔽开关的账号头像（开启遮蔽时以 `EyeOff` 图标替代邮箱首两字母，保留套餐渐变视觉层次）。
+pub fn account_avatar_masked(
+    email: &str,
+    tier: &str,
+    masked: bool,
+    size_px: f32,
+    palette: &Palette,
+) -> impl IntoElement {
+    account_avatar_styled_masked(email, tier, false, masked, size_px, palette)
 }
 
 pub fn account_avatar_styled(
     email: &str,
     tier: &str,
     muted: bool,
+    size_px: f32,
+    palette: &Palette,
+) -> impl IntoElement {
+    account_avatar_styled_masked(email, tier, muted, false, size_px, palette)
+}
+
+pub fn account_avatar_styled_masked(
+    email: &str,
+    tier: &str,
+    muted: bool,
+    masked: bool,
     size_px: f32,
     palette: &Palette,
 ) -> impl IntoElement {
@@ -160,18 +182,20 @@ pub fn account_avatar_styled(
         .text_size(px(size_px * 0.35))
         .font_weight(FontWeight::BOLD);
 
-    if muted {
+    let icon_fg = if muted {
         box_el = box_el
             .bg(palette.subtle_bg)
             .border_1()
             .border_color(palette.border)
             .text_color(palette.text_faint);
+        palette.text_faint
     } else {
         match tier {
             "ULTRA" => {
                 box_el = box_el
                     .bg(palette.primary_bg)
                     .text_color(palette.primary_fg);
+                palette.primary_fg
             }
             "PRO" => {
                 box_el = box_el
@@ -179,6 +203,7 @@ pub fn account_avatar_styled(
                     .border_1()
                     .border_color(palette.border_strong)
                     .text_color(palette.text_primary);
+                palette.text_primary
             }
             _ => {
                 box_el = box_el
@@ -186,11 +211,20 @@ pub fn account_avatar_styled(
                     .border_1()
                     .border_color(palette.border)
                     .text_color(palette.text_muted);
+                palette.text_muted
             }
         }
-    }
+    };
 
-    box_el.child(initials)
+    if masked {
+        box_el.child(lucide_icon(
+            CatalogIcon::EyeOff,
+            (size_px * 0.44).max(11.),
+            icon_fg,
+        ))
+    } else {
+        box_el.child(initials)
+    }
 }
 
 /// 订阅等级徽章（极简中性灰黑分层，告别亮蓝/艳紫杂色）。

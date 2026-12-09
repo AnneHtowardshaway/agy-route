@@ -1334,12 +1334,16 @@ pub fn open_url_in_browser(url: &str) -> Result<()> {
     shell_open_target(trimmed).context("打开系统浏览器失败")
 }
 
-/// Windows Job Object 子进程树守卫：将子进程纳入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的作业对象，
-/// 确保显式终止、超时或父进程异常退出时 OS 级瞬间回收整棵进程树（含 `language_server.exe` 与孙子进程），
+/// 跨平台子进程树守卫：
+/// - Windows：将子进程纳入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的作业对象；
+/// - Unix/macOS：通过 `process_group(0)` 为子进程建立独立进程组（PGID = PID），并在终止/Drop 时向 `-pgid` 发送 `SIGKILL`；
+/// 确保显式终止、超时或父进程异常退出时 OS 级瞬间回收整棵进程树（含 `language_server` 与孙子进程），
 /// 杜绝孤儿进程或管道挂死。
 pub struct ProcessTreeGuard {
     #[cfg(windows)]
     handle: isize,
+    #[cfg(unix)]
+    pgid: i32,
 }
 
 impl ProcessTreeGuard {
@@ -1434,7 +1438,16 @@ impl ProcessTreeGuard {
         Some(Self { handle: job })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    pub fn attach(child: &tokio::process::Child) -> Option<Self> {
+        let pid = child.id()?;
+        if pid == 0 || pid > i32::MAX as u32 {
+            return None;
+        }
+        Some(Self { pgid: pid as i32 })
+    }
+
+    #[cfg(not(any(windows, unix)))]
     pub fn attach(_child: &tokio::process::Child) -> Option<Self> {
         None
     }
@@ -1450,8 +1463,28 @@ impl ProcessTreeGuard {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    pub fn terminate(&self) {
+        const SIGKILL: i32 = 9;
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if self.pgid > 0 {
+            unsafe {
+                let _ = kill(-self.pgid, SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
     pub fn terminate(&self) {}
+}
+
+#[cfg(unix)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 
 #[cfg(windows)]

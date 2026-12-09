@@ -107,9 +107,13 @@ pub fn render(
     let current_pick_idx = current_pick.map(|(i, _, _, _)| i);
     let current_account_view = if let Some((idx, acc, min_pct, below_floor)) = current_pick {
         let display_name = if acc.cli_alias.trim().is_empty() {
-            acc.email.clone()
+            ws.display_email(&acc.email)
         } else {
-            format!("{} · {}", acc.cli_alias.trim(), acc.email)
+            format!(
+                "{} · {}",
+                acc.cli_alias.trim(),
+                ws.display_email(&acc.email)
+            )
         };
         let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
         h_flex()
@@ -210,9 +214,13 @@ pub fn render(
             let is_current = current_pick_idx == Some(idx);
             let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
             let label = if acc.cli_alias.trim().is_empty() {
-                acc.email.clone()
+                ws.display_email(&acc.email)
             } else {
-                format!("{} · {}", acc.cli_alias.trim(), acc.email)
+                format!(
+                    "{} · {}",
+                    acc.cli_alias.trim(),
+                    ws.display_email(&acc.email)
+                )
             };
             full_order_list = full_order_list.child(
                 h_flex()
@@ -654,11 +662,7 @@ pub fn render(
         let uptime_s = (now - snap.started_at).max(0);
         let mut backend_chips = h_flex().flex_wrap().gap(px(6.));
         for b in &snap.active_backends {
-            let name = if b.account_alias.is_empty() {
-                b.account_email.as_str()
-            } else {
-                b.account_alias.as_str()
-            };
+            let name = ws.display_short_label(&b.account_alias, &b.account_email);
             backend_chips = backend_chips.child(
                 div()
                     .px(px(7.))
@@ -999,11 +1003,7 @@ pub fn render(
                 .when_some(ws.acp_self_test.clone(), |el, rep| {
                     let ok = rep.ok;
                     let summary = if ok {
-                        let who = if rep.account_alias.is_empty() {
-                            rep.account_email.clone()
-                        } else {
-                            rep.account_alias.clone()
-                        };
+                        let who = ws.display_short_label(&rep.account_alias, &rep.account_email);
                         format!(
                             "通过 ({}ms) · agy v{} · {} · :{} · {} 模型",
                             rep.latency_ms, rep.agy_version, who, rep.proxy_port, rep.models_count

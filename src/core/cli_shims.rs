@@ -57,6 +57,7 @@ const SHIM_EXT: &str = ".cmd";
 #[cfg(not(windows))]
 const SHIM_EXT: &str = "";
 
+#[cfg(not(windows))]
 const MANAGED_POSIX_SHIM_MARKER: &str = "# Managed by agy-route";
 
 #[cfg(windows)]

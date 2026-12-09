@@ -660,6 +660,75 @@ pub fn pick_executable_dialog(title: &str, filter_label: &str, pattern: &str) ->
     }
 }
 
+/// 弹出系统原生文件夹选择对话框，返回选中的目录绝对路径（取消则返回 `None`）。
+pub fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"
+            set promptText to system attribute "AGY_DIALOG_PROMPT"
+            try
+                set pickedFolder to choose folder with prompt promptText
+                return POSIX path of pickedFolder
+            on error
+                return ""
+            end try
+        "#;
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .env("AGY_DIALOG_PROMPT", title)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let selected = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if selected.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(selected))
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = r#"
+            Add-Type -AssemblyName System.Windows.Forms
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = $env:AGY_DIALOG_PROMPT
+            $dlg.ShowNewFolderButton = $true
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+                Write-Output $dlg.SelectedPath
+            }
+        "#;
+        let out = std::process::Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-Sta", "-Command", ps])
+            .env("AGY_DIALOG_PROMPT", title)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(selected))
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = title;
+        None
+    }
+}
+
 #[cfg(windows)]
 mod win_registry {
     use super::*;

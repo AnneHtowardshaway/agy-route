@@ -18,12 +18,14 @@ use crate::core::autoswitch::{AutoSwitchCandidate, AutoSwitchStatus};
 use crate::core::browser::{CamoufoxInstallProgress, normalize_profile_dir_key};
 use crate::core::discovery::DetectedInstall;
 use crate::core::acp_config::AcpConfigStatus;
+use crate::core::gemini_bridge::GeminiBridgeSnapshot;
 use crate::core::mcp_config::McpConfigStatus;
 use crate::core::models::{
     AccountRecord, AcpLiveSessionSnapshot, AcpSelfTestReport, AppSettings, BRIDGE_PORT_MAX,
     BRIDGE_PORT_MIN, BridgeMode, BrowserRegistrySummary, CamoufoxStatus, CliShimStatus, HopStatus,
     ProxyNode, SwitchEvent, SwitchTarget,
 };
+use crate::core::privacy;
 use crate::core::process::{IdeRuntimeStatus, open_url_in_browser};
 use crate::core::switcher::SwitchOptions;
 use crate::daemon::{BackendCmd, BackendEvent, BackendHandle, FullStateSnapshot};
@@ -34,8 +36,8 @@ use crate::ui::widgets::{
     brand_logo, pill_btn_base, pill_track, raised_nav_btn, round_icon_btn_base, status_dot,
 };
 use crate::ui::{
-    accounts_view, acp_view, dashboard_view, events_settings_view, ide_enhance_view, mcp_view,
-    modals, proxies_view, routing_view, theme,
+    accounts_view, acp_view, dashboard_view, events_settings_view, gemini_bridge_view,
+    ide_enhance_view, mcp_view, modals, proxies_view, routing_view, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,7 @@ pub enum NavTab {
     Routing,
     Mcp,
     Acp,
+    GeminiBridge,
     IdeEnhance,
     Cli,
     Settings,
@@ -348,6 +351,8 @@ pub struct Workspace {
     pub rule_domain_input: Entity<InputState>,
     pub rule_domain_draft: String,
     pub onboarding_hop_input: Entity<InputState>,
+    pub gb_pairing_code_input: Entity<InputState>,
+    pub gb_workspace_path_input: Entity<InputState>,
 
     pub accounts: Vec<AccountRecord>,
     pub proxies: Vec<ProxyNode>,
@@ -371,6 +376,7 @@ pub struct Workspace {
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
+    pub gemini_bridge: GeminiBridgeSnapshot,
     pub running_browser_profiles: HashSet<String>,
     pub existing_browser_profiles: HashSet<String>,
     pub camoufox_install: Option<CamoufoxInstallProgress>,
@@ -436,6 +442,14 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("填端口号或地址，如 7890 / 127.0.0.1:10808（留空为直连）")
         });
+        let gb_pairing_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("粘贴隔离浏览器 Gemini 网页弹出的首次配对码（配对后自动点亮灵动岛）")
+        });
+        let gb_workspace_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("输入允许 Gemini 受控读写的本地目录（如 ~/Code/my-demo），或点击右上角选择文件夹")
+        });
         let sub_onboarding_hop =
             cx.subscribe(&onboarding_hop_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -475,6 +489,8 @@ impl Workspace {
             rule_domain_input,
             rule_domain_draft: String::new(),
             onboarding_hop_input,
+            gb_pairing_code_input,
+            gb_workspace_path_input,
             accounts: Vec::new(),
             proxies: Vec::new(),
             bridges: Vec::new(),
@@ -505,6 +521,7 @@ impl Workspace {
             },
             browser_registry: BrowserRegistrySummary::default(),
             camoufox: CamoufoxStatus::default(),
+            gemini_bridge: GeminiBridgeSnapshot::default(),
             running_browser_profiles: HashSet::new(),
             existing_browser_profiles: HashSet::new(),
             camoufox_install: None,
@@ -699,7 +716,11 @@ impl Workspace {
                     if ticks % 16 == 0
                         && matches!(
                             ws.tab,
-                            NavTab::Dashboard | NavTab::Proxies | NavTab::Acp | NavTab::Events
+                            NavTab::Dashboard
+                                | NavTab::Proxies
+                                | NavTab::Acp
+                                | NavTab::GeminiBridge
+                                | NavTab::Events
                         )
                         && ws.backend.is_some()
                     {
@@ -747,6 +768,7 @@ impl Workspace {
                 ide_runtime,
                 running_browser_profiles,
                 acp_live_sessions,
+                gemini_bridge,
             } => {
                 self.bridges = bridges;
                 self.ide_router = ide_router;
@@ -756,6 +778,7 @@ impl Workspace {
                 self.ide_runtime = ide_runtime;
                 self.running_browser_profiles = running_browser_profiles;
                 self.acp_live_sessions = acp_live_sessions;
+                self.gemini_bridge = gemini_bridge;
             }
             BackendEvent::AcpSelfTestDone(report) => {
                 self.acp_self_testing = false;
@@ -892,6 +915,7 @@ impl Workspace {
         self.hop_status = snap.hop_status;
         self.browser_registry = snap.browser_registry;
         self.camoufox = snap.camoufox;
+        self.gemini_bridge = snap.gemini_bridge;
         self.running_browser_profiles = snap.running_browser_profiles;
         self.existing_browser_profiles = self
             .accounts
@@ -957,6 +981,90 @@ impl Workspace {
 
     pub fn is_dark(&self) -> bool {
         self.settings.theme.eq_ignore_ascii_case("dark")
+    }
+
+    /// 是否已开启账号一键遮蔽（隐私模式）。
+    pub fn is_privacy_masked(&self) -> bool {
+        self.settings.privacy_mask_accounts
+    }
+
+    /// 一键切换账号隐私遮蔽状态并轻量持久化至本地 SQLite。
+    pub fn toggle_privacy_mask(&mut self, cx: &mut Context<Self>) {
+        let next = !self.settings.privacy_mask_accounts;
+        self.settings.privacy_mask_accounts = next;
+        let shortcut_hint = if cfg!(target_os = "macos") {
+            "⌘⇧M"
+        } else {
+            "Ctrl+Shift+M"
+        };
+        self.set_toast(
+            ToastKind::Ok,
+            if next {
+                format!("已开启账号一键遮蔽（快捷键 {shortcut_hint}）")
+            } else {
+                "已关闭账号遮蔽，恢复明文显示".to_string()
+            },
+        );
+        self.send_cmd(BackendCmd::SetPrivacyMask(next));
+        cx.notify();
+    }
+
+    /// 按当前隐私遮蔽状态格式化账号邮箱。
+    pub fn display_email(&self, email: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_email(email)
+        } else {
+            email.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态格式化紧凑短标签（优先短别名，未设别名回退邮箱前缀时自动脱敏）。
+    pub fn display_short_label(&self, cli_alias: &str, email: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_short_label(cli_alias, email)
+        } else {
+            let alias = cli_alias.trim();
+            if !alias.is_empty() {
+                alias.to_string()
+            } else {
+                email
+                    .split('@')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(email)
+                    .to_string()
+            }
+        }
+    }
+
+    /// 按当前隐私遮蔽状态对日志/Toast 等可读正文中的内嵌邮箱自动脱敏。
+    pub fn display_text_redacted(&self, text: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_emails_in_text(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态脱敏 Project ID / 设备指纹 UUID。
+    pub fn display_sensitive_id(&self, raw: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_sensitive_id(raw)
+        } else {
+            raw.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态格式化账号备注胶囊。
+    pub fn display_account_notes(&self, notes: &str) -> String {
+        let trimmed = notes.trim();
+        if trimmed.is_empty() {
+            String::new()
+        } else if self.is_privacy_masked() {
+            "••••••".to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 
     pub fn is_account_browser_running(&self, acc: &AccountRecord) -> bool {
@@ -1324,7 +1432,7 @@ impl Workspace {
             self.ide_switch_confirm = Some((account_id, Instant::now()));
             self.set_toast(
                 ToastKind::Ok,
-                "再次点击确认切换并重启 Antigravity IDE（5 秒内有效）",
+                "再次点击确认切换并重启 Antigravity（5 秒内有效）",
             );
             cx.notify();
         }
@@ -1707,7 +1815,7 @@ impl Workspace {
         if matches!(tab, NavTab::IdeEnhance | NavTab::Cli) {
             self.last_client_tab = tab;
         }
-        if matches!(tab, NavTab::Acp | NavTab::Mcp) {
+        if matches!(tab, NavTab::Acp | NavTab::Mcp | NavTab::GeminiBridge) {
             self.last_protocol_tab = tab;
         }
         if self.tab != tab {
@@ -2343,13 +2451,15 @@ impl Workspace {
 
         let this_brand = this.clone();
         let this_route_pill = this.clone();
+        let this_privacy = this.clone();
         let this_events_btn = this.clone();
         let this_settings_btn = this.clone();
         let this_theme = this.clone();
+        let privacy_masked = self.is_privacy_masked();
 
         let in_network = matches!(self.tab, NavTab::Proxies | NavTab::Routing);
         let in_client = matches!(self.tab, NavTab::IdeEnhance | NavTab::Cli);
-        let in_protocols = matches!(self.tab, NavTab::Acp | NavTab::Mcp);
+        let in_protocols = matches!(self.tab, NavTab::Acp | NavTab::Mcp | NavTab::GeminiBridge);
         let in_settings = self.tab == NavTab::Settings;
         let in_events = self.tab == NavTab::Events;
 
@@ -2426,10 +2536,10 @@ impl Workspace {
                     ),
             );
 
-        // 三段式右区（flex_1 靠右，保底最小宽度确保日志/设置/主题图标绝不裁切）
+        // 三段式右区（flex_1 靠右，保底最小宽度确保隐私/日志/设置/主题图标绝不裁切）
         let mut right = h_flex()
             .flex_1()
-            .min_w(px(210.))
+            .min_w(px(244.))
             .justify_end()
             .items_center()
             .gap(px(7.));
@@ -2456,7 +2566,32 @@ impl Workspace {
                 .child(format!(":{}", self.ide_router.port)),
         );
 
-        // 右置图标 1：日志（再次点击关闭并返回原主页）
+        // 右置图标 1：账号一键遮蔽（隐私模式，Ctrl/Cmd+Shift+M）
+        right = right.child(
+            round_icon_btn_base(privacy_masked, palette)
+                .id("btn-toggle-privacy-mask")
+                .test_support()
+                .on_click(move |_, _, cx| {
+                    let _ = this_privacy.update(cx, |w, cx| {
+                        w.toggle_privacy_mask(cx);
+                    });
+                })
+                .child(lucide_icon(
+                    if privacy_masked {
+                        CatalogIcon::EyeOff
+                    } else {
+                        CatalogIcon::Eye
+                    },
+                    15.,
+                    if privacy_masked {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    },
+                )),
+        );
+
+        // 右置图标 2：日志（再次点击关闭并返回原主页）
         right = right.child(
             round_icon_btn_base(in_events, palette)
                 .id("nav-events")
@@ -2482,7 +2617,7 @@ impl Workspace {
                 )),
         );
 
-        // 右置图标 2：设置（再次点击关闭并返回原主页）
+        // 右置图标 3：设置（再次点击关闭并返回原主页）
         right = right.child(
             round_icon_btn_base(in_settings, palette)
                 .id("nav-settings")
@@ -2508,7 +2643,7 @@ impl Workspace {
                 )),
         );
 
-        // 右置图标 3：昼夜主题切换
+        // 右置图标 4：昼夜主题切换
         right = right.child(
             round_icon_btn_base(false, palette)
                 .id("btn-toggle-theme")
@@ -2819,6 +2954,7 @@ impl Render for Workspace {
                 .child(sub_tab_bar(&[
                     ("sub-proto-acp", "ACP", NavTab::Acp),
                     ("sub-proto-mcp", "MCP", NavTab::Mcp),
+                    ("nav-gemini-bridge", "Web 桥接", NavTab::GeminiBridge),
                 ]))
                 .child(div().flex_1().min_h_0().child(acp_view::render(self, &this, &palette)))
                 .into_any_element(),
@@ -2829,8 +2965,25 @@ impl Render for Workspace {
                 .child(sub_tab_bar(&[
                     ("sub-proto-acp", "ACP", NavTab::Acp),
                     ("sub-proto-mcp", "MCP", NavTab::Mcp),
+                    ("nav-gemini-bridge", "Web 桥接", NavTab::GeminiBridge),
                 ]))
                 .child(div().flex_1().min_h_0().child(mcp_view::render(self, &this, &palette)))
+                .into_any_element(),
+            NavTab::GeminiBridge => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(12.))
+                .child(sub_tab_bar(&[
+                    ("sub-proto-acp", "ACP", NavTab::Acp),
+                    ("sub-proto-mcp", "MCP", NavTab::Mcp),
+                    ("nav-gemini-bridge", "Web 桥接", NavTab::GeminiBridge),
+                ]))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(gemini_bridge_view::render(self, &this, &palette)),
+                )
                 .into_any_element(),
             NavTab::IdeEnhance => v_flex()
                 .size_full()
@@ -2918,7 +3071,7 @@ impl Render for Workspace {
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
-                        .child(t.text.clone()),
+                        .child(self.display_text_redacted(&t.text)),
                 )
                 .child(lucide_icon(CatalogIcon::X, 12., fg.opacity(0.65)))
         });
@@ -2942,6 +3095,16 @@ impl Render for Workspace {
                 if event.keystroke.key.eq_ignore_ascii_case("escape")
                     && this.dismiss_top_overlay(cx)
                 {
+                    cx.stop_propagation();
+                    return;
+                }
+                let mods = &event.keystroke.modifiers;
+                if mods.secondary()
+                    && mods.shift
+                    && !mods.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("m")
+                {
+                    this.toggle_privacy_mask(cx);
                     cx.stop_propagation();
                 }
             }))

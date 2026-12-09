@@ -10,8 +10,8 @@ use crate::bridge::{BridgeManager, detect_local_proxy_candidates};
 use crate::cli_style::{ColumnSpec, Table, Theme, format_bytes, pad_right_visible, truncate_plain};
 use crate::core::autostart::autostart_status;
 use crate::core::browser::{
-    APPEAL_URL, detect_camoufox, install_camoufox_from_github, list_running_browser_profiles,
-    sync_browser_profiles_from_registry,
+    APPEAL_URL, detect_camoufox, install_camoufox_from_github, launch_account_browser_with_addons,
+    list_running_browser_profiles, sync_browser_profiles_from_registry,
 };
 use crate::core::cli_shims::{
     clean_legacy_ps_profile_agy_wrapper, inspect_cli_shim_status, install_cli_shims,
@@ -19,6 +19,10 @@ use crate::core::cli_shims::{
 };
 use crate::core::discovery::detect_antigravity;
 use crate::core::fingerprint::restore_baseline;
+use crate::core::gemini_bridge::{
+    GeminiBridgeSupervisor, add_bridge_workspace, approve_pairing_code, detect_firefox_addon_dir,
+    install_or_repair_components, remove_bridge_workspace,
+};
 use crate::core::ide_ui::{dispose_page_overlay_surfaces, probe_and_inject_once_cli};
 use crate::core::importer::{
     commit_imported_accounts, detect_cockpit_tools_accounts_dir, ensure_non_empty_import,
@@ -26,7 +30,7 @@ use crate::core::importer::{
     parse_accounts_from_path_report,
 };
 use crate::core::keyring_win::capture_current_keyring_account;
-use crate::core::models::{AppSettings, BridgeMode, SwitchTarget};
+use crate::core::models::{AppSettings, BridgeMode, GEMINI_WEB_APP_URL, SwitchTarget};
 use crate::core::process::{
     exec_agy_inline, format_powershell_env_snippet, format_shell_env_snippet, ide_shortcut_path,
     ide_start_menu_shortcut_path, inspect_ide_runtime, install_ide_shortcut,
@@ -133,6 +137,7 @@ async fn dispatch_cli(sub: &str, rest: &[String]) -> Result<i32> {
         "oauth-exchange" => cmd_oauth_exchange(rest).await,
         "add-rt" => cmd_add_rt(rest).await,
         "browser" => cmd_browser(rest).await,
+        "bridge" | "gemini-bridge" => cmd_gemini_bridge(rest).await,
         "proxy" => cmd_proxy(rest).await,
         "import" => cmd_import(rest),
         "capture" => cmd_capture(),
@@ -177,15 +182,15 @@ fn print_help() {
             ],
         ),
         (
-            "IDE 免 TUN 托管",
+            "Antigravity 免 TUN 托管",
             &[
-                ("launch-ide [目录/参数...]", "确保 18921 动态路由在线并免 TUN 启动 IDE"),
+                ("launch-ide [目录/参数...]", "确保 18921 动态路由在线并免 TUN 启动 Antigravity"),
                 ("ide status [--json]", "查看 18921 动态路由、流量统计与自动换号状态"),
                 ("ide doctor [--json]", "跨机器环境体检（客户端路径、托管、端口、快捷方式）"),
                 ("ide next [--group ...] [--dry-run]", "智能推荐或一键切换至最佳下一 Pro 号并重启"),
-                ("ide takeover", "一键托管重启（关闭未托管 IDE 并经 18921 隔离重启）"),
+                ("ide takeover", "一键托管重启（关闭未托管 Antigravity 并经 18921 隔离重启）"),
                 ("ide shortcut <install|remove|status>", "安装/移除桌面与开始菜单「Antigravity (免TUN)」快捷方式"),
-                ("ide overlay <inject|dispose>", "手动注入或卸载纯 Rust 原生 IDE 增强面板"),
+                ("ide overlay <inject|dispose>", "手动注入或卸载纯 Rust 原生 Antigravity 增强面板"),
             ],
         ),
         (
@@ -219,6 +224,18 @@ fn print_help() {
                 ("browser verify / appeal <序号|邮箱>", "一键同出口打开最新验证链接或官方申诉页"),
                 ("browser bind <序号|邮箱> <目录|none>", "手动绑定或解绑账号的 Camoufox Profile 目录"),
                 ("browser sync-profiles [路径]", "从台账按邮箱（含 Gmail 归一化）批量认领存量 Profile"),
+            ],
+        ),
+        (
+            "Gemini Bridge Web 隔离桥接",
+            &[
+                ("bridge status [--json]", "查看四大隔离组件、隧道端点与受控项目目录状态"),
+                ("bridge open <序号|邮箱>", "经账号专属出口拉起预装 Bridge 扩展的隔离 Camoufox"),
+                ("bridge tunnel", "前台启动受管 Gemini Bridge 服务与 Cloudflare 隧道"),
+                ("bridge approve <配对码>", "批准隔离浏览器中弹出的 Gemini MCP 配对码"),
+                ("bridge add-project <目录> [--default]", "登记允许 Gemini Bridge 受控访问的本地项目目录"),
+                ("bridge remove-project <项目ID>", "移除已登记的本地项目目录"),
+                ("bridge install", "一键自动安装或修复 Gemini Bridge / 扩展 / cloudflared"),
             ],
         ),
         (
@@ -717,14 +734,14 @@ pub fn ensure_daemon_and_launch_ide_with_args(
     if status == 200 && v["ok"].as_bool() == Some(true) {
         Ok(v["message"]
             .as_str()
-            .unwrap_or("已免 TUN 拉起 Antigravity IDE")
+            .unwrap_or("已免 TUN 拉起 Antigravity")
             .to_string())
     } else {
         bail!(
             "{}",
             v["error"]
                 .as_str()
-                .unwrap_or("免 TUN 启动 Antigravity IDE 失败")
+                .unwrap_or("免 TUN 启动 Antigravity 失败")
         )
     }
 }
@@ -1595,14 +1612,14 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
                 let ide_running = v["ide_running"].as_bool().unwrap_or(false);
                 let shortcut_ok = v["shortcut_installed"].as_bool().unwrap_or(false);
 
-                theme.print_header("IDE 免 TUN 动态路由状态", Some(&format!("control :{}", settings.control_port)));
+                theme.print_header("Antigravity 免 TUN 动态路由状态", Some(&format!("control :{}", settings.control_port)));
 
                 theme.print_section("守护与路由");
                 theme.print_kv(
                     "后台守护",
                     14,
                     &format!(
-                        "{}  ·  IDE {}  ·  快捷方式 {}",
+                        "{}  ·  Antigravity {}  ·  快捷方式 {}",
                         theme.ok_badge("在线"),
                         if ide_running {
                             theme.green("运行中")
@@ -1752,10 +1769,10 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
                     );
                     return Ok(0);
                 }
-                theme.print_header("IDE 免 TUN 动态路由状态", None);
+                theme.print_header("Antigravity 免 TUN 动态路由状态", None);
                 println!(
                     "  {}",
-                    theme.warn_line("后台守护未运行（执行 `agy-route-cli launch-ide` 可自动拉起托盘并免 TUN 启动 IDE）")
+                    theme.warn_line("后台守护未运行（执行 `agy-route-cli launch-ide` 可自动拉起托盘并免 TUN 启动 Antigravity）")
                 );
                 theme.print_kv("当前 Keyring", 14, active_email.as_deref().unwrap_or("未登录"));
                 theme.print_kv(
@@ -1842,7 +1859,7 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
             let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             if status == 200 && v["ok"].as_bool() == Some(true) {
                 println!(
-                    "[agy-route] 已智能接力切换至 {} ({}) | 动态路由 127.0.0.1:{} | 已免 TUN 重启 IDE",
+                    "[agy-route] 已智能接力切换至 {} ({}) | 动态路由 127.0.0.1:{} | 已免 TUN 重启 Antigravity",
                     v["email"].as_str().unwrap_or("-"),
                     v["proxy_name"].as_str().unwrap_or("-"),
                     v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64)
@@ -1938,9 +1955,14 @@ async fn cmd_use(rest: &[String]) -> Result<i32> {
             35,
         )?;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let target_label = if target == SwitchTarget::Ide {
+            "Antigravity IDE"
+        } else {
+            "Antigravity"
+        };
         if status == 200 && v["ok"].as_bool() == Some(true) {
             println!(
-                "[agy-route] 已切换 IDE -> {} ({}) | 动态路由 http://127.0.0.1:{} | scope_cleared={} | app_storage_synced={}",
+                "[agy-route] 已切换 {target_label} -> {} ({}) | 动态路由 http://127.0.0.1:{} | scope_cleared={} | app_storage_synced={}",
                 v["email"].as_str().unwrap_or("-"),
                 v["proxy_name"].as_str().unwrap_or("-"),
                 v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64),
@@ -1951,7 +1973,9 @@ async fn cmd_use(rest: &[String]) -> Result<i32> {
         } else {
             bail!(
                 "{}",
-                v["error"].as_str().unwrap_or("委托守护切换 IDE 失败")
+                v["error"]
+                    .as_str()
+                    .unwrap_or("委托守护切换 Antigravity 失败")
             );
         }
     }
@@ -2971,5 +2995,243 @@ fn cmd_acp_config(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         other => bail!("未知 acp-config 子命令: {other}（支持 status | install | uninstall）"),
+    }
+}
+
+async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+
+    match sub {
+        "status" => {
+            let json_mode = has_flag(args, "--json");
+            let cfx = detect_camoufox(&settings, store.data_dir());
+            let sup = GeminiBridgeSupervisor::new();
+            let snap = sup.snapshot(store.data_dir()).await;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "camoufox_available": cfx.available,
+                        "camoufox_executable": cfx.executable,
+                        "camoufox_version": cfx.version,
+                        "bridge": snap,
+                    }))?
+                );
+                return Ok(0);
+            }
+            let theme = Theme::stdout();
+            theme.print_header("Gemini Bridge · Camoufox 物理隔离工作台", None);
+            theme.print_kv(
+                "Camoufox 内核",
+                16,
+                &if cfx.available {
+                    format!(
+                        "{} {}",
+                        theme.ok_badge("已就绪"),
+                        theme.dim(&format!("({})", cfx.executable.as_deref().unwrap_or("-")))
+                    )
+                } else {
+                    theme.warn_badge("未安装（可执行 `agy-route-cli browser install`）")
+                },
+            );
+            theme.print_kv(
+                "Bridge 本机服务",
+                16,
+                &if snap.cli_available {
+                    format!(
+                        "{} {}",
+                        theme.ok_badge("已安装"),
+                        theme.dim(&format!("({})", snap.cli_path.as_deref().unwrap_or("-")))
+                    )
+                } else {
+                    theme.warn_badge("未安装（可执行 `agy-route-cli bridge install`）")
+                },
+            );
+            theme.print_kv(
+                "Firefox 隔离扩展",
+                16,
+                &if snap.addon_available && snap.native_manifest_installed {
+                    format!(
+                        "{} {}",
+                        theme.ok_badge("已就绪 + NativeHost 已注册"),
+                        theme.dim(&format!("({})", snap.addon_dir.as_deref().unwrap_or("-")))
+                    )
+                } else {
+                    theme.warn_badge("缺失扩展或 NativeHost（可执行 `agy-route-cli bridge install`）")
+                },
+            );
+            theme.print_kv(
+                "Cloudflared",
+                16,
+                &if snap.cloudflared_available {
+                    format!(
+                        "{} {}",
+                        theme.ok_badge("已就绪"),
+                        theme.dim(&format!("({})", snap.cloudflared_path.as_deref().unwrap_or("-")))
+                    )
+                } else {
+                    theme.warn_badge("未安装（可执行 `agy-route-cli bridge install`）")
+                },
+            );
+            theme.print_kv(
+                "在线隧道状态",
+                16,
+                &if snap.service_running {
+                    format!(
+                        "{} 127.0.0.1:{} · 已配对 {} · 待审批 {}",
+                        theme.ok_badge("运行中"),
+                        snap.active_port.unwrap_or(settings.gemini_bridge_port),
+                        snap.paired_connections,
+                        snap.pending_approvals
+                    )
+                } else {
+                    theme.dim("未启动（可在 agy-route「Web 桥接」页一键启动或运行 `agy-route-cli bridge tunnel`）")
+                },
+            );
+            if let Some(ref mcp) = snap.mcp_endpoint {
+                theme.print_kv("公网 MCP 地址", 16, &theme.cyan(mcp));
+            }
+            theme.print_section("已登记受控项目目录");
+            if snap.workspaces.is_empty() {
+                println!("  {}", theme.dim("（暂无已登记目录，运行 `agy-route-cli bridge add-project <路径>` 添加）"));
+            } else {
+                for item in &snap.workspaces {
+                    let badge = if item.is_default {
+                        format!(" {}", theme.cyan("[默认]"))
+                    } else {
+                        String::new()
+                    };
+                    println!("  • {}{}  {}", theme.bold(&item.id), badge, theme.dim(&item.path));
+                }
+            }
+            println!();
+            Ok(0)
+        }
+        "install" => {
+            let hop = settings.default_local_hop.trim();
+            let proxy_opt = if hop.is_empty() { None } else { Some(hop) };
+            let msg = install_or_repair_components(store.data_dir(), proxy_opt).await?;
+            notify_gui_reload(&store);
+            println!("{msg}");
+            Ok(0)
+        }
+        "approve" => {
+            let code = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: agy-route-cli bridge approve <配对码>"))?;
+            let msg = approve_pairing_code(store.data_dir(), code).await?;
+            notify_gui_reload(&store);
+            println!("{msg}");
+            Ok(0)
+        }
+        "add-project" => {
+            let mut make_default = false;
+            let mut custom_name: Option<String> = None;
+            let mut folder_arg: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--default" => make_default = true,
+                    "--name" => {
+                        i += 1;
+                        custom_name = args.get(i).cloned();
+                    }
+                    other if !other.starts_with('-') && folder_arg.is_none() => {
+                        folder_arg = Some(other.to_string());
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let dir = folder_arg.ok_or_else(|| {
+                anyhow!("用法: agy-route-cli bridge add-project <目录> [--name <ID>] [--default]")
+            })?;
+            let msg = add_bridge_workspace(
+                store.data_dir(),
+                &PathBuf::from(dir),
+                custom_name.as_deref(),
+                make_default,
+            )
+            .await?;
+            notify_gui_reload(&store);
+            println!("{msg}");
+            Ok(0)
+        }
+        "remove-project" => {
+            let pid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: agy-route-cli bridge remove-project <项目ID>"))?;
+            let msg = remove_bridge_workspace(store.data_dir(), pid).await?;
+            notify_gui_reload(&store);
+            println!("{msg}");
+            Ok(0)
+        }
+        "open" => {
+            let query = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: agy-route-cli bridge open <序号|邮箱>"))?;
+            let addon_dir = detect_firefox_addon_dir(store.data_dir()).ok_or_else(|| {
+                anyhow!("未找到 Gemini Bridge Firefox 扩展（请先运行 `agy-route-cli bridge install`）")
+            })?;
+            let acc = resolve_account_query(&store, query)?;
+            let proxy = resolve_bound_proxy(&store, &acc)?;
+            let eff_port = proxy.effective_port();
+            let port_alive = crate::bridge::check_local_port_open("127.0.0.1", eff_port, 150)
+                .await
+                .is_some();
+            if !port_alive {
+                bail!(
+                    "账号 {} 绑定的代理端口 127.0.0.1:{eff_port} ({}) 当前未监听（Fail-Closed）。请先启动 agy-route 守护代理出口后再打开",
+                    acc.email,
+                    proxy.name
+                );
+            }
+            crate::bridge::probe::preflight_google_api_via_port(
+                eff_port,
+                crate::bridge::probe::DEFAULT_PREFLIGHT_TIMEOUT_SECS,
+            )
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "已拦截打开隔离窗口：出口「{}」(127.0.0.1:{eff_port}) Google TLS 预检失败（{e}）",
+                    proxy.name
+                )
+            })?;
+            let outcome = launch_account_browser_with_addons(
+                &store,
+                &settings,
+                &acc,
+                &proxy,
+                eff_port,
+                Some(GEMINI_WEB_APP_URL),
+                std::slice::from_ref(&addon_dir),
+            )?;
+            notify_gui_reload(&store);
+            println!(
+                "[Gemini Bridge 隔离窗口就绪] {} -> 127.0.0.1:{} ({}) | 扩展已挂载 | Profile: {}",
+                acc.email,
+                outcome.local_port,
+                proxy.name,
+                outcome.profile_dir.display()
+            );
+            Ok(0)
+        }
+        "tunnel" => {
+            let sup = GeminiBridgeSupervisor::new();
+            let hop = settings.default_local_hop.trim();
+            let proxy_opt = if hop.is_empty() { None } else { Some(hop) };
+            let msg = sup.start(store.data_dir(), &settings, proxy_opt).await?;
+            println!("{msg}");
+            println!("按 Ctrl+C 停止受管隧道服务…");
+            let _ = tokio::signal::ctrl_c().await;
+            sup.stop().await;
+            println!("已优雅停止 Gemini Bridge 隧道服务。");
+            Ok(0)
+        }
+        other => bail!(
+            "未知 bridge 子命令: {other}（支持 status / open / tunnel / approve / add-project / remove-project / install）"
+        ),
     }
 }

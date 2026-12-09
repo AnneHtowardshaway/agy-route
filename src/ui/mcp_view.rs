@@ -93,9 +93,13 @@ pub fn render(
     let current_pick_idx = current_pick.map(|(i, _, _, _)| i);
     let current_account_view = if let Some((idx, acc, min_pct, below_floor)) = current_pick {
         let display_name = if acc.cli_alias.trim().is_empty() {
-            acc.email.clone()
+            ws.display_email(&acc.email)
         } else {
-            format!("{} · {}", acc.cli_alias.trim(), acc.email)
+            format!(
+                "{} · {}",
+                acc.cli_alias.trim(),
+                ws.display_email(&acc.email)
+            )
         };
         let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
         h_flex()
@@ -195,9 +199,13 @@ pub fn render(
             let is_current = current_pick_idx == Some(idx);
             let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
             let label = if acc.cli_alias.trim().is_empty() {
-                acc.email.clone()
+                ws.display_email(&acc.email)
             } else {
-                format!("{} · {}", acc.cli_alias.trim(), acc.email)
+                format!(
+                    "{} · {}",
+                    acc.cli_alias.trim(),
+                    ws.display_email(&acc.email)
+                )
             };
             full_order_list = full_order_list.child(
                 h_flex()

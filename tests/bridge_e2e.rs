@@ -939,3 +939,194 @@ async fn ide_split_router_three_way_direct_and_hop_overrides_live_tcp() {
 
     mgr.stop_all().await;
 }
+
+/// 端到端预检门禁测试：验证经动态路由端口 (:18921 机制) 执行 Google API 预检时，
+/// 对已关闭上游与 TLS 挂死黑洞上游稳定 Fail-Closed 拦截，对返回 HTTP 401 的可达上游判定健康。
+#[tokio::test]
+async fn ide_router_preflight_blocks_dead_or_blackhole_and_allows_reachable_upstream() {
+    use agy_route::bridge::probe::{preflight_google_api_via_port, preflight_url_via_port};
+    use std::time::Duration;
+
+    let mgr = BridgeManager::new();
+    let router_port = mgr.ensure_ide_router_running(0).await.unwrap();
+
+    // 1. 绑定一个未监听的坏上游端口 -> 预检必须快速拦截
+    let dead_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_srv.local_addr().unwrap().port();
+    drop(dead_srv);
+    mgr.set_ide_route(
+        "a-dead",
+        "dead@gmail.com",
+        make_test_node("p-dead", "dead-us", dead_port),
+    )
+    .await
+    .unwrap();
+    let dead_res = preflight_google_api_via_port(router_port, 2).await;
+    assert!(dead_res.is_err(), "dead upstream must be blocked by preflight");
+
+    // 1.1 验证 preflight_proxy_node_google_api 在节点端口未监听时，报错明确点名节点名称与端口号
+    let mut named_dead = make_test_node("p-named-dead", "账号01-美国", dead_port);
+    named_dead.local_port = dead_port;
+    let named_err = agy_route::bridge::probe::preflight_proxy_node_google_api(&named_dead, 2)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        named_err.contains("账号01-美国") && named_err.contains(&format!(":{dead_port}")),
+        "preflight error should mention node name and port, got: {named_err}"
+    );
+
+    // 2. 绑定一个模拟上游：完成 SOCKS5 握手但永不返回 TLS 响应（模拟 FlClash 故障节点 TLS 挂死）
+    let blackhole_socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let blackhole_port = blackhole_socks.local_addr().unwrap().port();
+    let bh_task = tokio::spawn(async move {
+        if let Ok((mut c, _)) = blackhole_socks.accept().await {
+            let mut hdr = [0u8; 2];
+            if c.read_exact(&mut hdr).await.is_ok() {
+                let mut m = vec![0u8; hdr[1] as usize];
+                let _ = c.read_exact(&mut m).await;
+                let _ = c.write_all(&[0x05, 0x00]).await;
+                let mut req = [0u8; 4];
+                if c.read_exact(&mut req).await.is_ok() {
+                    if req[3] == 0x03 {
+                        let mut l = [0u8; 1];
+                        let _ = c.read_exact(&mut l).await;
+                        let mut d = vec![0u8; l[0] as usize];
+                        let _ = c.read_exact(&mut d).await;
+                    } else if req[3] == 0x01 {
+                        let mut ip = [0u8; 4];
+                        let _ = c.read_exact(&mut ip).await;
+                    }
+                    let mut p = [0u8; 2];
+                    let _ = c.read_exact(&mut p).await;
+                    let _ = c
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    // 建好隧道后挂起不回复任何 TLS ServerHello
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
+        }
+    });
+    mgr.set_ide_route(
+        "a-bh",
+        "bh@gmail.com",
+        make_test_node("p-bh", "blackhole-us", blackhole_port),
+    )
+    .await
+    .unwrap();
+    let start = std::time::Instant::now();
+    let bh_res = preflight_google_api_via_port(router_port, 1).await;
+    bh_task.abort();
+    assert!(bh_res.is_err(), "blackhole TLS hang must be blocked by preflight");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "blackhole preflight must time out within bounded window"
+    );
+
+    // 3. 绑定一个可达上游：对 Google API 路径返回 HTTP 401 -> 预检必须放行
+    let ok_socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ok_port = ok_socks.local_addr().unwrap().port();
+    let ok_task = tokio::spawn(async move {
+        if let Ok((mut c, _)) = ok_socks.accept().await {
+            let mut hdr = [0u8; 2];
+            if c.read_exact(&mut hdr).await.is_ok() {
+                let mut m = vec![0u8; hdr[1] as usize];
+                let _ = c.read_exact(&mut m).await;
+                let _ = c.write_all(&[0x05, 0x00]).await;
+                let mut req = [0u8; 4];
+                if c.read_exact(&mut req).await.is_ok() {
+                    if req[3] == 0x03 {
+                        let mut l = [0u8; 1];
+                        let _ = c.read_exact(&mut l).await;
+                        let mut d = vec![0u8; l[0] as usize];
+                        let _ = c.read_exact(&mut d).await;
+                    } else if req[3] == 0x01 {
+                        let mut ip = [0u8; 4];
+                        let _ = c.read_exact(&mut ip).await;
+                    }
+                    let mut p = [0u8; 2];
+                    let _ = c.read_exact(&mut p).await;
+                    let _ = c
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    let mut http_req = [0u8; 1024];
+                    let _ = c.read(&mut http_req).await;
+                    let _ = c
+                        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            }
+        }
+    });
+    mgr.set_ide_route(
+        "a-ok",
+        "ok@gmail.com",
+        make_test_node("p-ok", "healthy-us", ok_port),
+    )
+    .await
+    .unwrap();
+    let ok_res = preflight_url_via_port(
+        router_port,
+        "http://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+        3,
+    )
+    .await;
+    let _ = ok_task.await;
+    assert!(
+        ok_res.is_ok(),
+        "reachable upstream returning 401 must pass preflight, got: {ok_res:?}"
+    );
+
+    mgr.stop_all().await;
+}
+
+/// 验证预检状态落库：失败写入 last_error 且保留历史出口 IP/送中标记，恢复通过后自动清除 last_error。
+#[test]
+fn store_preflight_status_preserves_egress_ip_and_clears_error_on_recovery() {
+    use agy_route::core::storage::Store;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "agy-route-preflight-store-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let store = Store::open_in(&tmp_dir).unwrap();
+    let mut node = make_test_node("p-store", "账号01-美国", 10801);
+    node.local_port = 10901;
+    node.last_egress_ip = Some("198.51.100.7".into());
+    node.hk_redirected = Some(false);
+    store.upsert_proxy(&node).unwrap();
+
+    store
+        .update_proxy_preflight_status("p-store", None, Some("Google API 预检失败: timeout"), 1770000200)
+        .unwrap();
+    let after_err = store.get_proxy("p-store").unwrap().unwrap();
+    assert_eq!(after_err.last_error.as_deref(), Some("Google API 预检失败: timeout"));
+    assert_eq!(after_err.last_latency_ms, None);
+    assert_eq!(after_err.last_checked_at, Some(1770000200));
+    assert_eq!(after_err.last_egress_ip.as_deref(), Some("198.51.100.7"));
+    assert_eq!(after_err.hk_redirected, Some(false));
+
+    store
+        .update_proxy_preflight_status("p-store", Some(312), None, 1770000300)
+        .unwrap();
+    let after_ok = store.get_proxy("p-store").unwrap().unwrap();
+    assert_eq!(after_ok.last_error, None);
+    assert_eq!(after_ok.last_latency_ms, Some(312));
+    assert_eq!(after_ok.last_checked_at, Some(1770000300));
+    assert_eq!(after_ok.last_egress_ip.as_deref(), Some("198.51.100.7"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// 可选本机真端口只读冒烟测试（默认 ignored，不干扰离线/CI `cargo test`）。
+#[tokio::test]
+#[ignore = "requires live local proxy ports 10901/10902/18921"]
+async fn live_local_ports_preflight_smoke() {
+    use agy_route::bridge::probe::{DEFAULT_PREFLIGHT_TIMEOUT_SECS, preflight_google_api_via_port};
+
+    for port in [10901u16, 10902, 18921] {
+        let res = preflight_google_api_via_port(port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await;
+        println!("[live-preflight] 127.0.0.1:{port} => {res:?}");
+    }
+}

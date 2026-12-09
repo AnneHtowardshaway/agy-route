@@ -11,7 +11,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::bridge::listener::{BridgeStatusSnapshot, IdeRouterSnapshot};
-use crate::bridge::probe::probe_node_via_bridge;
+use crate::bridge::probe::{
+    DEFAULT_PREFLIGHT_TIMEOUT_SECS, preflight_google_api_via_port, probe_node_via_bridge,
+};
 use crate::bridge::split::IdeSplitPolicy;
 use crate::bridge::{
     BridgeManager, LocalProxyCandidate, detect_local_proxy_candidates, probe_hop_status,
@@ -35,11 +37,17 @@ use crate::core::mcp_config::{
 };
 use crate::core::browser::{
     CamoufoxInstallProgress, create_oauth_profile, detect_camoufox, install_camoufox_from_github,
-    launch_account_browser, launch_camoufox_profile, list_running_browser_profiles,
-    sync_browser_profiles_from_registry,
+    launch_account_browser, launch_account_browser_with_addons, launch_camoufox_profile,
+    list_running_browser_profiles, sync_browser_profiles_from_registry,
 };
-use crate::core::discovery::{DetectedInstall, detect_antigravity, pick_executable_dialog};
+use crate::core::discovery::{
+    DetectedInstall, detect_antigravity, pick_executable_dialog, pick_folder_dialog,
+};
 use crate::core::fingerprint::restore_baseline;
+use crate::core::gemini_bridge::{
+    GeminiBridgeSnapshot, GeminiBridgeSupervisor, add_bridge_workspace, approve_pairing_code,
+    detect_firefox_addon_dir, install_or_repair_components, remove_bridge_workspace,
+};
 use crate::core::importer::{
     commit_imported_accounts, detect_browser_registry, ensure_non_empty_import,
     extract_refresh_token_input, format_import_summary, import_from_browser_registry,
@@ -49,7 +57,7 @@ use crate::core::importer::{
 use crate::core::keyring_win::capture_current_keyring_account;
 use crate::core::models::{
     AccountRecord, AppSettings, BridgeMode, BrowserRegistrySummary, CamoufoxStatus, DeviceProfile,
-    HopStatus, OAuthToken, ProbeResult, ProxyNode, SwitchEvent, SwitchTarget,
+    GEMINI_WEB_APP_URL, HopStatus, OAuthToken, ProbeResult, ProxyNode, SwitchEvent, SwitchTarget,
 };
 use crate::core::oauth::{
     ensure_fresh_token_via_bridge, exchange_code_via_bridge, fetch_userinfo_via_bridge,
@@ -87,6 +95,8 @@ pub enum BackendCmd {
         mode: BridgeMode,
     },
     SaveSettings(AppSettings),
+    /// 轻量持久化账号隐私一键遮蔽状态（避免触发 shims/路由重刷或覆盖 UI Toast）
+    SetPrivacyMask(bool),
     UpsertProxy(ProxyNode),
     /// 一键基于本机代理（Clash / FlClash / v2rayN / Xray 等）创建或复用托管代理桥接节点，降低无独立 IP 用户的上手门槛
     CreateLocalProxyNode {
@@ -136,7 +146,7 @@ pub enum BackendCmd {
         account_id: String,
         opts: SwitchOptions,
     },
-    /// 一键按当前激活账号绑定的出口免 TUN 启动 Antigravity IDE（经 18921 动态路由）
+    /// 一键按当前激活账号绑定的出口免 TUN 启动 Antigravity（经 18921 动态路由）
     LaunchIdeWithActiveRoute,
     /// 一键托管重启：关闭未经免 TUN 启动的 Antigravity 进程，并经 18921 隔离路由重新拉起
     TakeoverRunningIde,
@@ -154,7 +164,7 @@ pub enum BackendCmd {
     ProbeLocalHop {
         addr: String,
     },
-    /// 一键智能接力切换至最佳下一 Pro 号（同步切换 18921 出口并重启 IDE）
+    /// 一键智能接力切换至最佳下一 Pro 号（同步切换 18921 出口并重启 Antigravity）
     SwitchToBestNextIde,
     /// 取消当前正在进行的自动换号 5 秒倒计时
     CancelPendingAutoSwitch,
@@ -207,6 +217,16 @@ pub enum BackendCmd {
         proxy_id: Option<String>,
     },
     RestoreBaseline,
+    StartGeminiBridgeTunnel,
+    StopGeminiBridgeTunnel,
+    InstallOrRepairGeminiBridge,
+    ApproveGeminiBridgeCode(String),
+    AddGeminiBridgeWorkspace {
+        path: Option<String>,
+        make_default: bool,
+    },
+    RemoveGeminiBridgeWorkspace(String),
+    OpenAccountGeminiBridgeWeb(String),
     Shutdown,
 }
 
@@ -239,6 +259,7 @@ pub struct FullStateSnapshot {
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
+    pub gemini_bridge: GeminiBridgeSnapshot,
     pub running_browser_profiles: HashSet<String>,
     pub detected_antigravity: DetectedInstall,
     pub detected_agy_cli: Option<String>,
@@ -263,6 +284,7 @@ pub enum BackendEvent {
         ide_runtime: IdeRuntimeStatus,
         running_browser_profiles: HashSet<String>,
         acp_live_sessions: Vec<crate::core::models::AcpLiveSessionSnapshot>,
+        gemini_bridge: GeminiBridgeSnapshot,
     },
     AcpSelfTestDone(crate::core::models::AcpSelfTestReport),
     CamoufoxInstallProgress(CamoufoxInstallProgress),
@@ -320,6 +342,8 @@ struct AutoSwitchRuntime {
     cancel_countdown_tx: Mutex<Option<watch::Sender<bool>>>,
     /// 全局串行切号互斥锁（避免手动切号、自动换号、控制 API 并发打架）
     switch_lock: Arc<Mutex<()>>,
+    /// 受管 Gemini Bridge 本地服务与 Cloudflare 隧道守护控制器
+    gemini_bridge: GeminiBridgeSupervisor,
 }
 
 impl AutoSwitchRuntime {
@@ -336,6 +360,7 @@ impl AutoSwitchRuntime {
             last_auto_switch_at: Arc::new(Mutex::new(0)),
             cancel_countdown_tx: Mutex::new(None),
             switch_lock: Arc::new(Mutex::new(())),
+            gemini_bridge: GeminiBridgeSupervisor::new(),
         }
     }
 
@@ -464,6 +489,7 @@ async fn collect_snapshot(
     .await
     .unwrap_or_default();
     let camoufox = detect_camoufox(&settings, store.data_dir());
+    let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
     let events = store.list_switch_events(120)?;
     let (active_keyring_email, active_agy_installation_id) = detect_active_system_state(&settings);
     let recommended_next = rank_auto_switch_candidates_with_order(
@@ -507,6 +533,7 @@ async fn collect_snapshot(
         hop_status,
         browser_registry,
         camoufox,
+        gemini_bridge,
         running_browser_profiles,
         detected_antigravity,
         detected_agy_cli,
@@ -530,6 +557,45 @@ async fn emit_state(
     }
 }
 
+/// 在启动或托管重启 Antigravity 之前，经动态路由端口执行端到端 Google API TLS 预检（Fail-Closed）。
+/// 预检失败时回写代理节点 `last_error` 与 `last_checked_at`，并保留当前运行中的窗口不关停。
+async fn preflight_active_ide_route(
+    store: &Store,
+    acc: &AccountRecord,
+    proxy: &ProxyNode,
+    router_port: u16,
+    action_label: &str,
+) -> Result<u64> {
+    let checked_at = chrono::Utc::now().timestamp();
+    match preflight_google_api_via_port(router_port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+        Ok(latency_ms) => {
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                Some(latency_ms),
+                None,
+                checked_at,
+            );
+            Ok(latency_ms)
+        }
+        Err(e) => {
+            let node_err = format!("Google API 预检失败: {e}");
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                None,
+                Some(&node_err),
+                checked_at,
+            );
+            anyhow::bail!(
+                "已中止{action_label}（保留当前运行窗口）：账号 {} 绑定的出口「{}」(:{} · 动态路由 :{}) 无法连通 Google API（{e}）。请在代理工具切换可用节点，或在「代理桥」页更换健康出口后重试",
+                acc.email,
+                proxy.name,
+                proxy.effective_port(),
+                router_port
+            );
+        }
+    }
+}
+
 async fn launch_ide_with_active_route_inner(
     store: &Store,
     bridge: &BridgeManager,
@@ -539,13 +605,15 @@ async fn launch_ide_with_active_route_inner(
     let Some((acc, proxy, router_port)) = sync_ide_route_to_active_account(store, bridge).await?
     else {
         anyhow::bail!(
-            "当前 Windows Keyring 账号未收录或尚未绑定有效出口，已阻止直连启动（Fail-Closed）。请先在 agy-route 中为账号绑定出口并切号"
+            "当前系统 Keyring 账号未收录或尚未绑定有效出口，已阻止直连启动（Fail-Closed）。请先在 agy-route 中为账号绑定出口并切号"
         );
     };
     // 确保 External 外部桥接端口在线（Managed 已由 18921 直拨上游无需额外端口）
     if proxy.bridge_mode == BridgeMode::External {
         bridge.ensure_node_running(&proxy).await?;
     }
+    // Fail-Closed 出口健康门禁：启动前确认 :18921 -> 账号出口 -> Google API TLS 握手畅通（预检失败前绝不误杀旧进程）
+    preflight_active_ide_route(store, &acc, &proxy, router_port, "启动 Antigravity").await?;
     // 单实例锁护栏：若本机已有未托管运行的 Antigravity 实例，Electron 会静默吞掉新传入的
     // `--proxy-server` 与 `--host-resolver-rules` 参数导致裸连。先执行受控冷关（失败即 Fail-Closed 中止）。
     let runtime = tokio::task::spawn_blocking(move || {
@@ -571,7 +639,7 @@ async fn launch_ide_with_active_route_inner(
         "已按独立路由拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({}){}",
         exe.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("Antigravity.exe"),
+            .unwrap_or("Antigravity"),
         acc.email,
         proxy.name,
         closed_note
@@ -594,6 +662,8 @@ async fn takeover_running_ide_inner(
     if proxy.bridge_mode == BridgeMode::External {
         bridge.ensure_node_running(&proxy).await?;
     }
+    // Fail-Closed 出口健康门禁：务必在关闭用户当前正常 Antigravity 进程之前校验链路通畅
+    preflight_active_ide_route(store, &acc, &proxy, router_port, "托管重启 Antigravity").await?;
     let closed = tokio::task::spawn_blocking(|| close_desktop_processes(SwitchTarget::Classic, 15))
         .await
         .map_err(|e| anyhow!("托管重启任务异常: {e}"))??;
@@ -602,7 +672,7 @@ async fn takeover_running_ide_inner(
         "已托管重启 {}（关闭 {closed} 个未托管进程）· {} -> 127.0.0.1:{router_port} ({})",
         exe.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("Antigravity.exe"),
+            .unwrap_or("Antigravity"),
         acc.email,
         proxy.name
     ))
@@ -964,6 +1034,7 @@ async fn spawn_control_server(
                                 Err(e) => {
                                     let msg = e.to_string();
                                     let _ = tx.send(BackendEvent::ToastErr(msg.clone())).await;
+                                    emit_state(&st, &b, &art, &tx).await;
                                     let payload = serde_json::json!({ "ok": false, "error": msg });
                                     json_http_response("400 Bad Request", &payload.to_string())
                                 }
@@ -981,6 +1052,7 @@ async fn spawn_control_server(
                         Err(e) => {
                             let msg = e.to_string();
                             let _ = tx.send(BackendEvent::ToastErr(msg.clone())).await;
+                            emit_state(&st, &b, &art, &tx).await;
                             let payload = serde_json::json!({ "ok": false, "error": msg });
                             json_http_response("400 Bad Request", &payload.to_string())
                         }
@@ -1086,6 +1158,7 @@ async fn spawn_control_server(
                             let _ = tx
                                 .send(BackendEvent::SwitchCompleted(Err(msg.clone())))
                                 .await;
+                            emit_state(&st, &b, &art, &tx).await;
                             let payload = serde_json::json!({ "ok": false, "error": msg });
                             json_http_response("400 Bad Request", &payload.to_string())
                         }
@@ -1351,7 +1424,7 @@ fn spawn_auto_switch_monitor(
                         st.pending_target_proxy = Some(best.proxy_name.clone());
                         st.countdown_secs_remaining = Some(5);
                         st.last_message = Some(format!(
-                            "检测到 {} {}，5 秒后自动切换至 {} ({}) 并重启 IDE",
+                            "检测到 {} {}，5 秒后自动切换至 {} ({}) 并重启 Antigravity",
                             depleted_group, rem_desc, target_display, best.proxy_name
                         ));
                     }
@@ -1464,7 +1537,7 @@ fn spawn_auto_switch_monitor(
                             {
                                 let mut st = auto_rt.status.write().await;
                                 st.last_message = Some(format!(
-                                    "已自动接力切换至 {} ({}) 并按独立路由重启 IDE",
+                                    "已自动接力切换至 {} ({}) 并按独立路由重启 Antigravity",
                                     outcome.email, outcome.proxy_name
                                 ));
                             }
@@ -1645,6 +1718,7 @@ async fn run_backend_loop(
                     })
                     .await
                     .unwrap_or_default();
+                let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
                 let _ = evt_tx
                     .send(BackendEvent::TelemetryUpdated {
                         bridges,
@@ -1655,6 +1729,7 @@ async fn run_backend_loop(
                         ide_runtime,
                         running_browser_profiles,
                         acp_live_sessions,
+                        gemini_bridge,
                     })
                     .await;
             }
@@ -1753,7 +1828,7 @@ async fn run_backend_loop(
                             .collect();
                         if failed.is_empty() {
                             let _ = evt_tx
-                                .send(BackendEvent::ToastOk("全部已启用出口桥接与 IDE 动态路由已同步在线".into()))
+                                .send(BackendEvent::ToastOk("全部已启用出口桥接与 Antigravity 动态路由已同步在线".into()))
                                 .await;
                         } else {
                             let _ = evt_tx
@@ -1785,6 +1860,16 @@ async fn run_backend_loop(
                         let _ = evt_tx.send(BackendEvent::ToastOk("系统设置已保存".into())).await;
                     }
                     Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::SetPrivacyMask(enabled) => {
+                let mut s = store.load_settings().unwrap_or_default();
+                if s.privacy_mask_accounts != enabled {
+                    s.privacy_mask_accounts = enabled;
+                    if let Err(e) = store.save_settings(&s) {
                         let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
                     }
                 }
@@ -3067,9 +3152,144 @@ async fn run_backend_loop(
                 }
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
+            BackendCmd::StartGeminiBridgeTunnel => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let settings = st.load_settings().unwrap_or_default();
+                    let tunnel_proxy = resolve_preferred_tunnel_http_proxy(&st, &settings).await;
+                    match art
+                        .gemini_bridge
+                        .start(st.data_dir(), &settings, tunnel_proxy.as_deref())
+                        .await
+                    {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::StopGeminiBridgeTunnel => {
+                auto_rt.gemini_bridge.stop().await;
+                let _ = evt_tx
+                    .send(BackendEvent::ToastOk("已停止受管 Gemini Bridge 隧道服务".into()))
+                    .await;
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::InstallOrRepairGeminiBridge => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(BackendEvent::ToastOk(
+                            "正在后台检查并安装/修复 Gemini Bridge 与 cloudflared 组件…".into(),
+                        ))
+                        .await;
+                    let settings = st.load_settings().unwrap_or_default();
+                    let proxy_opt = resolve_preferred_tunnel_http_proxy(&st, &settings).await;
+                    match install_or_repair_components(st.data_dir(), proxy_opt.as_deref()).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::ApproveGeminiBridgeCode(code) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match approve_pairing_code(st.data_dir(), &code).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::AddGeminiBridgeWorkspace { path, make_default } => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let target_dir = match path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                        Some(raw) => Some(PathBuf::from(raw)),
+                        None => tokio::task::spawn_blocking(|| {
+                            pick_folder_dialog("选择允许 Gemini Bridge 受控访问的本地项目文件夹")
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                    };
+                    let Some(folder) = target_dir else {
+                        return;
+                    };
+                    match add_bridge_workspace(st.data_dir(), &folder, None, make_default).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::RemoveGeminiBridgeWorkspace(project_id) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match remove_bridge_workspace(st.data_dir(), &project_id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::OpenAccountGeminiBridgeWeb(account_id) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match open_account_gemini_bridge_web_inner(&st, &br, &account_id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
             BackendCmd::Shutdown => {
                 let _ = monitor_stop_tx.send(true);
                 pt_host.stop();
+                auto_rt.gemini_bridge.stop().await;
                 let _ = dispose_page_overlay_surfaces().await;
                 bridge.stop_all().await;
                 break;
@@ -3672,6 +3892,99 @@ pub async fn open_account_browser_inner(
     };
     Ok(format!(
         "{action} {} -> 127.0.0.1:{} ({})",
+        acc.email, outcome.local_port, proxy.name
+    ))
+}
+
+/// 优先选择可用的本地 HTTP 代理供下载组件或可选 `cloudflared` 隧道出站复用。
+async fn resolve_preferred_tunnel_http_proxy(
+    store: &Store,
+    settings: &AppSettings,
+) -> Option<String> {
+    let hop = settings.default_local_hop.trim();
+    if !hop.is_empty() {
+        let probe = probe_hop_status(hop).await;
+        if probe.online {
+            return Some(if hop.contains("://") {
+                hop.to_string()
+            } else {
+                format!("http://{hop}")
+            });
+        }
+    }
+    if let Ok(proxies) = store.list_proxies() {
+        for p in proxies {
+            if p.enabled && p.hk_redirected != Some(true) {
+                let port = p.effective_port();
+                if crate::bridge::check_local_port_open("127.0.0.1", port, 150)
+                    .await
+                    .is_some()
+                {
+                    return Some(format!("http://127.0.0.1:{port}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 为指定账号经专属 `:109XX` 出口（含 Google TLS 连通预检）拉起预挂载 Gemini Bridge 扩展的隔离 Camoufox 直达 `gemini.google.com/app`。
+pub async fn open_account_gemini_bridge_web_inner(
+    store: &Store,
+    bridge: &BridgeManager,
+    account_id: &str,
+) -> Result<String> {
+    let settings = store.load_settings()?;
+    let addon_dir = detect_firefox_addon_dir(store.data_dir()).ok_or_else(|| {
+        anyhow!("未检测到 Gemini Bridge Firefox 隔离扩展（dist/firefox），请先在「Web 桥接」页点击一键安装/修复")
+    })?;
+    let acc = store
+        .get_account(account_id)?
+        .ok_or_else(|| anyhow!("账号不存在"))?;
+    let proxy = resolve_bound_proxy(store, &acc)?;
+    let port = ensure_or_reuse_proxy_port(bridge, &proxy).await?;
+
+    // Fail-Closed 预检该出口到 Google API 的真实 TLS 可达性，防止打开黑洞窗口触发重连异常
+    if let Err(e) = preflight_google_api_via_port(port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+        let now = chrono::Utc::now().timestamp();
+        let err_msg = format!("出口预检失败: {e}");
+        let _ = store.update_proxy_probe(&ProbeResult {
+            proxy_id: proxy.id.clone(),
+            local_port: port,
+            ok: false,
+            egress_ip: proxy.last_egress_ip.clone(),
+            latency_ms: None,
+            hk_redirected: proxy.hk_redirected,
+            google_oauth_ok: false,
+            socks5_ok: None,
+            detail: err_msg,
+            checked_at: now,
+        });
+        anyhow::bail!(
+            "已拦截打开隔离窗口：账号 {} 绑定的出口「{}」(127.0.0.1:{port}) 无法完成 Google TLS 握手（{e}）。请更换节点或改绑健康出口后再打开，以免触发 Google 异常会话风控",
+            acc.email,
+            proxy.name
+        );
+    }
+
+    let outcome = launch_account_browser_with_addons(
+        store,
+        &settings,
+        &acc,
+        &proxy,
+        port,
+        Some(GEMINI_WEB_APP_URL),
+        std::slice::from_ref(&addon_dir),
+    )?;
+    let action = if outcome.reused_running {
+        "已在运行中隔离窗口新开 Gemini 标签页"
+    } else if outcome.created_profile {
+        "已初始化独立指纹 Profile、挂载 Bridge 扩展并拉起隔离窗口"
+    } else {
+        "已挂载 Bridge 扩展并拉起同出口隔离窗口"
+    };
+    Ok(format!(
+        "{action}：{} -> 127.0.0.1:{} ({})",
         acc.email, outcome.local_port, proxy.name
     ))
 }

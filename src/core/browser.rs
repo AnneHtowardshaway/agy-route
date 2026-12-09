@@ -576,6 +576,15 @@ pub fn write_camoufox_user_js(profile_dir: &Path, socks_port: u16) -> Result<()>
 
 /// 将 Camoufox config 对象剥离有头模式下干扰缩放的窗口锁字段后，按 UTF-8 安全边界拆分为 `CAMOU_CONFIG_1..N`。
 pub fn build_camou_config_chunks(saved_fp: &Value) -> Result<Vec<(String, String)>> {
+    build_camou_config_chunks_with_addons(saved_fp, &[])
+}
+
+/// 在保留固定指纹的基础上，按需向 `CAMOU_CONFIG` 注入未打包 Firefox 扩展目录列表（触发 Camoufox 原生 `installTemporaryAddon`）
+/// 及 `allowAddonNewtab = true`（允许扩展正常打开标签页）。
+pub fn build_camou_config_chunks_with_addons(
+    saved_fp: &Value,
+    addon_dirs: &[PathBuf],
+) -> Result<Vec<(String, String)>> {
     let raw_cfg = saved_fp.get("config").unwrap_or(saved_fp);
     let mut clean = raw_cfg
         .as_object()
@@ -584,6 +593,22 @@ pub fn build_camou_config_chunks(saved_fp: &Value) -> Result<Vec<(String, String
 
     // 仅剥离会锁死有头模式窗口缩放的 `window.*` 与 `showcursor`，保留 `screen.*` 分辨率伪装避免暴露宿主机真实屏幕尺寸。
     clean.retain(|k, _| !k.starts_with("window.") && k != "showcursor");
+
+    let valid_addons: Vec<String> = addon_dirs
+        .iter()
+        .filter(|dir| dir.join("manifest.json").is_file())
+        .map(|dir| {
+            std::fs::canonicalize(dir)
+                .unwrap_or_else(|_| dir.to_path_buf())
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_string()
+        })
+        .collect();
+    if !valid_addons.is_empty() {
+        clean.insert("addons".into(), json!(valid_addons));
+        clean.insert("allowAddonNewtab".into(), json!(true));
+    }
 
     let encoded = serde_json::to_string(&Value::Object(clean))?;
     let mut chunks = Vec::new();
@@ -743,6 +768,33 @@ pub fn launch_camoufox_profile(
     socks_port: u16,
     target_url: Option<&str>,
 ) -> Result<BrowserLaunchOutcome> {
+    let mut auto_addons = Vec::new();
+    if settings.gemini_bridge_auto_inject_addon {
+        if let Some(addon_dir) = crate::core::gemini_bridge::detect_firefox_addon_dir(data_dir) {
+            auto_addons.push(addon_dir);
+        }
+    }
+    launch_camoufox_profile_with_addons(
+        settings,
+        data_dir,
+        profile_dir,
+        country_code,
+        socks_port,
+        target_url,
+        &auto_addons,
+    )
+}
+
+/// 底层启动 Camoufox 实例并显式指定需要挂载的未打包 Firefox 扩展目录。
+pub fn launch_camoufox_profile_with_addons(
+    settings: &AppSettings,
+    data_dir: &Path,
+    profile_dir: &Path,
+    country_code: Option<&str>,
+    socks_port: u16,
+    target_url: Option<&str>,
+    addon_dirs: &[PathBuf],
+) -> Result<BrowserLaunchOutcome> {
     let status = detect_camoufox(settings, data_dir);
     let exe_str = status.executable.ok_or_else(|| {
         anyhow!(
@@ -751,6 +803,8 @@ pub fn launch_camoufox_profile(
         )
     })?;
     let exe_path = PathBuf::from(&exe_str);
+    #[cfg(target_os = "macos")]
+    strip_macos_quarantine_if_needed(&exe_path);
     let ff_major = parse_firefox_major(status.version.as_deref());
     let abs_dir = std::fs::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
     let abs_dir_clean = PathBuf::from(
@@ -823,7 +877,7 @@ fn read_user_js_socks_port(profile_dir: &Path) -> Option<u16> {
         let _ = std::fs::remove_file(abs_dir_clean.join(lock_name));
     }
 
-    let chunks = build_camou_config_chunks(&fp)?;
+    let chunks = build_camou_config_chunks_with_addons(&fp, addon_dirs)?;
     let mut cmd = Command::new(&exe_path);
     cmd.arg("-no-remote")
         .arg("-profile")
@@ -857,6 +911,30 @@ fn read_user_js_socks_port(profile_dir: &Path) -> Option<u16> {
     })
 }
 
+/// 在 macOS 上启动跨平台编译的 `Camoufox.app` 前自动剥离 `com.apple.quarantine` 隔离属性，
+/// 防止未公证应用包被 AMFI / Gatekeeper 在 `execve` 阶段静默 `SIGKILL (-9)` 秒杀。
+#[cfg(target_os = "macos")]
+fn strip_macos_quarantine_if_needed(exe_path: &Path) {
+    let mut target = exe_path;
+    for ancestor in exe_path.ancestors() {
+        if ancestor
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        {
+            target = ancestor;
+            break;
+        }
+    }
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-d", "-r", "com.apple.quarantine"])
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// 为已收录账号执行 Fail-Closed 同出口启动 Camoufox。
 pub fn launch_account_browser(
     store: &Store,
@@ -884,6 +962,40 @@ pub fn launch_account_browser(
         proxy.country_code.as_deref(),
         socks_port,
         target_url,
+    )?;
+    outcome.created_profile = created;
+    Ok(outcome)
+}
+
+/// 为已收录账号执行 Fail-Closed 同出口启动 Camoufox（强制校验并挂载指定扩展目录）。
+pub fn launch_account_browser_with_addons(
+    store: &Store,
+    settings: &AppSettings,
+    account: &AccountRecord,
+    proxy: &ProxyNode,
+    socks_port: u16,
+    target_url: Option<&str>,
+    addon_dirs: &[PathBuf],
+) -> Result<BrowserLaunchOutcome> {
+    if !proxy.enabled {
+        bail!("账号绑定出口 {} 已被禁用，已阻止打开浏览器（Fail-Closed）", proxy.name);
+    }
+    if proxy.hk_redirected == Some(true) {
+        bail!("账号绑定出口 {} 已标记送中，已阻止打开浏览器（Fail-Closed）", proxy.name);
+    }
+
+    let status = detect_camoufox(settings, store.data_dir());
+    let ff_major = parse_firefox_major(status.version.as_deref());
+    let (profile_dir, created) =
+        ensure_account_profile(store, settings, account, proxy, ff_major)?;
+    let mut outcome = launch_camoufox_profile_with_addons(
+        settings,
+        store.data_dir(),
+        &profile_dir,
+        proxy.country_code.as_deref(),
+        socks_port,
+        target_url,
+        addon_dirs,
     )?;
     outcome.created_profile = created;
     Ok(outcome)
@@ -1475,6 +1587,24 @@ mod tests {
         assert_eq!(fp_jp["config"]["navigator.hardwareConcurrency"], orig_cores);
         assert_eq!(fp_jp["config"]["fonts:spacing_seed"], orig_seed);
         assert_eq!(fp_jp["config"]["screen.width"], orig_scr_w);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn camou_config_chunks_inject_valid_addons_and_allow_newtab() {
+        let tmp = std::env::temp_dir().join(format!("agy_cfx_addon_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("manifest.json"), r#"{"manifest_version":3}"#).unwrap();
+
+        let fp = generate_camoufox_fingerprint(Some("US"), 135);
+        let chunks = build_camou_config_chunks_with_addons(&fp, std::slice::from_ref(&tmp)).unwrap();
+        let joined: String = chunks.into_iter().map(|(_, v)| v).collect();
+        let parsed: Value = serde_json::from_str(&joined).unwrap();
+        assert_eq!(parsed["allowAddonNewtab"], true);
+        let addons = parsed["addons"].as_array().unwrap();
+        assert_eq!(addons.len(), 1);
+        assert!(addons[0].as_str().unwrap().contains("agy_cfx_addon_"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

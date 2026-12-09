@@ -28,6 +28,9 @@ pub const DEFAULT_QUOTA_AUTO_REFRESH_INTERVAL_MINS: u64 = 120;
 pub const DEFAULT_QUOTA_AUTO_REFRESH_SCOPE: &str = "non_banned";
 pub const DEFAULT_IDE_ROUTE_MODE: &str = "split";
 pub const DEFAULT_IDE_SPLIT_FALLBACK: &str = "auto";
+pub const DEFAULT_GEMINI_BRIDGE_PORT: u16 = 47645;
+pub const DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS: u32 = 30;
+pub const GEMINI_WEB_APP_URL: &str = "https://gemini.google.com/app";
 
 /// 代理桥接工作模式：独立托管（10900-10999 双协议）或直连复用本机已有外部桥接端口（108XX）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -619,6 +622,14 @@ fn default_ide_split_fallback() -> String {
     DEFAULT_IDE_SPLIT_FALLBACK.to_string()
 }
 
+fn default_gemini_bridge_port() -> u16 {
+    DEFAULT_GEMINI_BRIDGE_PORT
+}
+
+fn default_gemini_bridge_approval_wait_secs() -> u32 {
+    DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// 默认本地前置跳板（如 127.0.0.1:10808）
@@ -655,6 +666,9 @@ pub struct AppSettings {
     pub close_action: String,
     /// 界面主题："light" 或 "dark"
     pub theme: String,
+    /// 一键遮蔽账号隐私模式（开启后桌面端全界面自动脱敏账号邮箱、头像、备注及日志内嵌邮箱）
+    #[serde(default)]
+    pub privacy_mask_accounts: bool,
     /// 切换冷却提示阈值（分钟）
     pub switch_cooldown_minutes: u32,
     /// 本地回环控制端口（单实例唤醒 + CLI 协同）
@@ -767,6 +781,24 @@ pub struct AppSettings {
     /// 首次启动初始化向导是否已完成（老用户有存量账号/代理时自动静默置 true）
     #[serde(default)]
     pub onboarding_completed: bool,
+    /// Gemini Bridge 本地 MCP 服务监听端口（默认 47645，与官方 Native Host 默认状态对齐）
+    #[serde(default = "default_gemini_bridge_port")]
+    pub gemini_bridge_port: u16,
+    /// Gemini Bridge 快速审批同轮等待秒数（0~45 秒，默认 30 秒）
+    #[serde(default = "default_gemini_bridge_approval_wait_secs")]
+    pub gemini_bridge_approval_wait_secs: u32,
+    /// 启动隔离 Camoufox 浏览器时是否自动挂载本机已就绪的 Gemini Bridge Firefox 扩展
+    #[serde(default = "default_true")]
+    pub gemini_bridge_auto_inject_addon: bool,
+    /// 启动 cloudflared 隧道时是否复用本地代理出站（默认关闭直连 Cloudflare Edge，直连受阻时可开启）
+    #[serde(default)]
+    pub gemini_bridge_use_proxy_for_tunnel: bool,
+    /// 可选 Cloudflare Named Tunnel 固定公网 HTTPS Origin（如 https://bridge.example.com）
+    #[serde(default)]
+    pub gemini_bridge_named_origin: String,
+    /// 可选 Cloudflare Named Tunnel Token（仅本机保存，不在日志或 UI 明文回显）
+    #[serde(default)]
+    pub gemini_bridge_tunnel_token: String,
     #[serde(default)]
     pub extra: HashMap<String, String>,
 }
@@ -788,6 +820,7 @@ impl Default for AppSettings {
             cli_override_agy: false,
             close_action: "tray".to_string(),
             theme: "light".to_string(),
+            privacy_mask_accounts: false,
             switch_cooldown_minutes: 30,
             control_port: 18920,
             ide_router_port: DEFAULT_IDE_ROUTER_PORT,
@@ -826,6 +859,12 @@ impl Default for AppSettings {
             ide_split_direct_domains: String::new(),
             ide_split_bypass_domains: String::new(),
             onboarding_completed: false,
+            gemini_bridge_port: DEFAULT_GEMINI_BRIDGE_PORT,
+            gemini_bridge_approval_wait_secs: DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS,
+            gemini_bridge_auto_inject_addon: true,
+            gemini_bridge_use_proxy_for_tunnel: false,
+            gemini_bridge_named_origin: String::new(),
+            gemini_bridge_tunnel_token: String::new(),
             extra: HashMap::new(),
         }
     }
@@ -946,5 +985,26 @@ mod tests {
             ua,
             "antigravity/hub/4.3.0 (aidev_client; os_type=windows; arch=amd64)"
         );
+    }
+
+    #[test]
+    fn privacy_mask_setting_defaults_false_and_roundtrips_legacy_json() {
+        let legacy_json = r#"{
+            "default_local_hop": "",
+            "hub_version": "4.3.0",
+            "hub_cl": "1023160026",
+            "close_action": "tray",
+            "theme": "light",
+            "switch_cooldown_minutes": 30,
+            "control_port": 18920
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy json");
+        assert!(!parsed.privacy_mask_accounts);
+
+        let mut masked = parsed;
+        masked.privacy_mask_accounts = true;
+        let encoded = serde_json::to_string(&masked).expect("serialize");
+        let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize");
+        assert!(decoded.privacy_mask_accounts);
     }
 }

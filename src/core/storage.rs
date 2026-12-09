@@ -997,6 +997,26 @@ impl Store {
         Ok(())
     }
 
+    /// 轻量化落盘出口预检结果（仅更新延迟、检查时间与错误信息，不覆盖既有出口 IP 与送中标记）。
+    pub fn update_proxy_preflight_status(
+        &self,
+        proxy_id: &str,
+        latency_ms: Option<u64>,
+        error_msg: Option<&str>,
+        checked_at: i64,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE proxies
+             SET last_latency_ms = ?2,
+                 last_checked_at = ?3,
+                 last_error = ?4
+             WHERE id = ?1",
+            params![proxy_id, latency_ms, checked_at, error_msg],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_proxy(&self, id: &str) -> Result<()> {
         let conn = self.conn()?;
         conn.execute("DELETE FROM proxies WHERE id = ?1", params![id])?;
