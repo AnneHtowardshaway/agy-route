@@ -45,8 +45,9 @@ use crate::core::discovery::{
 };
 use crate::core::fingerprint::restore_baseline;
 use crate::core::gemini_bridge::{
-    GeminiBridgeSnapshot, GeminiBridgeSupervisor, add_bridge_workspace, approve_pairing_code,
-    detect_firefox_addon_dir, install_or_repair_components, remove_bridge_workspace,
+    GeminiBridgeSnapshot, GeminiBridgeSupervisor, add_bridge_workspace,
+    apply_agy_route_bridge_patches, approve_pairing_code, detect_firefox_addon_dir,
+    install_or_repair_components, remove_bridge_workspace,
 };
 use crate::core::importer::{
     commit_imported_accounts, detect_browser_registry, ensure_non_empty_import,
@@ -219,6 +220,7 @@ pub enum BackendCmd {
     RestoreBaseline,
     StartGeminiBridgeTunnel,
     StopGeminiBridgeTunnel,
+    RefreshGeminiBridgeStatus,
     InstallOrRepairGeminiBridge,
     ApproveGeminiBridgeCode(String),
     AddGeminiBridgeWorkspace {
@@ -3228,6 +3230,39 @@ async fn run_backend_loop(
                     .await;
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
+            BackendCmd::RefreshGeminiBridgeStatus => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let _ = apply_agy_route_bridge_patches(st.data_dir());
+                    let snap = art.gemini_bridge.snapshot(st.data_dir()).await;
+                    let settings = st.load_settings().unwrap_or_default();
+                    let msg = if snap.pending_pairing_waiting_continue > 0 {
+                        format!(
+                            "已刷新：检测到 {} 个配对码已放行，请切回隔离浏览器的「Approved on this computer」页点击「Continue to application」完成绑定",
+                            snap.pending_pairing_waiting_continue
+                        )
+                    } else if snap.pending_pairing_waiting_approve > 0 {
+                        format!(
+                            "已刷新：检测到 {} 个网页待批准配对码，请复制配对码粘贴到下方点击「批准网页配对码」",
+                            snap.pending_pairing_waiting_approve
+                        )
+                    } else if snap.service_running {
+                        format!(
+                            "已刷新 Web 桥接状态：隧道在线 :{} · 已配对 {} · 待审批 {}",
+                            snap.active_port.unwrap_or(settings.gemini_bridge_port),
+                            snap.paired_connections,
+                            snap.pending_approvals
+                        )
+                    } else {
+                        "已刷新 Web 桥接状态：当前隧道未启动".to_string()
+                    };
+                    emit_state(&st, &br, &art, &tx).await;
+                    let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                });
+            }
             BackendCmd::InstallOrRepairGeminiBridge => {
                 let st = store.clone();
                 let br = bridge.clone();
@@ -3321,6 +3356,7 @@ async fn run_backend_loop(
                 let art = auto_rt.clone();
                 let tx = evt_tx.clone();
                 tokio::spawn(async move {
+                    let _ = apply_agy_route_bridge_patches(st.data_dir());
                     match open_account_gemini_bridge_web_inner(&st, &br, &account_id).await {
                         Ok(msg) => {
                             let _ = tx.send(BackendEvent::ToastOk(msg)).await;

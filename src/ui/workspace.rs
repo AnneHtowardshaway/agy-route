@@ -371,6 +371,7 @@ pub struct Workspace {
     pub acp_live_sessions: Vec<AcpLiveSessionSnapshot>,
     pub acp_self_test: Option<AcpSelfTestReport>,
     pub acp_self_testing: bool,
+    pub gb_refreshing: bool,
     pub acp_snippet_tab: usize,
     pub acp_order_expanded: bool,
     pub hop_status: HopStatus,
@@ -444,7 +445,7 @@ impl Workspace {
         });
         let gb_pairing_code_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("粘贴隔离浏览器 Gemini 网页弹出的首次配对码（配对后自动点亮灵动岛）")
+                .placeholder("粘贴隔离浏览器弹出的配对码或确认页链接（点批准后需回网页点 Continue 完成绑定）")
         });
         let gb_workspace_path_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -511,6 +512,7 @@ impl Workspace {
             acp_live_sessions: Vec::new(),
             acp_self_test: None,
             acp_self_testing: false,
+            gb_refreshing: false,
             acp_snippet_tab: 0,
             acp_order_expanded: false,
             hop_status: HopStatus {
@@ -863,10 +865,12 @@ impl Workspace {
             }
             BackendEvent::ToastOk(msg) => {
                 self.refreshing_accounts.clear();
+                self.gb_refreshing = false;
                 self.set_toast(ToastKind::Ok, msg);
             }
             BackendEvent::ToastErr(msg) => {
                 self.refreshing_accounts.clear();
+                self.gb_refreshing = false;
                 self.set_toast(ToastKind::Err, msg);
             }
             BackendEvent::ShowMainWindow => {
@@ -916,6 +920,7 @@ impl Workspace {
         self.browser_registry = snap.browser_registry;
         self.camoufox = snap.camoufox;
         self.gemini_bridge = snap.gemini_bridge;
+        self.gb_refreshing = false;
         self.running_browser_profiles = snap.running_browser_profiles;
         self.existing_browser_profiles = self
             .accounts

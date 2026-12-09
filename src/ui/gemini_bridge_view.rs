@@ -208,6 +208,9 @@ pub fn render(
     let this_toggle_auto_addon = this.clone();
     let mcp_url_opt = gb.mcp_endpoint.clone();
     let service_running = gb.service_running;
+    let gb_refreshing = ws.gb_refreshing;
+    let waiting_continue = gb.pending_pairing_waiting_continue;
+    let waiting_approve = gb.pending_pairing_waiting_approve;
     let tun_use_proxy = ws.settings.gemini_bridge_use_proxy_for_tunnel;
     let auto_inject_addon = ws.settings.gemini_bridge_auto_inject_addon;
 
@@ -515,7 +518,9 @@ pub fn render(
                                 .px(px(8.))
                                 .py(px(2.))
                                 .rounded_full()
-                                .bg(if service_running {
+                                .bg(if service_running && waiting_continue > 0 {
+                                    palette.warn_tint
+                                } else if service_running {
                                     palette.indigo_tint
                                 } else if all_ready {
                                     palette.subtle_bg
@@ -524,7 +529,9 @@ pub fn render(
                                 })
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if service_running {
+                                .text_color(if service_running && waiting_continue > 0 {
+                                    palette.status_warn
+                                } else if service_running {
                                     palette.status_ok
                                 } else if all_ready {
                                     palette.text_secondary
@@ -532,12 +539,23 @@ pub fn render(
                                     palette.status_warn
                                 })
                                 .child(if service_running {
-                                    format!(
-                                        "隧道在线 :{} · 已配对 {} · 待审批 {}",
-                                        gb.active_port.unwrap_or(ws.settings.gemini_bridge_port),
-                                        gb.paired_connections,
-                                        gb.pending_approvals
-                                    )
+                                    let p = gb.active_port.unwrap_or(ws.settings.gemini_bridge_port);
+                                    if waiting_continue > 0 {
+                                        format!(
+                                            "隧道在线 :{p} · 待网页点 Continue ({waiting_continue}) · 已配对 {} · 待审批 {}",
+                                            gb.paired_connections, gb.pending_approvals
+                                        )
+                                    } else if waiting_approve > 0 {
+                                        format!(
+                                            "隧道在线 :{p} · 待批准配对码 ({waiting_approve}) · 已配对 {} · 待审批 {}",
+                                            gb.paired_connections, gb.pending_approvals
+                                        )
+                                    } else {
+                                        format!(
+                                            "隧道在线 :{p} · 已配对 {} · 待审批 {}",
+                                            gb.paired_connections, gb.pending_approvals
+                                        )
+                                    }
                                 } else if all_ready {
                                     "四大组件已就绪 · 隧道待启动".to_string()
                                 } else {
@@ -553,16 +571,29 @@ pub fn render(
                             pill_btn_base(false, palette)
                                 .id("gb-btn-refresh")
                                 .on_click(move |_, _, cx| {
-                                    let _ = this_refresh.update(cx, |w, _| {
-                                        w.send_cmd(BackendCmd::LoadAll);
+                                    let _ = this_refresh.update(cx, |w, cx| {
+                                        if w.gb_refreshing {
+                                            return;
+                                        }
+                                        w.gb_refreshing = true;
+                                        w.send_cmd(BackendCmd::RefreshGeminiBridgeStatus);
+                                        cx.notify();
                                     });
                                 })
                                 .child(lucide_icon(
                                     CatalogIcon::RefreshCw,
                                     13.,
-                                    palette.text_secondary,
+                                    if gb_refreshing {
+                                        palette.accent_indigo
+                                    } else {
+                                        palette.text_secondary
+                                    },
                                 ))
-                                .child("刷新状态"),
+                                .child(if gb_refreshing {
+                                    "刷新中…"
+                                } else {
+                                    "刷新状态"
+                                }),
                         )
                         .child(
                             pill_btn_base(!all_ready, palette)
@@ -806,6 +837,31 @@ pub fn render(
                                 .child("批准网页配对码"),
                         ),
                 )
+                .when(waiting_continue > 0 || waiting_approve > 0, |el| {
+                    let banner_text = if waiting_continue > 0 {
+                        format!(
+                            "已在本机放行 {waiting_continue} 个配对码！请在 3 分钟内切回隔离浏览器的「Approved on this computer」标签页，点击「Continue to application」完成最终绑定（完成后此处自动更新为已配对）。"
+                        )
+                    } else {
+                        format!(
+                            "检测到隔离浏览器已生成 {waiting_approve} 个待批准配对码，请复制网页中的「One-time request code」粘贴到上方输入框并点击「批准网页配对码」。"
+                        )
+                    };
+                    el.child(
+                        div()
+                            .w_full()
+                            .px(px(12.))
+                            .py(px(8.5))
+                            .rounded_xl()
+                            .bg(palette.warn_tint)
+                            .border_1()
+                            .border_color(palette.status_warn.opacity(0.45))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.status_warn)
+                            .child(banner_text),
+                    )
+                })
                 // 两个实用开关：自动注入扩展 + 隧道走本地代理
                 .child(
                     h_flex()

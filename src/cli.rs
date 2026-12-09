@@ -20,8 +20,9 @@ use crate::core::cli_shims::{
 use crate::core::discovery::detect_antigravity;
 use crate::core::fingerprint::restore_baseline;
 use crate::core::gemini_bridge::{
-    GeminiBridgeSupervisor, add_bridge_workspace, approve_pairing_code, detect_firefox_addon_dir,
-    install_or_repair_components, remove_bridge_workspace,
+    GeminiBridgeSupervisor, add_bridge_workspace, apply_agy_route_bridge_patches,
+    approve_pairing_code, detect_firefox_addon_dir, install_or_repair_components,
+    remove_bridge_workspace,
 };
 use crate::core::ide_ui::{dispose_page_overlay_surfaces, probe_and_inject_once_cli};
 use crate::core::importer::{
@@ -3088,12 +3089,26 @@ async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
                 "在线隧道状态",
                 16,
                 &if snap.service_running {
+                    let pending_hint = if snap.pending_pairing_waiting_continue > 0 {
+                        format!(
+                            " · 待网页点 Continue ({})",
+                            snap.pending_pairing_waiting_continue
+                        )
+                    } else if snap.pending_pairing_waiting_approve > 0 {
+                        format!(
+                            " · 待批准配对码 ({})",
+                            snap.pending_pairing_waiting_approve
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "{} 127.0.0.1:{} · 已配对 {} · 待审批 {}",
+                        "{} 127.0.0.1:{} · 已配对 {} · 待审批 {}{}",
                         theme.ok_badge("运行中"),
                         snap.active_port.unwrap_or(settings.gemini_bridge_port),
                         snap.paired_connections,
-                        snap.pending_approvals
+                        snap.pending_approvals,
+                        pending_hint
                     )
                 } else {
                     theme.dim("未启动（可在 agy-route「Web 桥接」页一键启动或运行 `agy-route-cli bridge tunnel`）")
@@ -3239,8 +3254,14 @@ async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
             println!("已优雅停止 Gemini Bridge 隧道服务。");
             Ok(0)
         }
+        "patch" => {
+            let count = apply_agy_route_bridge_patches(store.data_dir())?;
+            println!("已校验并应用 Gemini Bridge 多隔离窗口与中间态补丁（更新文件数: {count}）。");
+            Ok(0)
+        }
         other => bail!(
-            "未知 bridge 子命令: {other}（支持 status / open / tunnel / approve / add-project / remove-project / install）"
+            "未知 bridge 子命令: {other}（支持 status / open / tunnel / approve / add-project / remove-project / install / patch）"
         ),
     }
 }
+

@@ -53,6 +53,10 @@ pub struct GeminiBridgeSnapshot {
     pub mcp_endpoint: Option<String>,
     pub paired_connections: usize,
     pub pending_approvals: usize,
+    #[serde(default)]
+    pub pending_pairing_waiting_approve: usize,
+    #[serde(default)]
+    pub pending_pairing_waiting_continue: usize,
     pub workspaces: Vec<GeminiBridgeWorkspaceItem>,
     pub recent_logs: Vec<String>,
     pub last_error: Option<String>,
@@ -190,10 +194,27 @@ pub fn detect_gemini_bridge_cli() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// 探测本机 Native Host 启动器可执行文件。
+/// 从 Native Messaging 清单 JSON 文本中提取已注册的权威启动器 `"path"` 字段。
+pub fn parse_native_manifest_launcher_path(raw_json: &str) -> Option<PathBuf> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    let raw_path = val.get("path").and_then(Value::as_str)?.trim();
+    if raw_path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw_path))
+}
+
+/// 探测本机 Native Host 启动器可执行文件（优先读取已注册的 Native Messaging 清单权威 `path`）。
 pub fn detect_native_host_launcher() -> Option<PathBuf> {
     let state = resolve_gemini_bridge_state_dir();
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let mf_path = expected_native_manifest_path();
+    if mf_path.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&mf_path)
+        && let Some(from_manifest) = parse_native_manifest_launcher_path(&raw)
+    {
+        candidates.push(from_manifest);
+    }
     #[cfg(windows)]
     {
         candidates.push(state.join("native-host.cmd"));
@@ -208,6 +229,9 @@ pub fn detect_native_host_launcher() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         candidates.push(state.join("native-host"));
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("gemini-bridge-native-host"));
+        }
         candidates.push(
             state
                 .join("install")
@@ -442,15 +466,102 @@ pub fn parse_projects_json_str(raw: &str) -> Vec<GeminiBridgeWorkspaceItem> {
     items
 }
 
-/// 批准浏览器端弹出的 Gemini 配对码（等价于 `gemini-bridge approve <code>`）。
+fn is_valid_pairing_ticket_token(token: &str) -> bool {
+    let len = token.len();
+    if len == 48 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return true;
+    }
+    if len == 32
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return true;
+    }
+    false
+}
+
+/// 从用户输入（纯配对码、`/owner/<ticket>` 确认链接或 `gemini-bridge approve <ticket>` 整行命令）中提取合法单据码。
+pub fn extract_pairing_ticket(raw_input: &str) -> Result<String> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        bail!("请先粘贴隔离浏览器弹出的首次配对码或确认页链接");
+    }
+    if is_valid_pairing_ticket_token(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    if let Some(idx) = trimmed.find("/owner/") {
+        let after = &trimmed[idx + "/owner/".len()..];
+        let seg = after
+            .split(['?', '#', '/', ' ', '\t', '\r', '\n', '"', '\''])
+            .next()
+            .unwrap_or("");
+        if is_valid_pairing_ticket_token(seg) {
+            return Ok(seg.to_string());
+        }
+    }
+    for part in trimmed.split(|c: char| {
+        c.is_whitespace() || matches!(c, '/' | '?' | '&' | '=' | '#' | '"' | '\'' | '`')
+    }) {
+        if is_valid_pairing_ticket_token(part) {
+            return Ok(part.to_string());
+        }
+    }
+    bail!("未识别到有效的 32/48 位配对码，请从浏览器授权页复制「One-time request code」或完整确认页网址")
+}
+
+/// 只读统计 `owner.sqlite3` 中尚未过期的 OAuth 配对进度：
+/// 返回 `(待本机批准配对码数, 本机已批准待网页点击 Continue 回跳换码数)`，零密钥读取。
+pub fn inspect_owner_pairing_progress(state_dir: &Path) -> (usize, usize) {
+    let db_path = state_dir.join("owner.sqlite3");
+    if !db_path.is_file() {
+        return (0, 0);
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(&db_path, flags) else {
+        return (0, 0);
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let mut waiting_approve = 0usize;
+    let mut waiting_continue = 0usize;
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT kind, data FROM records WHERE kind IN ('pending', 'code') AND expiry > ?1")
+        && let Ok(rows) = stmt.query_map([now_secs], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+    {
+        for row in rows.flatten() {
+            let (kind, raw_data) = row;
+            if kind == "code" {
+                waiting_continue += 1;
+            } else if kind == "pending"
+                && let Ok(arr) = serde_json::from_str::<Value>(&raw_data)
+            {
+                let approved = arr
+                    .as_array()
+                    .and_then(|a| a.get(2))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if approved {
+                    waiting_continue += 1;
+                } else {
+                    waiting_approve += 1;
+                }
+            }
+        }
+    }
+    (waiting_approve, waiting_continue)
+}
+
+/// 批准浏览器端弹出的 Gemini 配对码（兼容纯配对码、确认页 URL 与 `gemini-bridge approve <code>`）。
 pub async fn approve_pairing_code(agy_data_dir: &Path, raw_code: &str) -> Result<String> {
-    let code = raw_code.trim();
-    if code.is_empty() {
-        bail!("请先粘贴 Gemini 网页弹出的配对码");
-    }
-    if code.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!("配对码格式无效（不应包含空格或控制字符）");
-    }
+    let code = extract_pairing_ticket(raw_code)?;
     let cli = detect_gemini_bridge_cli()
         .ok_or_else(|| anyhow!("未安装 gemini-bridge 本机服务，请先点击一键安装/修复"))?;
 
@@ -462,7 +573,7 @@ pub async fn approve_pairing_code(agy_data_dir: &Path, raw_code: &str) -> Result
     }
     cmd.env("PATH", build_enriched_path(agy_data_dir))
         .arg("approve")
-        .arg(code)
+        .arg(&code)
         .stdin(Stdio::null());
 
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
@@ -476,7 +587,10 @@ pub async fn approve_pairing_code(agy_data_dir: &Path, raw_code: &str) -> Result
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         bail!("批准配对码失败: {detail}");
     }
-    Ok("已成功批准本机 Gemini Bridge 配对！请回到隔离浏览器继续完成绑定并刷新页面".to_string())
+    Ok(
+        "本机配对码已放行！请在 3 分钟内切回隔离浏览器的「Approved on this computer」标签页，点击「Continue to application」完成最后一步绑定"
+            .to_string(),
+    )
 }
 
 /// 在线（零停机 Native Messaging）或离线（CLI）自适应登记本地受控项目目录。
@@ -756,7 +870,10 @@ pub async fn install_or_repair_components(
         }
     }
 
-    // 5. 若当前尚未登记任何项目，自动初始化一个隔离沙盒测试目录
+    // 5. 应用 agy-route 多隔离窗口单 Profile 独立配对状态 & 待点 Continue 中间态补丁
+    let _ = apply_agy_route_bridge_patches(agy_data_dir);
+
+    // 6. 若当前尚未登记任何项目，自动初始化一个隔离沙盒测试目录
     let state_dir = resolve_gemini_bridge_state_dir();
     if read_workspaces_from_disk(&state_dir).is_empty()
         && let Some(home) = dirs::home_dir()
@@ -1214,6 +1331,8 @@ impl GeminiBridgeSupervisor {
             workspaces = read_workspaces_from_disk(&state_dir);
         }
 
+        let (pending_pairing_waiting_approve, pending_pairing_waiting_continue) =
+            inspect_owner_pairing_progress(&state_dir);
         let mcp_endpoint = public_origin.as_deref().and_then(format_mcp_endpoint);
 
         GeminiBridgeSnapshot {
@@ -1233,6 +1352,8 @@ impl GeminiBridgeSupervisor {
             mcp_endpoint,
             paired_connections,
             pending_approvals,
+            pending_pairing_waiting_approve,
+            pending_pairing_waiting_continue,
             workspaces,
             recent_logs,
             last_error,
@@ -1247,6 +1368,258 @@ unsafe fn libc_sigterm(pid: i32) {
     }
     const SIGTERM: i32 = 15;
     let _ = unsafe { kill(pid, SIGTERM) };
+}
+
+const NATIVE_HOST_PATCH_MARKER: &str = "# agy-route-pending-pairings-patch-v1";
+const OVERLAY_JS_PATCH_MARKER: &str = "/* agy-route-multi-profile-patch-v1 */";
+
+/// 幂等修补 `native_host.py`，在 `dashboard.get` 返回负载中追加只读 `pendingPairings` 进度计数。
+pub fn patch_native_host_py_source(src: &str) -> Result<String> {
+    if src.contains(NATIVE_HOST_PATCH_MARKER) {
+        return Ok(src.to_string());
+    }
+    let anchor = "    return {\n        \"service\": {\"state\": \"ready\" if instance else \"offline\", **service},";
+    if !src.contains(anchor) {
+        bail!("native_host.py 未找到预期的 dashboard 返回锚点");
+    }
+    let helper_and_return = r#"    # agy-route-pending-pairings-patch-v1
+    pending_pairings = {"waitingApprove": 0, "waitingContinue": 0}
+    try:
+        owner_db = directory / "owner.sqlite3"
+        if owner_db.is_file():
+            import time as _agy_time
+            with sqlite3.connect(f"file:{owner_db}?mode=ro", uri=True, timeout=0.4) as _odb:
+                for _kind, _raw in _odb.execute(
+                    "SELECT kind, data FROM records WHERE kind IN ('pending', 'code') AND expiry > ?",
+                    (int(_agy_time.time()),),
+                ):
+                    if _kind == "code":
+                        pending_pairings["waitingContinue"] += 1
+                    else:
+                        _arr = json.loads(_raw)
+                        if isinstance(_arr, list) and len(_arr) >= 3 and bool(_arr[2]):
+                            pending_pairings["waitingContinue"] += 1
+                        else:
+                            pending_pairings["waitingApprove"] += 1
+    except Exception:
+        pass
+    return {
+        "pendingPairings": pending_pairings,
+        "service": {"state": "ready" if instance else "offline", **service},"#;
+    Ok(src.replacen(anchor, helper_and_return, 1))
+}
+
+/// 幂等修补 Firefox 扩展 `bridge_overlay.js`：
+/// 1. 基于各隔离 Camoufox Profile 独立的 `localStorage` 按当前隧道 `origin` 独立维护配对状态，杜绝跨账号窗口状态混淆；
+/// 2. 感知 `pendingPairings.waitingContinue` 中间态，在灵动岛胶囊与引导卡片显著区分「未验证配对码」与「已放行待点 Continue」；
+/// 3. 在已配对态「权限设置」抽屉顶栏保留一键打开配对/复制 `/mcp` 地址快捷按钮，并在 `@` 菜单缺失连接器时自动回退未配对提示。
+pub fn patch_firefox_overlay_js_source(src: &str) -> Result<String> {
+    if src.contains(OVERLAY_JS_PATCH_MARKER) {
+        return Ok(src.to_string());
+    }
+    let mut out = src.to_string();
+
+    let fn_anchor = "  function effectiveConnectorName() {";
+    if !out.contains(fn_anchor) {
+        bail!("bridge_overlay.js 未找到 effectiveConnectorName 锚点");
+    }
+    let helper_block = r#"  /* agy-route-multi-profile-patch-v1 */
+  const AGY_PAIRED_ORIGIN_KEY = "agy_route_gb_paired_origin";
+  function getProfilePairedOrigin() {
+    try {
+      return localStorage.getItem(AGY_PAIRED_ORIGIN_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+  function markProfilePairedForCurrentOrigin(dash = state.dashboard) {
+    const orig = String(dash?.service?.origin || "").trim();
+    if (!orig) return;
+    try {
+      localStorage.setItem(AGY_PAIRED_ORIGIN_KEY, orig);
+    } catch {}
+  }
+  function clearProfilePairedOrigin() {
+    try {
+      localStorage.removeItem(AGY_PAIRED_ORIGIN_KEY);
+    } catch {}
+  }
+  function isProfileNeedsPair(dash = state.dashboard) {
+    if (!dash || dash?.enforcement !== "active") return false;
+    if ((dash?.connections?.length ?? 0) === 0) return true;
+    if (typeof isConnectorActiveNow === "function" && isConnectorActiveNow()) {
+      markProfilePairedForCurrentOrigin(dash);
+      return false;
+    }
+    const curOrig = String(dash?.service?.origin || "").trim();
+    if (!curOrig) return false;
+    return getProfilePairedOrigin() !== curOrig;
+  }
+  function agyPendingPairingHint(dash = state.dashboard, isBar = false) {
+    const wc = dash?.pendingPairings?.waitingContinue ?? 0;
+    const wa = dash?.pendingPairings?.waitingApprove ?? 0;
+    const isZh = /^zh/i.test(String(state.lang || globalThis.navigator?.language || ""));
+    if (wc > 0) {
+      return isBar
+        ? (isZh ? "待点 Continue 完成绑定" : "Click Continue in Auth Tab")
+        : (isZh
+            ? "✓ 配对码已放行！请切回「Approved on this computer」标签页点击 Continue to application，再点右侧重新检测"
+            : "✓ Code approved! Switch to the \"Approved on this computer\" tab, click \"Continue to application\", then click Recheck.");
+    }
+    if (wa > 0) {
+      return isBar
+        ? null
+        : (isZh
+            ? "状态：已生成网页配对码，请复制到 agy-route 点击「批准网页配对码」"
+            : "Status: Pairing code generated — approve it in agy-route first");
+    }
+    if (!isBar && (dash?.connections?.length ?? 0) > 0) {
+      return isZh
+        ? "状态：本机服务在线（当前隔离窗口尚未确认配对；若当前账号已绑定 MCP，请点右侧重新检测）"
+        : "Status: Local service online (this isolated profile is unpaired; click Recheck if already linked)";
+    }
+    return null;
+  }
+
+  function effectiveConnectorName() {"#;
+    out = out.replacen(fn_anchor, helper_block, 1);
+
+    let err_anchor = "        state.connectorPicker = {\n          candidates: [],\n          draft: effectiveConnectorName(),\n          error: tr(\"overlay.errConnNotInMenu\", { name: targetName }),\n        };";
+    if out.contains(err_anchor) {
+        let err_rep = "        clearProfilePairedOrigin();\n        state.connectorPicker = {\n          candidates: [],\n          draft: effectiveConnectorName(),\n          error: tr(\"overlay.errConnNotInMenu\", { name: targetName }),\n        };";
+        out = out.replacen(err_anchor, err_rep, 1);
+    }
+
+    let setup_needs_anchor = "    const needsPair = svcReady && dash?.enforcement === \"active\" && (dash?.connections?.length ?? 0) === 0;";
+    if !out.contains(setup_needs_anchor) {
+        bail!("bridge_overlay.js 未找到 renderSetupGuideContent needsPair 锚点");
+    }
+    out = out.replacen(
+        setup_needs_anchor,
+        "    const needsPair = svcReady && isProfileNeedsPair(dash);",
+        1,
+    );
+
+    let hint_anchor = "      statusHint = hasPublicOrigin\n        ? tr(\"overlay.setupReadyStatus\")\n        : tr(\"overlay.setupLocalOnlyStatus\");";
+    if out.contains(hint_anchor) {
+        out = out.replacen(
+            hint_anchor,
+            "      statusHint = hasPublicOrigin\n        ? (agyPendingPairingHint(dash, false) || tr(\"overlay.setupReadyStatus\"))\n        : tr(\"overlay.setupLocalOnlyStatus\");",
+            1,
+        );
+    }
+
+    let retry_anchor = "    retryBtn.addEventListener(\"click\", () => refreshAll(true, false));";
+    if out.contains(retry_anchor) {
+        out = out.replacen(
+            retry_anchor,
+            "    retryBtn.addEventListener(\"click\", async () => {\n      await refreshAll(true, false);\n      if ((state.dashboard?.connections?.length ?? 0) > 0 && (state.dashboard?.pendingPairings?.waitingContinue ?? 0) === 0) {\n        markProfilePairedForCurrentOrigin(state.dashboard);\n        renderAll();\n      }\n    });",
+            1,
+        );
+    }
+
+    let drawer_needs_anchor = "    const needsPair =\n      svcReady &&\n      state.dashboard?.enforcement === \"active\" &&\n      (state.dashboard?.connections?.length ?? 0) === 0;";
+    if !out.contains(drawer_needs_anchor) {
+        bail!("bridge_overlay.js 未找到 renderDrawer needsPair 锚点");
+    }
+    out = out.replacen(
+        drawer_needs_anchor,
+        "    const needsPair = svcReady && isProfileNeedsPair(state.dashboard);",
+        1,
+    );
+
+    let head_act_anchor = "      recordsSwitchBtn.addEventListener(\"click\", () => openOrToggleDrawer(\"records\"));\n      headActions.push(recordsSwitchBtn);";
+    if out.contains(head_act_anchor) {
+        let head_act_rep = "      recordsSwitchBtn.addEventListener(\"click\", () => openOrToggleDrawer(\"records\"));\n      const pairSwitchBtn = el(\n        \"button\",\n        {\n          type: \"button\",\n          class: \"gb-mini-btn\",\n          \"data-action\": \"open-setup-drawer\",\n          title: tr(\"overlay.drawerSetupPair\"),\n          \"aria-label\": tr(\"overlay.drawerSetupPair\"),\n        },\n        [svgIcon(\"terminal\", 14)]\n      );\n      pairSwitchBtn.addEventListener(\"click\", () => openOrToggleDrawer(\"setup\"));\n      headActions.push(pairSwitchBtn, recordsSwitchBtn);";
+        out = out.replacen(head_act_anchor, head_act_rep, 1);
+    }
+
+    let drawer_empty_conn_anchor = "      } else if (!notInstalled && dash.connections.length === 0) {";
+    if out.contains(drawer_empty_conn_anchor) {
+        out = out.replacen(
+            drawer_empty_conn_anchor,
+            "      } else if (!notInstalled && isProfileNeedsPair(dash)) {",
+            1,
+        );
+    }
+
+    let top_needs_anchor = "    const needsPair =\n      svcState === \"ready\" &&\n      dash?.enforcement === \"active\" &&\n      (dash?.connections?.length ?? 0) === 0;\n\n    if (svcState === \"error\" || svcState === \"offline\" || needsPair) {\n      const guideBtn = el(\n        \"button\",\n        {\n          type: \"button\",\n          class: \"gb-bar-btn\",\n          \"data-tone\": \"cobalt\",\n          \"data-active\": String(state.drawerTab === \"setup\"),\n        },\n        [svgIcon(\"terminal\", 12), el(\"span\", { text: needsPair ? tr(\"overlay.barPairGemini\") : tr(\"overlay.barConnectLocal\") })]\n      );";
+    if !out.contains(top_needs_anchor) {
+        bail!("bridge_overlay.js 未找到 renderTop needsPair 锚点");
+    }
+    let top_needs_rep = "    const needsPair = svcState === \"ready\" && isProfileNeedsPair(dash);\n\n    if (svcState === \"error\" || svcState === \"offline\" || needsPair) {\n      const pendingBarLabel = needsPair ? agyPendingPairingHint(dash, true) : null;\n      const guideBtn = el(\n        \"button\",\n        {\n          type: \"button\",\n          class: \"gb-bar-btn\",\n          \"data-tone\": pendingBarLabel ? \"warn\" : \"cobalt\",\n          \"data-active\": String(state.drawerTab === \"setup\"),\n        },\n        [svgIcon(\"terminal\", 12), el(\"span\", { text: needsPair ? (pendingBarLabel || tr(\"overlay.barPairGemini\")) : tr(\"overlay.barConnectLocal\") })]\n      );";
+    out = out.replacen(top_needs_anchor, top_needs_rep, 1);
+
+    Ok(out)
+}
+
+/// 对本机已安装的 `native_host.py`（含 venv site-packages 与源码仓）及 Firefox 扩展 `bridge_overlay.js` 执行幂等隔离补丁。
+pub fn apply_agy_route_bridge_patches(agy_data_dir: &Path) -> Result<usize> {
+    let mut patched_files = 0usize;
+    let state_dir = resolve_gemini_bridge_state_dir();
+
+    // 1. 修补 native_host.py（源码仓 + 运行中 venv site-packages，短进程实时生效且无需重启在线隧道）
+    let mut py_candidates = vec![
+        agy_data_dir
+            .join("gemini-bridge-repo")
+            .join("backend")
+            .join("gemini_bridge")
+            .join("native_host.py"),
+    ];
+    #[cfg(windows)]
+    {
+        py_candidates.push(
+            state_dir
+                .join("install")
+                .join("venv")
+                .join("Lib")
+                .join("site-packages")
+                .join("gemini_bridge")
+                .join("native_host.py"),
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let lib_dir = state_dir.join("install").join("venv").join("lib");
+        if let Ok(entries) = std::fs::read_dir(&lib_dir) {
+            for ent in entries.flatten() {
+                let p = ent
+                    .path()
+                    .join("site-packages")
+                    .join("gemini_bridge")
+                    .join("native_host.py");
+                if p.is_file() {
+                    py_candidates.push(p);
+                }
+            }
+        }
+    }
+
+    for py_path in py_candidates {
+        if py_path.is_file()
+            && let Ok(raw) = std::fs::read_to_string(&py_path)
+            && !raw.contains(NATIVE_HOST_PATCH_MARKER)
+            && let Ok(patched) = patch_native_host_py_source(&raw)
+            && std::fs::write(&py_path, patched).is_ok()
+        {
+            patched_files += 1;
+        }
+    }
+
+    // 2. 修补 Firefox 隔离扩展产物 bridge_overlay.js
+    if let Some(addon_dir) = detect_firefox_addon_dir(agy_data_dir) {
+        let overlay_js = addon_dir.join("bridge_overlay.js");
+        if overlay_js.is_file()
+            && let Ok(raw) = std::fs::read_to_string(&overlay_js)
+            && !raw.contains(OVERLAY_JS_PATCH_MARKER)
+            && let Ok(patched) = patch_firefox_overlay_js_source(&raw)
+            && std::fs::write(&overlay_js, patched).is_ok()
+        {
+            patched_files += 1;
+        }
+    }
+
+    Ok(patched_files)
 }
 
 #[cfg(test)]
@@ -1298,5 +1671,93 @@ mod tests {
         let redacted = redact_sensitive_log(&line, tok);
         assert!(!redacted.contains(tok));
         assert!(redacted.contains("[REDACTED_TUNNEL_TOKEN]"));
+    }
+
+    #[test]
+    fn extract_pairing_ticket_accepts_raw_url_and_cli_command() {
+        let hex48 = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let b64_32 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123_-";
+
+        assert_eq!(extract_pairing_ticket(hex48).unwrap(), hex48);
+        assert_eq!(
+            extract_pairing_ticket(&format!("  gemini-bridge approve {hex48}  ")).unwrap(),
+            hex48
+        );
+        assert_eq!(
+            extract_pairing_ticket(&format!(
+                "https://demo-tunnel.trycloudflare.com/owner/{hex48}?continue=1"
+            ))
+            .unwrap(),
+            hex48
+        );
+        assert_eq!(
+            extract_pairing_ticket(&format!("gemini-bridge approve {b64_32}")).unwrap(),
+            b64_32
+        );
+        assert!(extract_pairing_ticket("gemini-bridge approve <pairing-code>").is_err());
+        assert!(extract_pairing_ticket("   ").is_err());
+    }
+
+    #[test]
+    fn parse_native_manifest_launcher_path_extracts_path() {
+        let raw = r#"{
+            "name": "com.geminibridge.host",
+            "path": "/tmp/custom-gemini-bridge/native-host",
+            "type": "stdio"
+        }"#;
+        assert_eq!(
+            parse_native_manifest_launcher_path(raw),
+            Some(PathBuf::from("/tmp/custom-gemini-bridge/native-host"))
+        );
+        assert_eq!(parse_native_manifest_launcher_path("{}"), None);
+    }
+
+    #[test]
+    fn inspect_owner_pairing_progress_counts_unexpired_pending_and_approved() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "agy-route-gb-owner-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("owner.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE records(kind TEXT, k TEXT, client TEXT, expiry INTEGER, data TEXT, PRIMARY KEY(kind,k));",
+            )
+            .unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            conn.execute(
+                "INSERT INTO records VALUES ('pending', 'k1', 'c1', ?1, '[\"c1\",{},false]')",
+                [now + 300],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO records VALUES ('pending', 'k2', 'c1', ?1, '[\"c1\",{},true]')",
+                [now + 180],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO records VALUES ('pending', 'k3_expired', 'c1', ?1, '[\"c1\",{},true]')",
+                [now - 10],
+            )
+            .unwrap();
+        }
+        let (wait_approve, wait_continue) = inspect_owner_pairing_progress(&tmp_dir);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert_eq!(wait_approve, 1);
+        assert_eq!(wait_continue, 1);
+    }
+
+    #[test]
+    fn bridge_patches_are_idempotent() {
+        let sample_py = "def dashboard():\n    return {\n        \"service\": {\"state\": \"ready\" if instance else \"offline\", **service},\n    }\n";
+        let p1 = patch_native_host_py_source(sample_py).unwrap();
+        assert!(p1.contains(NATIVE_HOST_PATCH_MARKER));
+        let p2 = patch_native_host_py_source(&p1).unwrap();
+        assert_eq!(p1, p2);
     }
 }
