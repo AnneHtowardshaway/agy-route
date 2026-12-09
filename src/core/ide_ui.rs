@@ -1057,6 +1057,51 @@ async fn handle_rpc_request(
                     "error": format!("agy-route 动态路由口 127.0.0.1:{router_port} 暂未在线，请先检查托盘守护"),
                 }));
             }
+            // Fail-Closed 出口连通预检：关停旧窗口前先验证动态路由到 Google API 的端到端 TLS 可达性
+            let preflight_res = crate::bridge::probe::preflight_google_api_via_port(
+                router_port,
+                crate::bridge::probe::DEFAULT_PREFLIGHT_TIMEOUT_SECS,
+            )
+            .await;
+            let checked_at = chrono::Utc::now().timestamp();
+            let accounts = cb.store.list_accounts().unwrap_or_default();
+            let proxies = cb.store.list_proxies().unwrap_or_default();
+            let (active_email, _) = detect_active_system_state(&app_settings);
+            let active_proxy = active_email
+                .as_deref()
+                .and_then(|em| accounts.iter().find(|a| a.email.eq_ignore_ascii_case(em)))
+                .and_then(|a| a.bound_proxy_id.as_deref())
+                .and_then(|pid| proxies.iter().find(|p| p.id == pid));
+            if let Some(proxy) = active_proxy {
+                match &preflight_res {
+                    Ok(latency_ms) => {
+                        let _ = cb.store.update_proxy_preflight_status(
+                            &proxy.id,
+                            Some(*latency_ms),
+                            None,
+                            checked_at,
+                        );
+                    }
+                    Err(e) => {
+                        let node_err = format!("Google API 预检失败: {e}");
+                        let _ = cb.store.update_proxy_preflight_status(
+                            &proxy.id,
+                            None,
+                            Some(&node_err),
+                            checked_at,
+                        );
+                    }
+                }
+            }
+            if let Err(e) = preflight_res {
+                return Ok(json!({
+                    "ok": false,
+                    "preflightFailed": true,
+                    "error": format!(
+                        "已中止托管重启（保留当前窗口）：动态路由 127.0.0.1:{router_port} 无法连通 Google API（{e}）。请检查代理节点或更换健康出口后重试"
+                    ),
+                }));
+            }
             let settings_for_launch = app_settings.clone();
             let switch_lock = cb.switch_lock.clone();
             tokio::spawn(async move {

@@ -128,6 +128,7 @@ pub async fn spawn_ide_router_listener(
     port: u16,
     route_slot: Arc<RwLock<Option<IdeRouteEntry>>>,
     policy_slot: Arc<RwLock<IdeSplitPolicy>>,
+    conn_cancel_slot: Arc<RwLock<watch::Sender<bool>>>,
 ) -> Result<(watch::Sender<bool>, Arc<BridgeStats>, u16)> {
     let bind_addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&bind_addr)
@@ -153,12 +154,14 @@ pub async fn spawn_ide_router_listener(
                             let _ = stream.set_nodelay(true);
                             let slot = route_slot.clone();
                             let p_slot = policy_slot.clone();
+                            let c_slot = conn_cancel_slot.clone();
                             let st = stats_bg.clone();
                             tokio::spawn(async move {
                                 st.active_conns.fetch_add(1, Ordering::Relaxed);
                                 st.total_conns.fetch_add(1, Ordering::Relaxed);
                                 let route = slot.read().await.clone();
                                 let policy = p_slot.read().await.clone();
+                                let conn_cancel_rx = c_slot.read().await.subscribe();
                                 let res = if policy.is_global() {
                                     match route {
                                         None => reject_fail_closed(stream, &st, "IDE 动态路由尚未绑定任何账号出口（Fail-Closed 已拒连）").await,
@@ -169,19 +172,12 @@ pub async fn spawn_ide_router_listener(
                                             reject_fail_closed(stream, &st, &format!("出口 {} 已标记送中（Fail-Closed 已拒连）", entry.node.name)).await
                                         }
                                         Some(entry) => {
-                                            let cancel_rx = entry.cancel_tx.subscribe();
-                                            handle_client_routed(stream, Some(entry.node), &st, true, Some(policy), Some(cancel_rx)).await
+                                            handle_client_routed(stream, Some(entry.node), &st, true, Some(policy), Some(conn_cancel_rx)).await
                                         }
                                     }
                                 } else {
-                                    let (node_opt, cancel_rx) = match route {
-                                        Some(entry) => {
-                                            let crx = entry.cancel_tx.subscribe();
-                                            (Some(entry.node), Some(crx))
-                                        }
-                                        None => (None, None),
-                                    };
-                                    handle_client_routed(stream, node_opt, &st, true, Some(policy), cancel_rx).await
+                                    let node_opt = route.map(|entry| entry.node);
+                                    handle_client_routed(stream, node_opt, &st, true, Some(policy), Some(conn_cancel_rx)).await
                                 };
                                 if let Err(err) = res {
                                     st.failed_conns.fetch_add(1, Ordering::Relaxed);
@@ -521,7 +517,7 @@ async fn handle_socks5(
     timeout(HANDSHAKE_TIMEOUT, client.read_exact(&mut port_buf)).await??;
     let target_port = u16::from_be_bytes(port_buf);
 
-    let (mut upstream, route_tag) =
+    let (mut upstream, _route_tag) =
         match dial_with_policy(node, policy, &target_host, target_port, use_effective, stats).await
         {
             Ok((s, tag, egress)) => {
@@ -560,16 +556,13 @@ async fn handle_socks5(
             }
         };
 
-    let active_cancel = if route_tag == "account" {
-        cancel_rx
-    } else {
-        None
-    };
+    // 所有路由分支（account / hop / direct）均订阅路由代际取消信号，防止切换模式或切号后残留旧长连接漏流
+    let active_cancel = cancel_rx;
     if active_cancel.as_ref().is_some_and(|r| *r.borrow()) {
         let _ = client
             .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
-        bail!("拨号完成前账号路由已切换，已 Fail-Closed 拦截首批字节发往旧出口");
+        bail!("拨号完成前路由或分流策略已切换，已 Fail-Closed 拦截首批字节发往旧出口");
     }
     client
         .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -618,7 +611,7 @@ async fn handle_http(
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = parse_authority(target, 443)?;
-        let (mut upstream, route_tag) =
+        let (mut upstream, _route_tag) =
             match dial_with_policy(node, policy, &host, port, use_effective, stats).await {
                 Ok((s, tag, egress)) => {
                     stats
@@ -645,16 +638,12 @@ async fn handle_http(
                     };
                 }
             };
-        let active_cancel = if route_tag == "account" {
-            cancel_rx
-        } else {
-            None
-        };
+        let active_cancel = cancel_rx;
         if active_cancel.as_ref().is_some_and(|r| *r.borrow()) {
             let _ = client
                 .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await;
-            bail!("CONNECT 拨号完成前账号路由已切换，已中止向旧出口发送数据");
+            bail!("CONNECT 拨号完成前路由或分流策略已切换，已中止向旧出口发送数据");
         }
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -683,7 +672,7 @@ async fn handle_http(
             path_and_query.push_str(q);
         }
 
-        let (mut upstream, route_tag) =
+        let (mut upstream, _route_tag) =
             match dial_with_policy(node, policy, &host, port, use_effective, stats).await {
                 Ok((s, tag, egress)) => {
                     stats
@@ -711,16 +700,12 @@ async fn handle_http(
                 }
             };
 
-        let active_cancel = if route_tag == "account" {
-            cancel_rx
-        } else {
-            None
-        };
+        let active_cancel = cancel_rx;
         if active_cancel.as_ref().is_some_and(|r| *r.borrow()) {
             let _ = client
                 .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await;
-            bail!("HTTP 拨号完成前账号路由已切换，已中止向旧出口发送请求");
+            bail!("HTTP 拨号完成前路由或分流策略已切换，已中止向旧出口发送请求");
         }
 
         let mut rewritten = format!("{method} {path_and_query} {version}\r\n");

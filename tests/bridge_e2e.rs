@@ -1072,7 +1072,13 @@ async fn ide_router_preflight_blocks_dead_or_blackhole_and_allows_reachable_upst
         3,
     )
     .await;
-    let _ = ok_task.await;
+    let ok_abort = ok_task.abort_handle();
+    if tokio::time::timeout(std::time::Duration::from_millis(500), ok_task)
+        .await
+        .is_err()
+    {
+        ok_abort.abort();
+    }
     assert!(
         ok_res.is_ok(),
         "reachable upstream returning 401 must pass preflight, got: {ok_res:?}"
@@ -1117,6 +1123,148 @@ fn store_preflight_status_preserves_egress_ip_and_clears_error_on_recovery() {
     assert_eq!(after_ok.last_egress_ip.as_deref(), Some("198.51.100.7"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// 验收 BUG-P1-08：在 split 模式下建立的 direct / hop 长连接，热切换策略至 global 时必须在 <200ms 内被主动断流。
+#[tokio::test]
+async fn ide_router_split_to_global_closes_existing_direct_and_hop_conns() {
+    use std::time::{Duration, Instant};
+
+    use agy_route::bridge::split::IdeSplitPolicy;
+    use agy_route::core::models::AppSettings;
+
+    // 1. 本地持久回显服务端（模拟 direct 目标长连接）
+    let echo_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo_srv.local_addr().unwrap().port();
+    let echo_task = tokio::spawn(async move {
+        if let Ok((mut s, _)) = echo_srv.accept().await {
+            let mut buf = [0u8; 64];
+            while let Ok(n) = s.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                if s.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    // 2. 本地持久 SOCKS5 跳板服务端（模拟 hop 长连接，建连后持续保持开启）
+    let hop_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hop_port = hop_srv.local_addr().unwrap().port();
+    let hop_task = tokio::spawn(async move {
+        if let Ok((mut c, _)) = hop_srv.accept().await {
+            let mut hdr = [0u8; 2];
+            if c.read_exact(&mut hdr).await.is_ok() {
+                let mut m = vec![0u8; hdr[1] as usize];
+                let _ = c.read_exact(&mut m).await;
+                let _ = c.write_all(&[0x05, 0x00]).await;
+                let mut req = [0u8; 4];
+                if c.read_exact(&mut req).await.is_ok() {
+                    if req[3] == 0x03 {
+                        let mut l = [0u8; 1];
+                        let _ = c.read_exact(&mut l).await;
+                        let mut rest = vec![0u8; l[0] as usize + 2];
+                        let _ = c.read_exact(&mut rest).await;
+                    }
+                    let _ = c
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    let mut buf = [0u8; 64];
+                    while let Ok(n) = c.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if c.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let mgr = BridgeManager::new();
+    let router_port = mgr.ensure_ide_router_running(0).await.unwrap();
+
+    let mut split_settings = AppSettings::default();
+    split_settings.ide_route_mode = "split".into();
+    split_settings.ide_split_fallback = "hop".into();
+    split_settings.default_local_hop = format!("socks5://127.0.0.1:{hop_port}");
+    mgr.set_ide_split_policy(IdeSplitPolicy::from_settings(&split_settings))
+        .await;
+
+    // 绑定一个有效账号节点（即使后续保持同账号，仅切分流策略也应瞬断所有存量连接）
+    let mut node = make_test_node("p-acc", "acc-us", 10899);
+    node.local_port = 0;
+    mgr.set_ide_route("acc-1", "u@example.com", node)
+        .await
+        .unwrap();
+
+    // 建立 direct 长连接（127.0.0.1:<echo_port> 命中内置本地直连）
+    let mut direct_conn = tokio::net::TcpStream::connect(("127.0.0.1", router_port))
+        .await
+        .unwrap();
+    let req_direct = format!(
+        "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n"
+    );
+    direct_conn.write_all(req_direct.as_bytes()).await.unwrap();
+    let mut hdr_buf = [0u8; 128];
+    let n = direct_conn.read(&mut hdr_buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&hdr_buf[..n]).contains("200 Connection Established"));
+    direct_conn.write_all(b"ping-direct").await.unwrap();
+    let mut echo_buf = [0u8; 32];
+    let n2 = direct_conn.read(&mut echo_buf).await.unwrap();
+    assert_eq!(&echo_buf[..n2], b"ping-direct");
+
+    // 建立 hop 长连接（github.com:443 在 split+hop 模式下走前置跳板）
+    let mut hop_conn = tokio::net::TcpStream::connect(("127.0.0.1", router_port))
+        .await
+        .unwrap();
+    hop_conn
+        .write_all(b"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
+        .await
+        .unwrap();
+    let n = hop_conn.read(&mut hdr_buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&hdr_buf[..n]).contains("200 Connection Established"));
+    hop_conn.write_all(b"ping-hop").await.unwrap();
+    let n3 = hop_conn.read(&mut echo_buf).await.unwrap();
+    assert_eq!(&echo_buf[..n3], b"ping-hop");
+
+    // 热切换策略：split -> global
+    let mut global_settings = split_settings.clone();
+    global_settings.ide_route_mode = "global".into();
+    let switched_at = Instant::now();
+    mgr.set_ide_split_policy(IdeSplitPolicy::from_settings(&global_settings))
+        .await;
+
+    // 断言 direct 与 hop 两条旧长连接均在 <200ms 内被服务端主动关闭
+    let mut drain_d = [0u8; 16];
+    let d_res = tokio::time::timeout(Duration::from_millis(200), direct_conn.read(&mut drain_d))
+        .await
+        .expect("direct keep-alive connection must close within 200ms after split->global switch");
+    assert!(
+        matches!(d_res, Ok(0) | Err(_)),
+        "expected EOF/closed on direct conn, got {d_res:?}"
+    );
+
+    let mut drain_h = [0u8; 16];
+    let h_res = tokio::time::timeout(Duration::from_millis(200), hop_conn.read(&mut drain_h))
+        .await
+        .expect("hop keep-alive connection must close within 200ms after split->global switch");
+    assert!(
+        matches!(h_res, Ok(0) | Err(_)),
+        "expected EOF/closed on hop conn, got {h_res:?}"
+    );
+    assert!(
+        switched_at.elapsed() < Duration::from_millis(200),
+        "disconnect latency exceeded 200ms"
+    );
+
+    echo_task.abort();
+    hop_task.abort();
+    mgr.stop_all().await;
 }
 
 /// 可选本机真端口只读冒烟测试（默认 ignored，不干扰离线/CI `cargo test`）。

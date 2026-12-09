@@ -568,8 +568,22 @@ fn taskkill_pids(pids: &[u32], force: bool) {
     }
 }
 
-/// 在 macOS 强杀超时回退时，识别同一 Antigravity `.app` 目录树下残留的 Electron Helper / `--type=` 子进程，
-/// 防止仅杀主 PID 后遗留旧渲染/网络 Helper 进程。
+/// 纯判定：给定的小写规范路径与命令行参数是否属于 macOS `.app` 包下的 Electron Helper / 资源二进制子进程。
+/// 覆盖 `/Contents/Frameworks/`、`--type=` 渲染/网络/GPU 子进程及 `/Contents/Resources/bin/`（如 `agy-desktop-helper`、`agy-desktop-rtc`）。
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_bundle_helper_process(exe_norm: &str, cmd_args: &[String]) -> bool {
+    let in_ag_bundle = exe_norm.contains("/antigravity.app/")
+        || exe_norm.contains("/antigravity ide.app/");
+    if !in_ag_bundle {
+        return false;
+    }
+    exe_norm.contains("/contents/frameworks/")
+        || exe_norm.contains("/contents/resources/bin/")
+        || cmd_args.iter().any(|a| a.starts_with("--type="))
+}
+
+/// 在 macOS 强杀超时回退及退净复核时，识别同一 Antigravity `.app` 目录树下残留的 Electron Helper / 资源子进程，
+/// 防止仅杀主 PID 后遗留旧渲染/网络/Helper 进程继续持有文件锁或旧连接。
 #[cfg(target_os = "macos")]
 fn list_running_macos_helper_pids(target: SwitchTarget) -> Vec<u32> {
     if target == SwitchTarget::Agy {
@@ -597,17 +611,12 @@ fn list_running_macos_helper_pids(target: SwitchTarget) -> Vec<u32> {
         if is_self_or_manager(&name, &exe_norm) || is_language_server_image(&name) {
             continue;
         }
-        let in_ag_bundle = exe_norm.contains("/antigravity.app/")
-            || exe_norm.contains("/antigravity ide.app/");
-        if !in_ag_bundle {
-            continue;
-        }
-        let is_helper = exe_norm.contains("/contents/frameworks/")
-            || proc_
-                .cmd()
-                .iter()
-                .any(|a| a.to_string_lossy().starts_with("--type="));
-        if !is_helper {
+        let cmd_args: Vec<String> = proc_
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if !is_macos_bundle_helper_process(&exe_norm, &cmd_args) {
             continue;
         }
         let is_ide = is_ide_path(&exe_norm) || is_ide_path(&name);
@@ -668,6 +677,13 @@ pub fn close_desktop_processes(target: SwitchTarget, timeout_secs: u64) -> Resul
             let stray_helpers = list_running_macos_helper_pids(target);
             if !stray_helpers.is_empty() {
                 taskkill_pids(&stray_helpers, true);
+                let helper_deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < helper_deadline {
+                    if list_running_macos_helper_pids(target).is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
             }
         }
     }
@@ -696,11 +712,19 @@ pub fn close_desktop_processes(target: SwitchTarget, timeout_secs: u64) -> Resul
         }
     }
 
-    // Fail-Closed 复核
-    let still_running = list_running_desktop_pids(target);
+    // Fail-Closed 复核（macOS 同时复核残留 Helper / Resources/bin 子进程，确保 100% 退净才放行凭据写入）
+    let mut still_running = list_running_desktop_pids(target);
+    #[cfg(target_os = "macos")]
+    {
+        for p in list_running_macos_helper_pids(target) {
+            if !still_running.contains(&p) {
+                still_running.push(p);
+            }
+        }
+    }
     if !still_running.is_empty() {
         bail!(
-            "无法关闭残留 Antigravity / language_server 进程 (PID {:?})，已中止凭据写入以防串号（请手动关闭或检查提权进程）",
+            "无法关闭残留 Antigravity / Helper / language_server 进程 (PID {:?})，已中止凭据写入以防串号（请手动关闭或检查提权进程）",
             still_running
         );
     }
@@ -1628,6 +1652,34 @@ mod tests {
         assert!(!is_antigravity_process_match(
             "antigravity helper (renderer)",
             "/applications/antigravity.app/contents/frameworks/antigravity helper (renderer).app/contents/macos/antigravity helper (renderer)"
+        ));
+    }
+
+    #[test]
+    fn macos_helper_detection_covers_frameworks_resources_and_type_flag() {
+        assert!(is_macos_bundle_helper_process(
+            "/applications/antigravity.app/contents/frameworks/antigravity helper (renderer).app/contents/macos/antigravity helper (renderer)",
+            &[]
+        ));
+        assert!(is_macos_bundle_helper_process(
+            "/applications/antigravity.app/contents/resources/bin/agy-desktop-helper",
+            &[]
+        ));
+        assert!(is_macos_bundle_helper_process(
+            "/applications/antigravity.app/contents/resources/bin/agy-desktop-rtc",
+            &[]
+        ));
+        assert!(is_macos_bundle_helper_process(
+            "/applications/antigravity.app/contents/macos/antigravity",
+            &["--type=utility".into()]
+        ));
+        assert!(!is_macos_bundle_helper_process(
+            "/applications/antigravity.app/contents/macos/antigravity",
+            &[]
+        ));
+        assert!(!is_macos_bundle_helper_process(
+            "/applications/other.app/contents/frameworks/helper",
+            &["--type=renderer".into()]
         ));
     }
 }

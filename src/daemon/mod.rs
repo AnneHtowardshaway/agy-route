@@ -596,6 +596,41 @@ async fn preflight_active_ide_route(
     }
 }
 
+/// 拉起任意隔离 Camoufox 窗口（OAuth 登录 / 过验证 / 去申诉 / Gemini Web）前执行无凭据 Google API TLS 预检。
+/// 预检结果通过轻量 `update_proxy_preflight_status` 回写，避免覆盖节点既有的出口 IP、送中标记或 SOCKS5 状态。
+async fn preflight_proxy_port_for_browser(
+    store: &Store,
+    proxy: &ProxyNode,
+    port: u16,
+    action_label: &str,
+) -> Result<u64> {
+    let checked_at = chrono::Utc::now().timestamp();
+    match preflight_google_api_via_port(port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+        Ok(latency_ms) => {
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                Some(latency_ms),
+                None,
+                checked_at,
+            );
+            Ok(latency_ms)
+        }
+        Err(e) => {
+            let node_err = format!("Google API 预检失败: {e}");
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                None,
+                Some(&node_err),
+                checked_at,
+            );
+            anyhow::bail!(
+                "已拦截{action_label}：出口「{}」(127.0.0.1:{port}) 无法连通 Google API（{e}）。请切换可用节点或更换健康出口后重试",
+                proxy.name
+            );
+        }
+    }
+}
+
 async fn launch_ide_with_active_route_inner(
     store: &Store,
     bridge: &BridgeManager,
@@ -2564,11 +2599,22 @@ async fn run_backend_loop(
                         let proxy = st
                             .get_proxy(&proxy_id)?
                             .ok_or_else(|| anyhow!("所选出口代理不存在"))?;
-                        let port = if local_port > 0 {
-                            ensure_or_reuse_proxy_port(&br, &proxy).await?
+                        let port = if local_port > 0
+                            && crate::bridge::check_local_port_open("127.0.0.1", local_port, 150)
+                                .await
+                                .is_some()
+                        {
+                            local_port
                         } else {
                             ensure_or_reuse_proxy_port(&br, &proxy).await?
                         };
+                        preflight_proxy_port_for_browser(
+                            &st,
+                            &proxy,
+                            port,
+                            "拉起 OAuth 隔离浏览器",
+                        )
+                        .await?;
                         let existing_dir = profile_slot.lock().await.clone();
                         let dir = match existing_dir {
                             Some(d) if d.is_dir() => d,
@@ -3882,6 +3928,7 @@ pub async fn open_account_browser_inner(
         .ok_or_else(|| anyhow!("账号不存在"))?;
     let proxy = resolve_bound_proxy(store, &acc)?;
     let port = ensure_or_reuse_proxy_port(bridge, &proxy).await?;
+    preflight_proxy_port_for_browser(store, &proxy, port, "拉起隔离浏览器").await?;
     let outcome = launch_account_browser(store, &settings, &acc, &proxy, port, url)?;
     let action = if outcome.reused_running {
         "已复用运行中窗口"
@@ -3944,28 +3991,8 @@ pub async fn open_account_gemini_bridge_web_inner(
     let proxy = resolve_bound_proxy(store, &acc)?;
     let port = ensure_or_reuse_proxy_port(bridge, &proxy).await?;
 
-    // Fail-Closed 预检该出口到 Google API 的真实 TLS 可达性，防止打开黑洞窗口触发重连异常
-    if let Err(e) = preflight_google_api_via_port(port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
-        let now = chrono::Utc::now().timestamp();
-        let err_msg = format!("出口预检失败: {e}");
-        let _ = store.update_proxy_probe(&ProbeResult {
-            proxy_id: proxy.id.clone(),
-            local_port: port,
-            ok: false,
-            egress_ip: proxy.last_egress_ip.clone(),
-            latency_ms: None,
-            hk_redirected: proxy.hk_redirected,
-            google_oauth_ok: false,
-            socks5_ok: None,
-            detail: err_msg,
-            checked_at: now,
-        });
-        anyhow::bail!(
-            "已拦截打开隔离窗口：账号 {} 绑定的出口「{}」(127.0.0.1:{port}) 无法完成 Google TLS 握手（{e}）。请更换节点或改绑健康出口后再打开，以免触发 Google 异常会话风控",
-            acc.email,
-            proxy.name
-        );
-    }
+    // Fail-Closed 预检该出口到 Google API 的真实 TLS 可达性，轻量回写状态且防止打开黑洞窗口
+    preflight_proxy_port_for_browser(store, &proxy, port, "拉起 Gemini Web 隔离窗口").await?;
 
     let outcome = launch_account_browser_with_addons(
         store,
@@ -4288,5 +4315,68 @@ mod tests {
             r#"{"args":["C:\\work"]}"#,
         );
         assert!(validate_control_request(&r_ok, 18920, tok, true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn browser_preflight_blocks_unreachable_port_fast_and_preserves_metadata() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "agy-route-browser-preflight-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open_in(&tmp_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let now = chrono::Utc::now().timestamp();
+        let proxy = ProxyNode {
+            id: "p-browser-dead".into(),
+            name: "OAuth测试坏节点".into(),
+            local_port: closed_port,
+            upstream_url: "socks5://127.0.0.1:1".into(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "US".into(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: Some("US".into()),
+            isp: None,
+            external_relay: None,
+            source: "manual".into(),
+            last_egress_ip: Some("198.51.100.88".into()),
+            last_latency_ms: Some(150),
+            hk_redirected: Some(false),
+            last_checked_at: Some(now - 300),
+            last_error: None,
+            notes: String::new(),
+        };
+        store.upsert_proxy(&proxy).unwrap();
+
+        let start = std::time::Instant::now();
+        let err = preflight_proxy_port_for_browser(&store, &proxy, closed_port, "拉起 OAuth 隔离浏览器")
+            .await
+            .expect_err("unreachable proxy must be blocked before launching browser");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(6),
+            "browser preflight must fail within 6s"
+        );
+        assert!(
+            err.to_string().contains("拉起 OAuth 隔离浏览器"),
+            "unexpected error: {err}"
+        );
+
+        let saved = store.get_proxy(&proxy.id).unwrap().unwrap();
+        assert!(
+            saved
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Google API 预检失败"))
+        );
+        assert_eq!(saved.last_egress_ip.as_deref(), Some("198.51.100.88"));
+        assert_eq!(saved.hk_redirected, Some(false));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

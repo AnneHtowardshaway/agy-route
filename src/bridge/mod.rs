@@ -366,18 +366,43 @@ pub async fn detect_local_proxy_candidates() -> Vec<LocalProxyCandidate> {
 }
 
 /// 多路本地常驻双协议桥接管理器（支持 Managed 109XX 独立托管 + External 108XX 复用探活 + IDE 动态路由口 18921）。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct BridgeManager {
     running: Arc<Mutex<HashMap<String, RunningEntry>>>,
     ide_router: Arc<Mutex<Option<RunningIdeRouter>>>,
     ide_route_target: Arc<RwLock<Option<IdeRouteEntry>>>,
     ide_split_policy: Arc<RwLock<IdeSplitPolicy>>,
+    ide_conn_cancel: Arc<RwLock<watch::Sender<bool>>>,
     ide_generation: Arc<AtomicU64>,
+}
+
+impl Default for BridgeManager {
+    fn default() -> Self {
+        let (cancel_tx, _) = watch::channel(false);
+        Self {
+            running: Arc::new(Mutex::new(HashMap::new())),
+            ide_router: Arc::new(Mutex::new(None)),
+            ide_route_target: Arc::new(RwLock::new(None)),
+            ide_split_policy: Arc::new(RwLock::new(IdeSplitPolicy::default())),
+            ide_conn_cancel: Arc::new(RwLock::new(cancel_tx)),
+            ide_generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
 }
 
 impl BridgeManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 轮换 `:18921` 全局活动连接取消通道并向旧代际全部连接（`account` / `hop` / `direct`）发送断流信号。
+    async fn rotate_ide_conn_cancel(&self) {
+        let (new_tx, _) = watch::channel(false);
+        let prev = {
+            let mut slot = self.ide_conn_cancel.write().await;
+            std::mem::replace(&mut *slot, new_tx)
+        };
+        let _ = prev.send(true);
     }
 
     /// 确保 IDE 专属动态路由口（默认 127.0.0.1:18921）常驻监听；端口号变化时热重启监听。
@@ -398,6 +423,7 @@ impl BridgeManager {
             port,
             self.ide_route_target.clone(),
             self.ide_split_policy.clone(),
+            self.ide_conn_cancel.clone(),
         )
         .await?;
         let mut guard = self.ide_router.lock().await;
@@ -444,6 +470,7 @@ impl BridgeManager {
         if let Some(prev) = old_cancel {
             let _ = prev.send(true);
         }
+        self.rotate_ide_conn_cancel().await;
     }
 
     /// 原子切换 IDE 动态路由口指向目标账号的专属出口，并立即断开上一代残留连接。
@@ -475,6 +502,7 @@ impl BridgeManager {
         if let Some(prev) = old {
             let _ = prev.cancel_tx.send(true);
         }
+        self.rotate_ide_conn_cancel().await;
         // 清理上一次错误提示（如果有）
         if let Some(ref router) = *self.ide_router.lock().await {
             let mut err_slot = router.stats.last_error.write().await;
@@ -492,6 +520,7 @@ impl BridgeManager {
         if let Some(prev) = old {
             let _ = prev.cancel_tx.send(true);
         }
+        self.rotate_ide_conn_cancel().await;
     }
 
     /// 刷新当前 IDE 动态路由中的节点配置（例如编辑出口参数或禁用/送中标记变更后立即生效）。

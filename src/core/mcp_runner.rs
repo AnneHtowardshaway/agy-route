@@ -31,7 +31,7 @@ use crate::core::fingerprint::{read_current_agy_installation_id, write_agy_insta
 use crate::core::keyring_win::{
     read_system_keyring_raw, write_and_verify_system_keyring, write_system_keyring_raw,
 };
-use crate::core::models::{AccountRecord, AppSettings};
+use crate::core::models::{AccountRecord, AppSettings, ProxyNode};
 use crate::core::oauth::refresh_access_token_via_bridge;
 use crate::core::process::{ProcessTreeGuard as WorkerProcessTreeGuard, find_agy_executable};
 use crate::core::storage::Store;
@@ -497,6 +497,9 @@ impl McpJobManager {
                 proxy.name
             );
         }
+
+        // 2.5 Fail-Closed Google API TLS 出口预检：改写系统 Keyring 前确认上游真实可达，避免坏节点白白锁死全局 Keyring 14s
+        preflight_mcp_proxy_port(&store, &account, &proxy, single_port).await?;
 
         // 3. 预刷新满血 60 分钟 Token（经该账号专属 :109XX 出口，统一归一化秒/毫秒时间戳，确保任务期内不触发 refresh 回写 Keyring）
         let exp_secs = crate::core::oauth::normalize_expiry_secs(account.token.expiry_timestamp);
@@ -1078,6 +1081,57 @@ async fn wait_for_target_auth_handshake(
     )
 }
 
+/// 在 MCP Worker 进入 Token 预刷新或改写全局 Keyring 之前，经专属单号端口执行无凭据 Google API TLS 预检。
+/// 预检失败时轻量回写 `last_error`（保留既有出口 IP 与送中标记）并立即 Fail-Closed 阻断，零触碰系统 Keyring。
+async fn preflight_mcp_proxy_port(
+    store: &Store,
+    account: &AccountRecord,
+    proxy: &ProxyNode,
+    single_port: u16,
+) -> Result<u64> {
+    let res = crate::bridge::probe::preflight_google_api_via_port(
+        single_port,
+        crate::bridge::probe::DEFAULT_PREFLIGHT_TIMEOUT_SECS,
+    )
+    .await;
+    record_mcp_preflight_result(store, account, proxy, single_port, res)
+}
+
+fn record_mcp_preflight_result(
+    store: &Store,
+    account: &AccountRecord,
+    proxy: &ProxyNode,
+    single_port: u16,
+    res: Result<u64>,
+) -> Result<u64> {
+    let checked_at = Utc::now().timestamp();
+    match res {
+        Ok(latency_ms) => {
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                Some(latency_ms),
+                None,
+                checked_at,
+            );
+            Ok(latency_ms)
+        }
+        Err(e) => {
+            let node_err = format!("Google API 预检失败: {e}");
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                None,
+                Some(&node_err),
+                checked_at,
+            );
+            bail!(
+                "已 Fail-Closed 阻断 MCP 派发（未触碰系统 Keyring）：账号 {} 的专属出口「{}」(127.0.0.1:{single_port}) 无法连通 Google API（{e}）",
+                account.email,
+                proxy.name
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1184,5 +1238,90 @@ mod tests {
                 .unwrap()
                 .to_rfc3339();
         assert!(check_mcp_account_policy(&acc, &settings, now).is_ok());
+    }
+
+    #[tokio::test]
+    async fn mcp_preflight_blocks_unreachable_proxy_and_preserves_egress_metadata() {
+        use crate::core::models::{BridgeMode, DeviceProfile, OAuthToken};
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "agy-route-mcp-preflight-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open_in(&tmp_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let now = Utc::now().timestamp();
+        let proxy = ProxyNode {
+            id: "p-mcp-dead".into(),
+            name: "MCP测试坏节点".into(),
+            local_port: closed_port,
+            upstream_url: "socks5://127.0.0.1:1".into(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "US".into(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: Some("US".into()),
+            isp: None,
+            external_relay: None,
+            source: "manual".into(),
+            last_egress_ip: Some("203.0.113.42".into()),
+            last_latency_ms: Some(180),
+            hk_redirected: Some(false),
+            last_checked_at: Some(now - 600),
+            last_error: None,
+            notes: String::new(),
+        };
+        store.upsert_proxy(&proxy).unwrap();
+
+        let acc = AccountRecord {
+            id: "acc-mcp".into(),
+            email: "mcp-worker@example.com".into(),
+            name: None,
+            token: OAuthToken {
+                access_token: "fresh-token".into(),
+                refresh_token: "r".into(),
+                expiry_timestamp: now + 3600,
+                project_id: None,
+                id_token: None,
+                oauth_client_key: None,
+            },
+            device_profile: DeviceProfile::generate(),
+            bound_proxy_id: Some(proxy.id.clone()),
+            browser_profile_dir: None,
+            quota: None,
+            disabled: false,
+            disabled_reason: None,
+            created_at: now - 1000,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: "m1".into(),
+        };
+
+        let err = preflight_mcp_proxy_port(&store, &acc, &proxy, closed_port)
+            .await
+            .expect_err("unreachable proxy port must fail MCP preflight before Keyring lock");
+        assert!(
+            err.to_string().contains("未触碰系统 Keyring"),
+            "unexpected error message: {err}"
+        );
+
+        let saved = store.get_proxy(&proxy.id).unwrap().unwrap();
+        assert!(
+            saved
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Google API 预检失败")),
+            "expected preflight last_error to be recorded"
+        );
+        assert_eq!(saved.last_egress_ip.as_deref(), Some("203.0.113.42"));
+        assert_eq!(saved.hk_redirected, Some(false));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
