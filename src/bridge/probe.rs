@@ -249,6 +249,18 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    /// 等待 mock server 任务短暂收尾；若客户端因沙箱或异常未能连接导致 `accept()` 挂起，则主动中止以防测试永久死锁。
+    async fn finish_or_abort_mock_server(srv: JoinHandle<()>) {
+        let abort_handle = srv.abort_handle();
+        if tokio::time::timeout(Duration::from_millis(500), srv)
+            .await
+            .is_err()
+        {
+            abort_handle.abort();
+        }
+    }
 
     #[tokio::test]
     async fn preflight_rejects_closed_port_quickly() {
@@ -301,7 +313,7 @@ mod tests {
         });
 
         let res = preflight_google_api_via_port(port, 3).await;
-        let _ = srv.await;
+        finish_or_abort_mock_server(srv).await;
         assert!(res.is_err(), "HTTP CONNECT 502 must be rejected");
     }
 
@@ -322,7 +334,7 @@ mod tests {
             });
 
             let res = preflight_url_via_port(port, "http://example.invalid/v1internal:loadCodeAssist", 3).await;
-            let _ = srv.await;
+            finish_or_abort_mock_server(srv).await;
             assert!(
                 res.is_ok(),
                 "HTTP {status_line} from upstream should be treated as reachable, got: {res:?}"
@@ -345,7 +357,7 @@ mod tests {
         });
 
         let res = preflight_url_via_port(port, "http://example.invalid/check", 3).await;
-        let _ = srv.await;
+        finish_or_abort_mock_server(srv).await;
         assert!(res.is_err(), "plain HTTP 502 from proxy must be rejected");
     }
 }
