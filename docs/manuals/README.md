@@ -53,7 +53,7 @@ flowchart TB
 | **03** | **代理桥接池与多号拥挤度治理**<br/>（`代理桥` · `:109XX` / `:108XX`） | [03-proxy-bridge-pool.md](./03-proxy-bridge-pool.md) | 添加/批量导入 SOCKS5/HTTP 节点、配置前置跳板级联、单节点四步测速与 **Google 送中检测**、治理 `≥3` 号拥挤节点 |
 | **04** | **`:18921` 三路智能分流路由**<br/>（`出站路由`） | [04-smart-split-routing.md](./04-smart-split-routing.md) | 切换 `智能分流` / `全局账号代理`、自定义三栏域名规则、使用域名实时命中测试器节约独享住宅流量 |
 | **05** | **多号并发 MCP Server**<br/>（`MCP` · `agy-route-cli mcp`） | [05-concurrent-mcp-server.md](./05-concurrent-mcp-server.md) | 一键接入 Antigravity / Claude Code / Codex、配置 `≤20%` 额度止损线与只读护栏、并发调用 6 大隔离 Worker 工具 |
-| **06** | **Web 桥接（Gemini-Bridge + Camoufox）**<br/>（`Web 桥接` · `agy-route-cli bridge`） | [../web-bridge-manual.md](../web-bridge-manual.md) | 单号同出口拉起预装扩展的隔离 Camoufox，让 Gemini 网页版通过 Cloudflare 隧道与页内 Diff 审批安全读写本地代码仓 |
+| **06** | **Web 桥接（Gemini-Bridge + Camoufox）**<br/>（`Web 桥接` · `agy-route-cli bridge`） | [../web-bridge-manual.md](../web-bridge-manual.md) | 单号同出口拉起预装扩展的隔离 Camoufox，让 Gemini 网页版通过 Cloudflare 隧道与页内 Diff 审批安全读写本地代码仓；同一项目多账号按「接力」单写者推进（交接模板见第六节） |
 | **07** | **原生前端增强与低余量自动接力**<br/>（`前端注入`） | [07-ide-cdp-enhancement.md](./07-ide-cdp-enhancement.md) | 开启窗口内嵌额度环与中文汉化、配置 Agent 空闲防打断自动换号、区分 `Antigravity` 与 `Antigravity IDE` 双客户端路径 |
 | **08** | **命令行、`agyr` 隔离启动与实时 `statusLine`**<br/>（`agy-route-cli` · `agyr`） | [08-cli-agyr-and-statusline.md](./08-cli-agyr-and-statusline.md) | 在任意终端使用 `agyr` / `agyr-<别名>` / `agyr next -c` 隔离运行、开启 `<5ms` 双行实时遥测状态栏、查阅全量 CLI 命令字典 |
 | **09** | **事件审计日志、系统设置与原机基线回滚**<br/>（`日志` · `设置`） | [09-logs-settings-and-baseline-recovery.md](./09-logs-settings-and-baseline-recovery.md) | 排查切号与代理分流日志、查阅四大设置分区默认值、理解本机凭据加密与一键无损回滚首次接管前原机基线 |

@@ -32,7 +32,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "agy_run",
-            "description": "Synchronously run a prompt on an isolated `agy` CLI worker bound to a specific account's dedicated :109XX proxy (zero cross-account leak; safely borrows and restores system Keyring in ~1.5s without interrupting the IDE). Defaults to read-only `plan` mode; pass mode=\"auto\" or dangerously_skip_permissions=true to allow file edits/commands. Supports multi-turn resume via conversation_id.",
+            "description": "Synchronously run a prompt on an isolated `agy` CLI worker bound to a specific account's dedicated :109XX proxy (zero cross-account leak; safely borrows and restores system Keyring in ~1.5s without interrupting the IDE). Defaults to read-only `plan` mode; pass mode=\"auto\" or dangerously_skip_permissions=true to allow file edits/commands. Write modes follow a single-writer relay per git repository: if another running write job already holds the same repo (cwd or add_dirs, including parent/child dirs), the call is rejected with that job_id — agy_wait for it, then hand off. Supports multi-turn resume via conversation_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -87,7 +87,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "agy_spawn",
-            "description": "Spawn a background isolated `agy` CLI worker on a chosen account (:109XX isolated proxy) and return its job_id immediately after the ~1.5s auth handshake completes and system Keyring is restored. Use this to run multiple accounts in parallel (e.g., review on account B while testing on account C), then collect results with agy_status / agy_wait.",
+            "description": "Spawn a background isolated `agy` CLI worker on a chosen account (:109XX isolated proxy) and return its job_id immediately after the ~1.5s auth handshake completes and system Keyring is restored. Use this to run multiple accounts in parallel for read-only `plan` work (e.g., review on account B while analysing on account C), then collect results with agy_status / agy_wait. Write modes allow only one running write job per git repository (single-writer relay); a conflicting write spawn is rejected with the holder's job_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

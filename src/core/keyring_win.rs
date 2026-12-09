@@ -612,7 +612,7 @@ pub fn clear_keyring_lease_journal(data_dir: &std::path::Path) {
 }
 
 #[cfg(windows)]
-fn is_pid_alive(pid: u32) -> bool {
+pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -639,7 +639,7 @@ fn is_pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn is_pid_alive(pid: u32) -> bool {
+pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
@@ -655,7 +655,7 @@ fn is_pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn is_pid_alive(_pid: u32) -> bool {
+pub(crate) fn is_pid_alive(_pid: u32) -> bool {
     false
 }
 

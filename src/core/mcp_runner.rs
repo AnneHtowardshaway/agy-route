@@ -561,6 +561,46 @@ impl McpJobManager {
         }
 
         let job_id = format!("agy-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+
+        // 4.5 同仓库单写者接力租约（BUG-P1-19）：写入模式下 cwd 与 --add-dir 所在仓库同一时刻只允许一个写入任务；
+        //     只读 plan 模式不受限。租约随任务结束（或任一启动失败的提前返回）自动释放。
+        let write_lease = if effective_mode != "plan" || req.dangerously_skip_permissions {
+            let mut dirs = vec![cwd_path.clone()];
+            dirs.extend(
+                req.add_dirs
+                    .iter()
+                    .map(|d| d.trim())
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir()),
+            );
+            let data_dir = store.data_dir().to_path_buf();
+            let lease_job_id = job_id.clone();
+            let holder = if account.cli_alias.trim().is_empty() {
+                "未设置别名".to_string()
+            } else {
+                account.cli_alias.trim().to_string()
+            };
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    let roots = dirs
+                        .iter()
+                        .map(|d| crate::core::mcp_write_lease::resolve_write_root(d))
+                        .collect();
+                    crate::core::mcp_write_lease::RepoWriteLease::acquire(
+                        &data_dir,
+                        roots,
+                        &lease_job_id,
+                        &holder,
+                    )
+                })
+                .await
+                .context("获取同仓库写入租约任务异常")??,
+            )
+        } else {
+            None
+        };
+
         let log_file = std::env::temp_dir().join(format!("agy-mcp-{job_id}.log"));
         let _ = std::fs::remove_file(&log_file);
 
@@ -856,6 +896,9 @@ impl McpJobManager {
                 entry.snapshot.status = final_status;
                 entry.snapshot.error = error_msg;
             }
+            drop(guard);
+            // 先释放写入租约再通知完成，确保 agy_wait 返回后编排方可立即接力派发下一棒写入
+            drop(write_lease);
             let _ = done_tx.send(true);
         });
 

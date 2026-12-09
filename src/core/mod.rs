@@ -17,6 +17,7 @@ pub mod keyring_win;
 pub mod mcp_config;
 pub mod mcp_runner;
 pub mod mcp_server;
+pub mod mcp_write_lease;
 pub mod models;
 pub mod oauth;
 pub mod powertools_bundle;
