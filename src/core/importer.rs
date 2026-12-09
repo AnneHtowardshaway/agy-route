@@ -478,6 +478,39 @@ pub fn detect_cockpit_tools_accounts_dir() -> PathBuf {
     PathBuf::from("~/.cockpit_tools/accounts")
 }
 
+/// 只读探测本机 Antigravity Tools（如 `Antigravity-Manager`）的账号凭据目录：
+/// 优先级：`ANTIGRAVITY_TOOLS_DATA_DIR` -> `~/.antigravity_tools/accounts` -> `%APPDATA%/.antigravity_tools/accounts` (Win) /
+/// `~/Library/Application Support/antigravity-tools/accounts` (macOS) -> 默认 `~/.antigravity_tools/accounts`。
+pub fn detect_antigravity_tools_accounts_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("ANTIGRAVITY_TOOLS_DATA_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let root = expand_user_path(trimmed);
+            let sub = root.join("accounts");
+            return if sub.is_dir() { sub } else { root };
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".antigravity_tools").join("accounts"));
+        candidates.push(home.join(".antigravity_tools"));
+    }
+    if let Some(cfg) = dirs::config_dir() {
+        candidates.push(cfg.join(".antigravity_tools").join("accounts"));
+        candidates.push(cfg.join("antigravity-tools").join("accounts"));
+        candidates.push(cfg.join("Antigravity Tools").join("accounts"));
+    }
+    for cand in &candidates {
+        if cand.is_dir() {
+            let sub = cand.join("accounts");
+            return if sub.is_dir() { sub } else { cand.clone() };
+        }
+    }
+    dirs::home_dir()
+        .map(|h| h.join(".antigravity_tools").join("accounts"))
+        .unwrap_or_else(|| PathBuf::from("~/.antigravity_tools/accounts"))
+}
+
 /// 校验解析报告是否包含至少一条可入库账号；若为空则返回可读的精确原因。
 pub fn ensure_non_empty_import(report: &ImportParseReport) -> Result<()> {
     if !report.accounts.is_empty() {

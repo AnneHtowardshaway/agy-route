@@ -25,8 +25,9 @@ use crate::core::gemini_bridge::{
 };
 use crate::core::ide_ui::{dispose_page_overlay_surfaces, probe_and_inject_once_cli};
 use crate::core::importer::{
-    commit_imported_accounts, detect_cockpit_tools_accounts_dir, ensure_non_empty_import,
-    format_import_summary, import_from_browser_registry, import_proxies_from_text,
+    commit_imported_accounts, detect_antigravity_tools_accounts_dir,
+    detect_cockpit_tools_accounts_dir, ensure_non_empty_import, format_import_summary,
+    import_from_browser_registry, import_proxies_from_text,
     parse_accounts_from_path_report,
 };
 use crate::core::keyring_win::capture_current_keyring_account;
@@ -242,7 +243,10 @@ fn print_help() {
             "入库与系统维护",
             &[
                 ("add-rt <代理名|端口> <refresh_token>", "经指定出口验证 RT 并自动识别邮箱入库（免浏览器）"),
-                ("import <文件|目录|--cockpit>", "导入 Cockpit Tools / 历史账号凭据（仅落盘，不并发刷号）"),
+                (
+                    "import <文件|目录|--cockpit|--antigravity-tools>",
+                    "导入 Cockpit Tools / Antigravity Tools / 历史账号凭据（仅落盘，不并发刷号）",
+                ),
                 ("capture", "捕获当前 Windows Keyring 登录账号"),
                 ("autostart <on|off|status>", "开启/关闭 Windows 开机自启（托盘守护 18921）"),
                 ("restore-baseline", "回滚至首次接管前的原机凭据与指纹"),
@@ -2486,10 +2490,15 @@ async fn cmd_add_rt(args: &[String]) -> Result<i32> {
 
 fn cmd_import(rest: &[String]) -> Result<i32> {
     let p = rest.first().ok_or_else(|| {
-        anyhow::anyhow!("用法: agy-route import <JSON文件|文本文件|账号目录|--cockpit>")
+        anyhow::anyhow!("用法: agy-route import <JSON文件|文本文件|账号目录|--cockpit|--antigravity-tools>")
     })?;
     let target_path = if p == "--cockpit" || p.eq_ignore_ascii_case("cockpit") {
         detect_cockpit_tools_accounts_dir()
+    } else if p == "--antigravity-tools"
+        || p == "--ag-tools"
+        || p.eq_ignore_ascii_case("antigravity-tools")
+    {
+        detect_antigravity_tools_accounts_dir()
     } else {
         PathBuf::from(p)
     };

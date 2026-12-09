@@ -343,21 +343,48 @@ mod mac_crypto {
             f.write_all(&seed)?;
             f.sync_all()?;
         }
-        // 并发首次初始化保护：若其他进程刚创建成功则优先复用落盘密钥，防止互相覆盖
-        if key_path.exists() {
-            let _ = std::fs::remove_file(&tmp_path);
-            if let Ok(existing) = std::fs::read(&key_path) {
+        // 并发首次初始化保护：利用 POSIX hard_link 原子不覆盖特性消灭 TOCTOU 竞态；
+        // 若目标已存在则删除临时文件并回读已有 32 字节密钥，绝不静默覆盖。
+        match std::fs::hard_link(&tmp_path, &key_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                Ok(seed)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp_path);
+                let existing = std::fs::read(&key_path)
+                    .with_context(|| format!("读取已存在的本地主密钥失败: {}", key_path.display()))?;
                 if existing.len() == 32 {
                     let mut arr = [0u8; 32];
                     arr.copy_from_slice(&existing);
-                    return Ok(arr);
+                    Ok(arr)
+                } else {
+                    bail!(
+                        "现有本地主密钥 {} 长度异常 ({} 字节)，已拒绝覆盖以防已有密文无法解密",
+                        key_path.display(),
+                        existing.len()
+                    );
                 }
             }
+            Err(_) => {
+                // 不支持 hard_link 的文件系统再回退至原子 rename（仅当目标仍不存在时）
+                if key_path.exists() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    let existing = std::fs::read(&key_path)?;
+                    if existing.len() == 32 {
+                        let mut arr = [0u8; 32];
+                        arr.copy_from_slice(&existing);
+                        return Ok(arr);
+                    }
+                    bail!("现有本地主密钥长度异常，已拒绝覆盖");
+                }
+                std::fs::rename(&tmp_path, &key_path)
+                    .with_context(|| format!("原子写入本地主密钥失败: {}", key_path.display()))?;
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                Ok(seed)
+            }
         }
-        std::fs::rename(&tmp_path, &key_path)
-            .with_context(|| format!("原子写入本地主密钥失败: {}", key_path.display()))?;
-        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
-        Ok(seed)
     }
 
     fn derived_keys() -> Result<([u8; 32], [u8; 32])> {
@@ -1567,10 +1594,18 @@ mod tests {
             // 幂等保护：重复调用不二次包裹
             assert_eq!(protect_secret(&protected).unwrap(), protected);
 
-            // 篡改密文末尾标签必须触发完整性拒绝
+            // 篡改密文主体字节（避开前缀与末尾 `=` Base64 填充）必须触发完整性拒绝
+            #[cfg(windows)]
+            let prefix_len = DPAPI_PREFIX.len();
+            #[cfg(target_os = "macos")]
+            let prefix_len = MAC_CRYPTO_PREFIX.len();
             let mut corrupted_bytes = protected.into_bytes();
-            let last_idx = corrupted_bytes.len() - 2;
-            corrupted_bytes[last_idx] = if corrupted_bytes[last_idx] == b'A' {
+            let payload_end = corrupted_bytes
+                .iter()
+                .rposition(|&b| b != b'=')
+                .unwrap_or(corrupted_bytes.len().saturating_sub(1));
+            let tamper_idx = prefix_len + (payload_end.saturating_sub(prefix_len)) / 2;
+            corrupted_bytes[tamper_idx] = if corrupted_bytes[tamper_idx] == b'A' {
                 b'B'
             } else {
                 b'A'

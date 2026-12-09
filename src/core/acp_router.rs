@@ -412,6 +412,10 @@ impl AcpBackendFactory for RealAcpBackendFactory {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
+            #[cfg(unix)]
+            {
+                cmd.process_group(0);
+            }
 
             let mut child = cmd.spawn().with_context(|| {
                 format!(

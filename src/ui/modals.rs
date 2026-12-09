@@ -2005,12 +2005,12 @@ pub fn render_import_modal(
     let this_q_cockpit = this.clone();
     let this_q_agtools = this.clone();
 
-    let cockpit_dir = crate::core::importer::detect_cockpit_tools_accounts_dir()
-        .display()
-        .to_string();
-    let ag_tools_dir = dirs::home_dir()
-        .map(|h| h.join(".antigravity_tools").join("accounts").display().to_string())
-        .unwrap_or_else(|| "~/.antigravity_tools/accounts".into());
+    let cockpit_path = crate::core::importer::detect_cockpit_tools_accounts_dir();
+    let cockpit_detected = cockpit_path.exists();
+    let cockpit_dir = cockpit_path.display().to_string();
+    let ag_tools_path = crate::core::importer::detect_antigravity_tools_accounts_dir();
+    let ag_tools_detected = ag_tools_path.exists();
+    let ag_tools_dir = ag_tools_path.display().to_string();
 
     modal_backdrop(
         "import-modal-backdrop",
@@ -2045,7 +2045,7 @@ pub fn render_import_modal(
                                     .text_size(px(15.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
-                                    .child("批量导入账号凭据（兼容 Cockpit Tools）"),
+                                    .child("批量导入账号凭据（Cockpit / Antigravity Tools）"),
                             ),
                     )
                     .child(
@@ -2086,40 +2086,73 @@ pub fn render_import_modal(
                                     .px(px(9.))
                                     .py(px(3.5))
                                     .rounded_full()
-                                    .bg(palette.indigo_tint)
+                                    .bg(if cockpit_detected {
+                                        palette.ok_tint
+                                    } else {
+                                        palette.subtle_bg
+                                    })
                                     .border_1()
-                                    .border_color(palette.accent_indigo.opacity(0.35))
+                                    .border_color(if cockpit_detected {
+                                        palette.status_ok.opacity(0.35)
+                                    } else {
+                                        palette.border
+                                    })
                                     .cursor_pointer()
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.accent_indigo)
+                                    .text_color(if cockpit_detected {
+                                        palette.status_ok
+                                    } else {
+                                        palette.text_secondary
+                                    })
                                     .on_click(move |_, window, cx| {
                                         let p = cockpit_dir.clone();
                                         let _ = this_q_cockpit.update(cx, |w, cx| {
                                             w.set_import_quick_path(&p, window, cx);
                                         });
                                     })
-                                    .child("填入 Cockpit Tools 账号目录"),
+                                    .child(if cockpit_detected {
+                                        "Cockpit Tools · 已探测"
+                                    } else {
+                                        "填入 Cockpit Tools 目录"
+                                    }),
                             )
                             .child(
                                 div()
                                     .id("imp-quick-agtools")
-                                    .px(px(8.))
+                                    .px(px(9.))
                                     .py(px(3.5))
                                     .rounded_full()
-                                    .bg(palette.subtle_bg)
+                                    .bg(if ag_tools_detected {
+                                        palette.ok_tint
+                                    } else {
+                                        palette.subtle_bg
+                                    })
                                     .border_1()
-                                    .border_color(palette.border)
+                                    .border_color(if ag_tools_detected {
+                                        palette.status_ok.opacity(0.35)
+                                    } else {
+                                        palette.border
+                                    })
                                     .cursor_pointer()
                                     .text_size(px(10.5))
-                                    .text_color(palette.text_secondary)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if ag_tools_detected {
+                                        palette.status_ok
+                                    } else {
+                                        palette.text_secondary
+                                    })
                                     .on_click(move |_, window, cx| {
                                         let p = ag_tools_dir.clone();
                                         let _ = this_q_agtools.update(cx, |w, cx| {
                                             w.set_import_quick_path(&p, window, cx);
                                         });
                                     })
-                                    .child("填入 Antigravity Tools 目录"),
+                                    .child(if ag_tools_detected {
+                                        "Antigravity Tools · 已探测"
+                                    } else {
+                                        "填入 Antigravity Tools 目录"
+                                    }),
                             ),
                     )
                     .child(Input::new(&m.path_input))
@@ -2134,7 +2167,7 @@ pub fn render_import_modal(
                                     .flex_1()
                                     .text_size(px(11.))
                                     .text_color(palette.text_muted)
-                                    .child("支持 ~/.cockpit_tools、~/.antigravity_cockpit 或导出的备份 JSON / 文本文件"),
+                                    .child("支持 ~/.cockpit_tools、~/.antigravity_cockpit、~/.antigravity_tools 或导出 JSON / 文本文件"),
                             )
                             .child(
                                 div()
@@ -2143,7 +2176,7 @@ pub fn render_import_modal(
                                     .px(px(14.))
                                     .py(px(6.5))
                                     .rounded_lg()
-                                    .bg(palette.brand_gradient())
+                                    .bg(palette.primary_bg)
                                     .cursor_pointer()
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)

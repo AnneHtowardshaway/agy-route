@@ -286,14 +286,19 @@ A：直接移动便携版程序目录后双击运行 `agy-route.exe`，启动自
 ## 🗺️ Roadmap
 
 - [x] **v1.0.0 (Windows x64)**：单号独立三路分流路由、Camoufox 隔离指纹闭环、CPA 风格额度全景与轮询接力、代理池拥挤度治理、`agyr` 终端隔离 + `statusLine`、并发 MCP Server。
-- [x] **v1.1.0 — macOS 原生适配**：完整支持 Apple Silicon (`aarch64`) 与 Intel (`x86_64`)，提供原生 `agy-route.app`、`.dmg` 安装包、macOS Keychain / CommonCrypto 加密、菜单栏驻留、`Antigravity 启动器.app`、LaunchAgent 自启与 POSIX `agyr` 终端隔离。
-- [ ] **v1.1.0 — `agyr acp` 透明直通**：基于官方 Agent Client Protocol (`agy acp`) 提供账号隔离的 stdio 透明代理，无缝接入更多支持 ACP 的编辑器与 Agent 客户端。
+- [x] **v1.1.0 — macOS 原生适配 + 2ACP 多账号无缝聚合 + 安全加固**：
+  - **macOS 原生双架构**：完整支持 Apple Silicon (`arm64`) 与 Intel (`x86_64`)，提供原生 `agy-route.app`、`.dmg`、Keychain/CommonCrypto 加密、菜单栏驻留与 POSIX `agyr` 终端隔离；
+  - **2ACP 多账号聚合路由**：内置标准 ACP stdio 聚合网关（`agy-route-cli acp`），支持 T3 Code / Orca / OpenClaw (`acpx`) / Zed 一键接入，支持多会话并发隔离与额度触达止损线同线程无缝切号接力；
+  - **Antigravity 2.39.0+ 前端注入适配**：纯 Rust CDP Scope Bridge 适配新版闭包打包架构；
+  - **深度防关联与防串流加固**：`reqwest` 启用 HTTP/2 + `gzip`/`brotli`、移除切号默认静态 `"hi"` 推理探针、切号冷切自动清理 Electron 追踪态（保留 `User/` 配置与扩展）、注入 `--host-resolver-rules` 与 `NODE_USE_ENV_PROXY=1`、补全 Google 全地区 ccTLD 分流护栏与模式切换断连、切号前无凭据 Google API TLS 预检、单实例与运行中防热切护栏、Camoufox 跨国家换绑自动同步时区/语言；
+  - **效率与隐私体验升级**：全新居中 5 栏导航、可组合按模型筛选（`高配可用` 一键过滤）与防同 IP `智能编排`、一键账号隐私脱敏（`Ctrl/Cmd+Shift+M`）、内置 Gemini Web Bridge（[使用手册](./docs/web-bridge-manual.md)），以及 **Cockpit Tools / Antigravity Tools** 双端一键导入。
 - [ ] **持续演进**：更多路由诊断视图、额度统计报表与社区共建特性。
 
 ---
 
 ## 🙏 致谢与许可
 
+- 特别感谢社区贡献者 [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) 贡献 macOS 原生双架构适配（PR #1）、全仓防关联安全审计建议（Issue #2）、以及 Google TLS 预检 / 一键隐私脱敏 / Gemini Web Bridge / Cockpit Tools 导入（PR #3）。
 - 内置纯浏览器前端增强模块（`assets/native_ui/`）基于 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT License）裁剪适配，完整第三方版权声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与 [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)。
 - 隔离指纹浏览器基于开源项目 [Camoufox](https://github.com/daijro/camoufox)；桌面端界面基于 [GPUI](https://www.gpui.rs/) 生态构建。
 - 社区交流与支持：[LINUX DO](https://linux.do) — 感谢社区佬友的真实反馈与建议。

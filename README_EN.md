@@ -283,14 +283,19 @@ A: Moving the portable folder on the same machine is seamless — startup self-h
 ## 🗺️ Roadmap
 
 - [x] **v1.0.0 (Windows x64)**: Per-account `:18921` 3-way split router, Camoufox isolated login/verify/appeal loop, CPA-style quota visibility & round-robin relay, proxy crowding guardrails, `agyr` CLI isolation + `statusLine`, concurrent MCP Server.
-- [x] **v1.1.0 — Native macOS Support**: Full Apple Silicon (`aarch64`) & Intel (`x86_64`) support with native `agy-route.app`, `.dmg` packaging, macOS Keychain & CommonCrypto encryption, menu bar tray, `Antigravity 启动器.app`, LaunchAgent autostart, and POSIX `agyr` CLI shims.
-- [ ] **v1.1.0 — `agyr acp` Transparent Passthrough**: Per-account isolated stdio passthrough for official Agent Client Protocol (`agy acp`) integrations.
+- [x] **v1.1.0 — Native macOS + 2ACP Aggregator + Anti-Correlation Hardening**:
+  - **Native macOS (arm64 & x86_64)**: `agy-route.app`, `.dmg`, macOS Keychain & CommonCrypto encryption, menu bar tray, LaunchAgent autostart, and POSIX `agyr` CLI shims.
+  - **2ACP Multi-Account Aggregator (`agy-route-cli acp`)**: One-click onboarding for T3 Code, Orca, OpenClaw (`acpx`), and Zed with per-account isolated sessions and proactive quota-floor same-thread seamless failover.
+  - **Antigravity 2.39.0+ Compatibility**: Pure-Rust CDP Scope Bridge supporting closed-bundle frontend injection.
+  - **Anti-Correlation & Fail-Closed Hardening**: HTTP/2 + `gzip`/`brotli` client stack, removal of default static `"hi"` probe on switch/refresh, cold-switch Electron tracking-state cleanup (preserving `User/` & extensions), `--host-resolver-rules` + `NODE_USE_ENV_PROXY=1`, Google regional ccTLD split guardrails + active connection reset on mode change, credential-free Google TLS preflight, single-instance & hot-switch guardrails, and Camoufox region-sync on proxy rebind.
+  - **UX & Ecosystem**: Model-capability filter & anti-same-IP Smart Arrange, one-click privacy masking (`Ctrl/Cmd+Shift+M`), Gemini Web Bridge ([manual](./docs/web-bridge-manual.md)), and one-click **Cockpit Tools / Antigravity Tools** account import.
 - [ ] **Ongoing**: Enhanced routing diagnostics, usage analytics, and community-requested improvements.
 
 ---
 
 ## 🙏 Acknowledgements & License
 
+- Special thanks to [@AnneHtowardshaway](https://github.com/AnneHtowardshaway) for contributing native macOS support (PR #1), the source-level anti-correlation audit (Issue #2), and Google TLS preflight / one-click privacy masking / Gemini Web Bridge / Cockpit Tools import (PR #3).
 - Embedded pure-browser IDE enhancement modules (`assets/native_ui/`) are adapted from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) under the MIT License (see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)).
 - Isolated browser workflows are powered by [Camoufox](https://github.com/daijro/camoufox); desktop UI is built with [GPUI](https://www.gpui.rs/).
 - Community & Discussions: [LINUX DO](https://linux.do) — thanks to the community for early testing and feedback.

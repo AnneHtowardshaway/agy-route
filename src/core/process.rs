@@ -568,9 +568,64 @@ fn taskkill_pids(pids: &[u32], force: bool) {
     }
 }
 
+/// 在 macOS 强杀超时回退时，识别同一 Antigravity `.app` 目录树下残留的 Electron Helper / `--type=` 子进程，
+/// 防止仅杀主 PID 后遗留旧渲染/网络 Helper 进程。
+#[cfg(target_os = "macos")]
+fn list_running_macos_helper_pids(target: SwitchTarget) -> Vec<u32> {
+    if target == SwitchTarget::Agy {
+        return Vec::new();
+    }
+    let mut sys = System::new();
+    let refresh = ProcessRefreshKind::new()
+        .with_exe(UpdateKind::Always)
+        .with_cmd(UpdateKind::OnlyIfNotSet);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, refresh);
+    let self_pid = std::process::id();
+    let mut pids = Vec::new();
+    for (pid, proc_) in sys.processes() {
+        let p = pid.as_u32();
+        if p == self_pid {
+            continue;
+        }
+        let name = proc_.name().to_string_lossy().to_ascii_lowercase();
+        let exe_norm = proc_
+            .exe()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if is_self_or_manager(&name, &exe_norm) || is_language_server_image(&name) {
+            continue;
+        }
+        let in_ag_bundle = exe_norm.contains("/antigravity.app/")
+            || exe_norm.contains("/antigravity ide.app/");
+        if !in_ag_bundle {
+            continue;
+        }
+        let is_helper = exe_norm.contains("/contents/frameworks/")
+            || proc_
+                .cmd()
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("--type="));
+        if !is_helper {
+            continue;
+        }
+        let is_ide = is_ide_path(&exe_norm) || is_ide_path(&name);
+        let matches = match target {
+            SwitchTarget::Ide => is_ide,
+            SwitchTarget::Classic => !is_ide,
+            SwitchTarget::Agy => false,
+        };
+        if matches {
+            pids.push(p);
+        }
+    }
+    pids
+}
+
 /// Fail-Closed 优雅关闭 Antigravity 主进程并彻底清扫 `language_server*.exe`：
 /// 1. 先优雅关闭主进程（让 Electron 触发 `before-quit` 保存对话布局与状态）；
-/// 2. 超时强杀主进程与残留 `language_server*.exe`；
+/// 2. 超时强杀主进程与残留 `language_server*.exe`（macOS 同时清扫同 `.app` 下残留 Helper 子进程）；
 /// 3. 退净后额外等待 350ms 释放文件锁；若仍有残留（例如提权进程无法关闭），返回 Err 阻断切号以防凭据串号。
 pub fn close_desktop_processes(target: SwitchTarget, timeout_secs: u64) -> Result<usize> {
     let app_pids = list_running_app_pids(target);
@@ -593,12 +648,26 @@ pub fn close_desktop_processes(target: SwitchTarget, timeout_secs: u64) -> Resul
         let stuck_app = list_running_app_pids(target);
         if !stuck_app.is_empty() {
             taskkill_pids(&stuck_app, true);
+            #[cfg(target_os = "macos")]
+            {
+                let helpers = list_running_macos_helper_pids(target);
+                if !helpers.is_empty() {
+                    taskkill_pids(&helpers, true);
+                }
+            }
             let force_deadline = Instant::now() + Duration::from_secs(timeout_secs.max(4));
             while Instant::now() < force_deadline {
                 if list_running_app_pids(target).is_empty() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let stray_helpers = list_running_macos_helper_pids(target);
+            if !stray_helpers.is_empty() {
+                taskkill_pids(&stray_helpers, true);
             }
         }
     }
