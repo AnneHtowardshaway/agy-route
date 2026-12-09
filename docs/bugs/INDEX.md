@@ -7,9 +7,9 @@
 
 | 指标 | `P0` | `P1` | `P2` | `P3` | 合计 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **活跃未解决 (`active/`)** | 2 | 13 | 6 | 2 | **23** |
-| **已解决归档 (`archive/`)** | 0 | 4 | 0 | 0 | **4** |
-| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-18` | `BUG-P2-07` | `BUG-P3-03` | — |
+| **活跃未解决 (`active/`)** | 2 | 14 | 7 | 2 | **25** |
+| **已解决归档 (`archive/`)** | 0 | 5 | 2 | 0 | **7** |
+| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-20` | `BUG-P2-10` | `BUG-P3-03` | — |
 
 ---
 
@@ -46,15 +46,17 @@
 | `BUG-P1-12` | **P1** | W3 | MCP `account="next"` 无在途并发感知导致多 Worker 100% 扎堆同一副号；`agy_list_accounts` 漏返运行中任务数 | [BUG-P1-12](active/mcp-concurrency/BUG-P1-12-mcp-next-concurrent-pileup.md) |
 | `BUG-P2-05` | **P2** | W3 | 空配额快照（`quota: None`）绕过 MCP 额度止损线；`mcp_view` / `gemini_bridge_view` 轻量开关滥用 `SaveSettings` | [BUG-P2-05](active/mcp-concurrency/BUG-P2-05-mcp-null-quota-bypass-and-ui-save.md) |
 
-## 5. Web 桥接（Gemini-Bridge）+ Camoufox 隔离浏览器（`active/web-bridge-browser/` · 5 项）
+## 5. Web 桥接（Gemini-Bridge）+ Camoufox 隔离浏览器（`active/web-bridge-browser/` · 7 项）
 
 | 编号 | 级别 | 波次 | 摘要 | 详情文件 |
 | :--- | :---: | :---: | :--- | :--- |
 | `BUG-P1-14` | **P1** | W1 | Named Tunnel Token 经 `--tunnel-token` 命令行明文暴露于进程列表（与注释矛盾）且明文存于 SQLite | [BUG-P1-14](active/web-bridge-browser/BUG-P1-14-tunnel-token-cli-arg-exposure.md) |
 | `BUG-P1-15` | **P1** | W1 | `GeminiBridgeSupervisor` 未建进程组 / Windows JobObject，停止或强杀时 `cloudflared` 逃逸为孤儿进程 | [BUG-P1-15](active/web-bridge-browser/BUG-P1-15-gemini-bridge-orphan-cloudflared.md) |
 | `BUG-P1-16` | **P1** | W1 | Camoufox 冷启动 `-no-remote` 与运行中 `-new-tab` 复用冲突，且复用窗口时漏检 Bridge 扩展挂载状态 | [BUG-P1-16](active/web-bridge-browser/BUG-P1-16-camoufox-no-remote-newtab-conflict.md) |
+| `BUG-P1-18` | **P1** | W3 | 多账号共享单服务 / 单 `/mcp` / 同一受控目录，缺单写者（接力持棒）约束与调用来源账号归属；手册已补接力 SOP | [BUG-P1-18](active/web-bridge-browser/BUG-P1-18-web-bridge-multi-account-single-writer.md) |
 | `BUG-P2-01` | **P2** | W2 | Camoufox 未填地区码默认美东时区，账号换绑其他国家节点后指纹不更新时区导致 IP 与 JS 时区冲突 | [BUG-P2-01](active/web-bridge-browser/BUG-P2-01-camoufox-timezone-drift.md) |
 | `BUG-P2-06` | **P2** | W4 | Web 桥接一键安装隐式依赖外部 `git`/`node`/`python` 且缺 Commit/SHA256 校验；预检失败误清节点延迟 | [BUG-P2-06](active/web-bridge-browser/BUG-P2-06-web-bridge-supply-chain-and-probe.md) |
+| `BUG-P2-09` | **P2** | W3 | 批准配对码后无倒计时与常驻提醒，用户漏点 `Continue to application` 导致配对 180 秒后静默过期（实机 4 连败复现） | [BUG-P2-09](active/web-bridge-browser/BUG-P2-09-pairing-continue-countdown-reminder.md) |
 
 ## 6. CDP 前端注入 / 工程质量 / CI 打包 / 文档（`active/ui-ci-engineering/` · 5 项）
 
