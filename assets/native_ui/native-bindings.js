@@ -1,7 +1,17 @@
 (() => {
   globalThis.__agyResolveNativeBindings = function (declaredNames=[]) {
-    const entries=Object.entries(Object.getOwnPropertyDescriptors(globalThis)).filter(([,d])=>'value' in d).map(([name,d])=>({name,value:d.value}));
-    const seen=new Set(entries.map(e=>e.name));
+    const entries=[];
+    const seen=new Set();
+    for(const bag of [globalThis.__agyScopeOriginals,globalThis.__agyScopeExports]){
+      if(bag&&typeof bag==='object'){
+        for(const name of Object.keys(bag)){
+          if(!seen.has(name)){entries.push({name,value:bag[name]});seen.add(name);}
+        }
+      }
+    }
+    for(const [name,d] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))){
+      if('value' in d&&!seen.has(name)){entries.push({name,value:d.value});seen.add(name);}
+    }
     for(const name of declaredNames)if(/^[A-Za-z_$][\w$]*$/.test(name)&&!seen.has(name)){
       try{entries.push({name,value:(0,eval)(name)});seen.add(name);}catch{}
     }
@@ -43,9 +53,9 @@
     find('resolve',s=>s.includes('lookupCustomModelInfo')&&s.includes('customModelInfoOverride')&&s.includes('checkpointConfig=void 0')&&s.length<900);
     find('segment',s=>s.includes('getStepRendererConfig:')&&s.includes('hasBeenCollapsed:')&&s.includes('leadingSteps:'));
     find('menu',s=>/^function\s+[\w$]+\(\w+,\{onRenameClick:/.test(s)&&s.includes('onRestoreClick:')&&s.includes('onCreateGroup:'));
-    const schemas=entries.filter(e=>{try{return e.value&&typeof e.value==='object'&&Object.getOwnPropertyDescriptor(e.value,'CascadeConfigSchema')?.value;}catch{return false;}});
+    const schemas=[...new Map(entries.filter(e=>{try{return e.value&&typeof e.value==='object'&&Object.getOwnPropertyDescriptor(e.value,'CascadeConfigSchema')?.value;}catch{return false;}}).map(e=>[e.value,e])).values()];
     if(schemas.length===1){bindings.I=schemas[0].value;names.I=schemas[0].name;}else missing.push('protobuf schemas');
-    const annSchemas=entries.filter(e=>{try{return e.value&&typeof e.value==='object'&&Object.getOwnPropertyDescriptor(e.value,'ConversationAnnotationsSchema')?.value;}catch{return false;}});
+    const annSchemas=[...new Map(entries.filter(e=>{try{return e.value&&typeof e.value==='object'&&Object.getOwnPropertyDescriptor(e.value,'ConversationAnnotationsSchema')?.value;}catch{return false;}}).map(e=>[e.value,e])).values()];
     if(annSchemas.length===1){bindings.YF=annSchemas[0].value;names.YF=annSchemas[0].name;}
     const modals=functions.filter(e=>e.source.startsWith('({children:')&&e.source.includes('closeButtonPosition:')&&e.source.includes('scrollToBottomOnOpen:'));
     const uniqueModals=[...new Map(modals.map(e=>[e.callable,e])).values()];

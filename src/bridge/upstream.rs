@@ -275,70 +275,90 @@ pub async fn dial_through_node(
     target_port: u16,
 ) -> Result<TcpStream> {
     let upstream = parse_upstream_url(&node.upstream_url)?;
+    let is_loopback_upstream = upstream.host.eq_ignore_ascii_case("localhost")
+        || upstream
+            .host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
 
-    // 1. 连接到上游代理本身（经可选前置 hop 如本机 xray 127.0.0.1:10808）
-    let mut stream = if let Some(hop_raw) = node
-        .local_hop
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let (hop_scheme, hop_host, hop_port) = parse_local_hop(hop_raw)?;
-        let mut hop_stream = timeout(DIAL_TIMEOUT, TcpStream::connect((hop_host.as_str(), hop_port)))
-            .await
-            .map_err(|_| anyhow!("连接本机前置 hop {hop_raw} 超时"))?
-            .with_context(|| format!("连接本机前置 hop {hop_raw} 失败"))?;
-        let _ = hop_stream.set_nodelay(true);
+    // 1. 连接到上游代理本身（若上游已是本机回环代理，自动跳过前置 hop 杜绝自环套娃）
+    let mut stream = if !is_loopback_upstream {
+        if let Some(hop_raw) = node
+            .local_hop
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let (hop_scheme, hop_host, hop_port) = parse_local_hop(hop_raw)?;
+            let mut hop_stream =
+                timeout(DIAL_TIMEOUT, TcpStream::connect((hop_host.as_str(), hop_port)))
+                    .await
+                    .map_err(|_| anyhow!("连接本机前置 hop {hop_raw} 超时"))?
+                    .with_context(|| format!("连接本机前置 hop {hop_raw} 失败"))?;
+            let _ = hop_stream.set_nodelay(true);
 
-        // 经前置 hop 透传上游原始主机名/IP，交由 hop 远端解析，防止本地 DNS 泄露或污染
-        let upstream_dial_host = upstream.host.clone();
+            // 经前置 hop 透传上游原始主机名/IP，交由 hop 远端解析，防止本地 DNS 泄露或污染
+            let upstream_dial_host = upstream.host.clone();
 
-        match hop_scheme {
-            UpstreamScheme::Socks5 => {
-                socks5_client_handshake(
-                    &mut hop_stream,
-                    None,
-                    None,
-                    &upstream_dial_host,
-                    upstream.port,
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "经 hop {hop_raw} 穿透至上游 {}:{} 失败",
-                        upstream.host, upstream.port
+            match hop_scheme {
+                UpstreamScheme::Socks5 => {
+                    socks5_client_handshake(
+                        &mut hop_stream,
+                        None,
+                        None,
+                        &upstream_dial_host,
+                        upstream.port,
                     )
-                })?;
-            }
-            UpstreamScheme::Http => {
-                http_connect_handshake(
-                    &mut hop_stream,
-                    None,
-                    None,
-                    &upstream_dial_host,
-                    upstream.port,
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "经 HTTP hop {hop_raw} 穿透至上游 {}:{} 失败",
-                        upstream.host, upstream.port
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "经 hop {hop_raw} 穿透至上游 {}:{} 失败",
+                            upstream.host, upstream.port
+                        )
+                    })?;
+                }
+                UpstreamScheme::Http => {
+                    http_connect_handshake(
+                        &mut hop_stream,
+                        None,
+                        None,
+                        &upstream_dial_host,
+                        upstream.port,
                     )
-                })?;
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "经 HTTP hop {hop_raw} 穿透至上游 {}:{} 失败",
+                            upstream.host, upstream.port
+                        )
+                    })?;
+                }
             }
+            hop_stream
+        } else {
+            let dial_addr = if let Ok(ip) = upstream.host.parse::<IpAddr>() {
+                SocketAddr::new(ip, upstream.port)
+            } else {
+                let ips = resolve_cached(&upstream.host).await?;
+                SocketAddr::new(ips[0], upstream.port)
+            };
+            let s = timeout(DIAL_TIMEOUT, TcpStream::connect(dial_addr))
+                .await
+                .map_err(|_| anyhow!("直连上游代理 {dial_addr} 超时"))?
+                .with_context(|| format!("直连上游代理 {dial_addr} 失败"))?;
+            let _ = s.set_nodelay(true);
+            s
         }
-        hop_stream
     } else {
         let dial_addr = if let Ok(ip) = upstream.host.parse::<IpAddr>() {
             SocketAddr::new(ip, upstream.port)
         } else {
-            let ips = resolve_cached(&upstream.host).await?;
-            SocketAddr::new(ips[0], upstream.port)
+            SocketAddr::from(([127, 0, 0, 1], upstream.port))
         };
         let s = timeout(DIAL_TIMEOUT, TcpStream::connect(dial_addr))
             .await
-            .map_err(|_| anyhow!("直连上游代理 {dial_addr} 超时"))?
-            .with_context(|| format!("直连上游代理 {dial_addr} 失败"))?;
+            .map_err(|_| anyhow!("连接本机代理 {dial_addr} 超时"))?
+            .with_context(|| format!("连接本机代理 {dial_addr} 失败"))?;
         let _ = s.set_nodelay(true);
         s
     };
@@ -360,27 +380,83 @@ pub async fn dial_through_node(
         target_host.to_string()
     };
 
-    // 3. 在上游代理上发起第二段隧道握手
+    // 3. 在上游代理上发起第二段隧道握手（本机无账密回环代理自动兼容 SOCKS5 ↔ HTTP CONNECT 双协议）
+    let can_local_fallback =
+        is_loopback_upstream && upstream.username.is_none() && upstream.password.is_none();
     match upstream.scheme {
         UpstreamScheme::Socks5 => {
-            socks5_client_handshake(
+            if let Err(socks_err) = socks5_client_handshake(
                 &mut stream,
                 upstream.username.as_deref(),
                 upstream.password.as_deref(),
                 &final_target_host,
                 target_port,
             )
-            .await?;
+            .await
+            {
+                if can_local_fallback {
+                    let dial_addr = if let Ok(ip) = upstream.host.parse::<IpAddr>() {
+                        SocketAddr::new(ip, upstream.port)
+                    } else {
+                        SocketAddr::from(([127, 0, 0, 1], upstream.port))
+                    };
+                    let mut s2 = timeout(DIAL_TIMEOUT, TcpStream::connect(dial_addr))
+                        .await
+                        .map_err(|_| {
+                            anyhow!("本机代理 {dial_addr} SOCKS5 失败({socks_err})，HTTP 重连超时")
+                        })?
+                        .with_context(|| {
+                            format!("本机代理 {dial_addr} SOCKS5 失败({socks_err})，HTTP 重连失败")
+                        })?;
+                    let _ = s2.set_nodelay(true);
+                    http_connect_handshake(&mut s2, None, None, &final_target_host, target_port)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "本机代理 {dial_addr} SOCKS5({socks_err}) 与 HTTP CONNECT 均失败"
+                            )
+                        })?;
+                    return Ok(s2);
+                }
+                return Err(socks_err);
+            }
         }
         UpstreamScheme::Http => {
-            http_connect_handshake(
+            if let Err(http_err) = http_connect_handshake(
                 &mut stream,
                 upstream.username.as_deref(),
                 upstream.password.as_deref(),
                 &final_target_host,
                 target_port,
             )
-            .await?;
+            .await
+            {
+                if can_local_fallback {
+                    let dial_addr = if let Ok(ip) = upstream.host.parse::<IpAddr>() {
+                        SocketAddr::new(ip, upstream.port)
+                    } else {
+                        SocketAddr::from(([127, 0, 0, 1], upstream.port))
+                    };
+                    let mut s2 = timeout(DIAL_TIMEOUT, TcpStream::connect(dial_addr))
+                        .await
+                        .map_err(|_| {
+                            anyhow!("本机代理 {dial_addr} HTTP 失败({http_err})，SOCKS5 重连超时")
+                        })?
+                        .with_context(|| {
+                            format!("本机代理 {dial_addr} HTTP 失败({http_err})，SOCKS5 重连失败")
+                        })?;
+                    let _ = s2.set_nodelay(true);
+                    socks5_client_handshake(&mut s2, None, None, &final_target_host, target_port)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "本机代理 {dial_addr} HTTP({http_err}) 与 SOCKS5 均失败"
+                            )
+                        })?;
+                    return Ok(s2);
+                }
+                return Err(http_err);
+            }
         }
     }
 

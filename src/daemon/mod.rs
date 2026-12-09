@@ -25,6 +25,11 @@ use crate::core::cli_shims::{
     clean_legacy_ps_profile_agy_wrapper, inspect_cli_shim_status, install_cli_shims,
     sync_cli_shims_if_installed, uninstall_cli_shims,
 };
+use crate::core::acp_config::{
+    AcpConfigStatus, inspect_acp_config_status, install_acp_to_client_with_store,
+    uninstall_acp_from_client_with_store,
+};
+use crate::core::acp_router::{list_live_acp_sessions, run_acp_self_test};
 use crate::core::mcp_config::{
     McpConfigStatus, inspect_mcp_config_status, install_mcp_to_client, uninstall_mcp_from_client,
 };
@@ -62,8 +67,9 @@ use crate::core::quota::{
 };
 use crate::core::storage::Store;
 use crate::core::switcher::{
-    SwitchOptions, SwitchOutcome, detect_active_system_state, perform_account_switch,
-    resolve_account_query, resolve_bound_proxy, sync_ide_route_to_active_account,
+    HotReloadIdeRouteOutcome, SwitchOptions, SwitchOutcome, detect_active_system_state,
+    perform_account_switch, resolve_account_query, resolve_bound_proxy,
+    sync_ide_route_guarded_for_hot_reload, sync_ide_route_to_active_account,
 };
 
 /// GUI 发往独立 Tokio 后台线程的命令。
@@ -81,6 +87,11 @@ pub enum BackendCmd {
     },
     SaveSettings(AppSettings),
     UpsertProxy(ProxyNode),
+    /// 一键基于本机代理（Clash / FlClash / v2rayN / Xray 等）创建或复用托管代理桥接节点，降低无独立 IP 用户的上手门槛
+    CreateLocalProxyNode {
+        addr: Option<String>,
+        bind_unbound_accounts: bool,
+    },
     DeleteProxy(String),
     ProbeProxy(String),
     ImportProxiesText(String),
@@ -110,6 +121,9 @@ pub enum BackendCmd {
     CleanLegacyPsProfile,
     InstallMcpClient(String),
     UninstallMcpClient(String),
+    InstallAcpClient(String),
+    UninstallAcpClient(String),
+    RunAcpSelfTest(Option<String>),
     RegenerateFingerprint(String),
     RefreshSingleQuota(String),
     /// 后台错峰巡检刷新（force_all=true 时无视周期全量错峰刷新符合范围的账号）
@@ -197,6 +211,7 @@ pub enum BackendCmd {
 #[derive(Clone, Debug, Default)]
 pub struct OnboardingOptions {
     pub default_local_hop: String,
+    pub create_local_proxy: bool,
     pub install_shortcut: bool,
     pub enable_autostart: bool,
     pub install_cli_shims: bool,
@@ -217,6 +232,8 @@ pub struct FullStateSnapshot {
     pub cli_shims: crate::core::models::CliShimStatus,
     pub cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus,
     pub mcp_config: McpConfigStatus,
+    pub acp_config: AcpConfigStatus,
+    pub acp_live_sessions: Vec<crate::core::models::AcpLiveSessionSnapshot>,
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
@@ -243,7 +260,9 @@ pub enum BackendEvent {
         browser_registry: BrowserRegistrySummary,
         ide_runtime: IdeRuntimeStatus,
         running_browser_profiles: HashSet<String>,
+        acp_live_sessions: Vec<crate::core::models::AcpLiveSessionSnapshot>,
     },
+    AcpSelfTestDone(crate::core::models::AcpSelfTestReport),
     CamoufoxInstallProgress(CamoufoxInstallProgress),
     ProxyProbed(ProbeResult),
     OAuthReady {
@@ -466,6 +485,8 @@ async fn collect_snapshot(
     let cli_shims = inspect_cli_shim_status(store.data_dir(), settings.cli_override_agy);
     let cli_statusline = crate::core::cli_statusline::inspect_statusline_config().unwrap_or_default();
     let mcp_config = inspect_mcp_config_status();
+    let acp_config = inspect_acp_config_status(&settings);
+    let acp_live_sessions = list_live_acp_sessions(store.data_dir());
 
     Ok(FullStateSnapshot {
         accounts,
@@ -479,6 +500,8 @@ async fn collect_snapshot(
         cli_shims,
         cli_statusline,
         mcp_config,
+        acp_config,
+        acp_live_sessions,
         hop_status,
         browser_registry,
         camoufox,
@@ -521,14 +544,35 @@ async fn launch_ide_with_active_route_inner(
     if proxy.bridge_mode == BridgeMode::External {
         bridge.ensure_node_running(&proxy).await?;
     }
+    // 单实例锁护栏：若本机已有未托管运行的 Antigravity 实例，Electron 会静默吞掉新传入的
+    // `--proxy-server` 与 `--host-resolver-rules` 参数导致裸连。先执行受控冷关（失败即 Fail-Closed 中止）。
+    let runtime = tokio::task::spawn_blocking(move || {
+        inspect_ide_runtime(SwitchTarget::Classic, router_port)
+    })
+    .await
+    .map_err(|e| anyhow!("检测运行中 IDE 状态异常: {e}"))?;
+    let mut closed_unmanaged = 0usize;
+    if runtime.running && !runtime.managed {
+        closed_unmanaged = tokio::task::spawn_blocking(|| {
+            close_desktop_processes(SwitchTarget::Classic, 15)
+        })
+        .await
+        .map_err(|e| anyhow!("关闭未托管 Antigravity 进程任务异常: {e}"))??;
+    }
     let exe = launch_desktop_with_proxy_args(SwitchTarget::Classic, router_port, &settings, extra_args)?;
+    let closed_note = if closed_unmanaged > 0 {
+        format!(" · 已先接管关闭 {closed_unmanaged} 个未托管旧进程")
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "已按独立路由拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({})",
+        "已按独立路由拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({}){}",
         exe.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Antigravity.exe"),
         acc.email,
-        proxy.name
+        proxy.name,
+        closed_note
     ))
 }
 
@@ -840,7 +884,7 @@ async fn spawn_control_server(
                         let _ = b.sync_nodes(&proxies).await;
                         b.refresh_ide_route_from_nodes(&proxies).await;
                     }
-                    let _ = sync_ide_route_to_active_account(&st, &b).await;
+                    let _ = sync_ide_route_guarded_for_hot_reload(&st, &b).await;
                     let settings = st.load_settings().unwrap_or_default();
                     host.set_enabled(settings.ide_enhance_enabled);
                     host.broadcast_settings(st.data_dir(), &settings).await;
@@ -1584,7 +1628,8 @@ async fn run_backend_loop(
                 let hop_status = probe_hop_status(&settings.default_local_hop).await;
                 let reg_raw = settings.browser_registry_path.trim().to_string();
                 let router_port = settings.ide_router_port;
-                let (browser_registry, ide_runtime, running_browser_profiles) =
+                let data_dir_for_acp = store.data_dir().to_path_buf();
+                let (browser_registry, ide_runtime, running_browser_profiles, acp_live_sessions) =
                     tokio::task::spawn_blocking(move || {
                         let reg = if reg_raw.is_empty() {
                             BrowserRegistrySummary::default()
@@ -1593,7 +1638,8 @@ async fn run_backend_loop(
                         };
                         let runtime = inspect_ide_runtime(SwitchTarget::Classic, router_port);
                         let running_profiles = list_running_browser_profiles();
-                        (reg, runtime, running_profiles)
+                        let acp_sessions = list_live_acp_sessions(&data_dir_for_acp);
+                        (reg, runtime, running_profiles, acp_sessions)
                     })
                     .await
                     .unwrap_or_default();
@@ -1606,6 +1652,7 @@ async fn run_backend_loop(
                         browser_registry,
                         ide_runtime,
                         running_browser_profiles,
+                        acp_live_sessions,
                     })
                     .await;
             }
@@ -1761,6 +1808,27 @@ async fn run_backend_loop(
                 }
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
+            BackendCmd::CreateLocalProxyNode {
+                addr,
+                bind_unbound_accounts,
+            } => {
+                match create_or_reuse_local_proxy_node(
+                    &store,
+                    &bridge,
+                    addr.as_deref(),
+                    bind_unbound_accounts,
+                )
+                .await
+                {
+                    Ok(msg) => {
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
             BackendCmd::DeleteProxy(pid) => {
                 match store.delete_proxy(&pid) {
                     Ok(()) => {
@@ -1829,8 +1897,24 @@ async fn run_backend_loop(
             } => {
                 match store.bind_account_proxy(&account_id, proxy_id.as_deref()) {
                     Ok(()) => {
-                        let _ = sync_ide_route_to_active_account(&store, &bridge).await;
-                        let _ = evt_tx.send(BackendEvent::ToastOk("已更新账号绑定出口".into())).await;
+                        match sync_ide_route_guarded_for_hot_reload(&store, &bridge).await {
+                            Ok(HotReloadIdeRouteOutcome::DeferredWhileIdeRunning {
+                                current_proxy,
+                                pending_proxy,
+                                ..
+                            }) => {
+                                let _ = evt_tx
+                                    .send(BackendEvent::ToastOk(format!(
+                                        "已更新绑定出口（{pending_proxy}）；当前 IDE 正在使用 {current_proxy} 运行，为防会话中途跳 IP 暂未热切，请切 IDE 或托管重启生效"
+                                    )))
+                                    .await;
+                            }
+                            _ => {
+                                let _ = evt_tx
+                                    .send(BackendEvent::ToastOk("已更新账号绑定出口".into()))
+                                    .await;
+                            }
+                        }
                     }
                     Err(e) => {
                         let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
@@ -2671,6 +2755,17 @@ async fn run_backend_loop(
                         Err(e) => errs.push(format!("捕获账号: {e}")),
                     }
                 }
+                if opts.create_local_proxy {
+                    let hop_opt = if s.default_local_hop.trim().is_empty() {
+                        None
+                    } else {
+                        Some(s.default_local_hop.as_str())
+                    };
+                    match create_or_reuse_local_proxy_node(&store, &bridge, hop_opt, true).await {
+                        Ok(_) => done_items.push("本机代理节点"),
+                        Err(e) => errs.push(format!("本机代理: {e}")),
+                    }
+                }
 
                 if errs.is_empty() {
                     let msg = if done_items.is_empty() {
@@ -2726,6 +2821,55 @@ async fn run_backend_loop(
                     }
                 }
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::InstallAcpClient(target) => {
+                let settings = store.load_settings().unwrap_or_default();
+                match install_acp_to_client_with_store(&target, &store, &settings) {
+                    Ok(items) => {
+                        let msg = format!("已接入 ACP：{}", items.join("、"));
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::UninstallAcpClient(target) => {
+                match uninstall_acp_from_client_with_store(&target, &store) {
+                    Ok(items) => {
+                        let msg = if items.is_empty() {
+                            "未检测到可移除的 ACP 配置条目".to_string()
+                        } else {
+                            format!("已移除 ACP：{}", items.join("、"))
+                        };
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::RunAcpSelfTest(account_query) => {
+                let st = store.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let report = run_acp_self_test(&st, account_query.as_deref()).await;
+                    let toast = if report.ok {
+                        BackendEvent::ToastOk(format!(
+                            "ACP 握手自检通过（{}ms · agy v{} · {} 个模型）",
+                            report.latency_ms, report.agy_version, report.models_count
+                        ))
+                    } else {
+                        BackendEvent::ToastErr(format!(
+                            "ACP 自检失败: {}",
+                            report.error.as_deref().unwrap_or("未知错误")
+                        ))
+                    };
+                    let _ = tx.send(BackendEvent::AcpSelfTestDone(report)).await;
+                    let _ = tx.send(toast).await;
+                });
             }
             BackendCmd::OpenAccountBrowser { account_id, url } => {
                 let st = store.clone();
@@ -2856,6 +3000,137 @@ async fn ensure_or_reuse_proxy_port(
     bridge.ensure_node_running(proxy).await
 }
 
+fn build_local_proxy_node_name(port: u16, detected_label: Option<&str>) -> String {
+    if let Some(lbl) = detected_label.map(str::trim).filter(|s| !s.is_empty()) {
+        let short = lbl.split('/').next().unwrap_or(lbl).trim();
+        format!("本机代理 ({short} :{port})")
+    } else {
+        format!("本机代理 (:{port})")
+    }
+}
+
+/// 一键基于本机代理（Clash / FlClash / v2rayN / Xray 等）创建或复用托管双协议桥接节点。
+/// 自动支持 SOCKS5 / HTTP 混合端口，绝不发生前置 hop 套娃自环，让无独立住宅 IP 的用户 10 秒开箱即用。
+async fn create_or_reuse_local_proxy_node(
+    store: &Store,
+    bridge: &BridgeManager,
+    explicit_addr: Option<&str>,
+    bind_unbound_accounts: bool,
+) -> Result<String> {
+    let settings = store.load_settings().unwrap_or_default();
+    let detected = crate::bridge::detect_local_proxy_candidates().await;
+
+    let raw_addr = explicit_addr
+        .map(crate::bridge::normalize_local_hop_input)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let h = crate::bridge::normalize_local_hop_input(&settings.default_local_hop);
+            if h.is_empty() { None } else { Some(h) }
+        })
+        .or_else(|| detected.first().map(|h| h.addr.clone()))
+        .ok_or_else(|| {
+            anyhow!(
+                "未检测到本机代理端口（Clash / FlClash / v2rayN / Xray），请先启动本机代理或在「设置 → 代理与协议」填写本机跳板端口"
+            )
+        })?;
+
+    let (host, port) = if raw_addr.contains("://") {
+        let parsed = crate::bridge::upstream::parse_upstream_url(&raw_addr)?;
+        (parsed.host, parsed.port)
+    } else {
+        let sa: std::net::SocketAddr = raw_addr
+            .parse()
+            .map_err(|_| anyhow!("无效本机代理地址: {raw_addr}"))?;
+        (sa.ip().to_string(), sa.port())
+    };
+
+    let upstream_url = format!("socks5://{host}:{port}");
+    let mut proxies = store.list_proxies().unwrap_or_default();
+
+    let target_node = if let Some(existing) = proxies.iter_mut().find(|p| {
+        crate::bridge::upstream::parse_upstream_url(&p.upstream_url)
+            .ok()
+            .is_some_and(|u| {
+                (u.host.eq_ignore_ascii_case(&host)
+                    || (u.host == "localhost" && host == "127.0.0.1"))
+                    && u.port == port
+            })
+    }) {
+        existing.enabled = true;
+        existing.local_hop = None;
+        if existing.nature.trim().is_empty() {
+            existing.nature = "本机代理".to_string();
+        }
+        let cloned = existing.clone();
+        store.upsert_proxy(&cloned)?;
+        cloned
+    } else {
+        let used_ports: std::collections::HashSet<u16> =
+            proxies.iter().map(|p| p.local_port).collect();
+        let local_port = (10900u16..=10999u16)
+            .find(|p| !used_ports.contains(p))
+            .ok_or_else(|| anyhow!("本地桥接端口池 10900-10999 已满"))?;
+        let detected_label = detected
+            .iter()
+            .find(|h| h.addr.ends_with(&format!(":{port}")))
+            .map(|h| h.label.as_str());
+        let node = ProxyNode {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: build_local_proxy_node_name(port, detected_label),
+            local_port,
+            upstream_url: upstream_url.clone(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "本机代理".to_string(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: None,
+            isp: None,
+            external_relay: None,
+            source: "local_proxy".to_string(),
+            last_egress_ip: None,
+            last_latency_ms: None,
+            hk_redirected: None,
+            last_checked_at: None,
+            last_error: None,
+            notes: format!("复用本机代理 {host}:{port}（如需防多号连坐，可随时改绑独立节点）"),
+        };
+        store.upsert_proxy(&node)?;
+        node
+    };
+
+    if let Ok(all_proxies) = store.list_proxies() {
+        let _ = bridge.sync_nodes(&all_proxies).await;
+        bridge.refresh_ide_route_from_nodes(&all_proxies).await;
+    }
+
+    let mut bound_cnt = 0usize;
+    if bind_unbound_accounts {
+        if let Ok(accs) = store.list_accounts() {
+            for mut a in accs {
+                if a.bound_proxy_id.is_none() {
+                    a.bound_proxy_id = Some(target_node.id.clone());
+                    if store.upsert_account(&a).is_ok() {
+                        bound_cnt += 1;
+                    }
+                }
+            }
+        }
+        let _ = sync_ide_route_to_active_account(store, bridge).await;
+    }
+
+    let bind_note = if bound_cnt > 0 {
+        format!("，已自动绑定 {bound_cnt} 个待绑账号")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "已就绪 {}（本地监听 :{} → {host}:{port}{bind_note}）",
+        target_node.name, target_node.local_port
+    ))
+}
+
 pub async fn refresh_single_quota_inner(
     store: &Store,
     bridge: &BridgeManager,
@@ -2883,6 +3158,7 @@ pub async fn refresh_single_quota_inner(
     .await?;
 
     crate::core::quota::preserve_tier_if_lca_missing(&mut snap, acc.quota.as_ref());
+    crate::core::quota::preserve_cached_gemini_group_if_missing(&mut snap, acc.quota.as_ref());
     // 若本次数据面探针因网络抖动/限流返回 Unknown（ban_probe_status 为 None），保留上次探针状态；
     // 且若上次已确认 TOS 封禁，对齐 Antigravity Tools 绝不允许被控制面 200 反向洗白。
     if let Some(ref old) = acc.quota {
@@ -3167,6 +3443,7 @@ async fn refresh_single_quota_light_with_diff(
     .await?;
 
     crate::core::quota::preserve_tier_if_lca_missing(&mut snap, old_quota.as_ref());
+    crate::core::quota::preserve_cached_gemini_group_if_missing(&mut snap, old_quota.as_ref());
     // 保留上次数据面探针状态与确认封禁标记（绝不被控制面 200 反向洗白）
     if let Some(ref old) = old_quota {
         if snap.ban_probe_status.is_none() {

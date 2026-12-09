@@ -479,15 +479,25 @@ fn parse_load_code_assist_resp(data: LoadProjectResp) -> LoadCodeAssistOutcome {
     }
 }
 
-/// 切号前实时检查账号在 Antigravity 2.37+ IDE / CLI 中的个人层资格与数据面 TOS 封禁状态（走账号专属桥接）。
+/// 切号前实时检查账号在 Antigravity 2.37+ IDE / CLI 中的个人层资格（走账号专属桥接）。
 ///
-/// 对齐 Antigravity Tools：控制面 `loadCodeAssist` 对被 TOS 封禁账号仍返回 200 OK，
-/// 因此在 `loadCodeAssist` 通过后必须继续执行一次最小数据面 `generateContent` 探针，
-/// 杜绝把 `TOS_VIOLATION` 封禁账号切进 IDE 后发消息才报错。
+/// 默认仅走控制面 `loadCodeAssist` 轻量门禁，不再在每次切号前自动发送静态 `"hi"` 数据面
+/// `generateContent` 探针（降低第三方客户端协议特征与无效推理消耗）；
+/// 仅当显式调用 `check_ide_eligibility_with_probe(..., true)` 或 `probe_single_account_ban` 时才执行深度验封。
 pub async fn check_ide_eligibility(
     access_token: &str,
     local_port: u16,
     hub_user_agent: &str,
+) -> Result<LoadCodeAssistOutcome> {
+    check_ide_eligibility_with_probe(access_token, local_port, hub_user_agent, false).await
+}
+
+/// 切号前资格检查（可选附带数据面 `generateContent` 深度验封探针）。
+pub async fn check_ide_eligibility_with_probe(
+    access_token: &str,
+    local_port: u16,
+    hub_user_agent: &str,
+    run_ban_probe: bool,
 ) -> Result<LoadCodeAssistOutcome> {
     let client = build_bound_http_client(local_port, 15)?;
     let now = chrono::Utc::now().timestamp();
@@ -496,8 +506,7 @@ pub async fn check_ide_eligibility(
         return Ok(lca);
     }
 
-    // 无论控制面是否返回 200，若尚未被判 ineligible（或为了确认 banned > validation），执行数据面权威探针
-    if !lca.ide_ineligible {
+    if run_ban_probe && !lca.ide_ineligible {
         if let Ok(probe) = probe_single_account_ban_with_client(
             &client,
             access_token,
@@ -543,11 +552,12 @@ pub async fn check_ide_eligibility(
     Ok(lca)
 }
 
-/// 四段式权威配额与封禁拉取（对齐 Antigravity Tools `refresh_account_quota`）：
+/// 三段式控制面配额与资格拉取：
 /// 1) `loadCodeAssist`（订阅等级、project_id 与 2.37 个人层资格）
-/// 1.5) `v1internal:generateContent` 数据面权威封禁探针（捕获控制面返回 200 的 `TOS_VIOLATION` 封禁号）
 /// 2) `fetchAvailableModels`
 /// 3) `retrieveUserQuotaSummary`
+///
+/// 默认不再隐式发送静态 `"hi"` 数据面 `generateContent` 推理探针（显式深度验封请调用 `probe_single_account_ban`）。
 /// 强制通过指定本地桥接端口 `local_port` 访问，禁止并发全池自动调用。
 pub async fn fetch_single_account_quota(
     access_token: &str,
@@ -560,7 +570,7 @@ pub async fn fetch_single_account_quota(
         cached_project_id,
         local_port,
         hub_user_agent,
-        true,
+        false,
     )
     .await
 }
@@ -875,7 +885,8 @@ async fn fetch_load_code_assist(
                 forbidden_body: Some(text),
                 ..Default::default()
             });
-            continue;
+            // 收到明确的 403 PERMISSION_DENIED 即停止探测，避免继续跨 daily/sandbox/prod 多环境连刷。
+            break;
         }
         if !status.is_success() {
             continue;
@@ -934,11 +945,23 @@ async fn fetch_quota_summary(
                         .buckets
                         .into_iter()
                         .filter_map(|b| {
+                            let reset_time = b.reset_time.unwrap_or_default();
+                            // Google proto3 序列化 0.0 时常省略 remainingFraction 字段；
+                            // 若携带有效 resetTime 则按 0.0（已耗尽）保留，避免静默丢弃周限额/5H 桶。
+                            let frac = match b.remaining_fraction {
+                                Some(f) if f.is_finite() => f.clamp(0.0, 1.0),
+                                None if !reset_time.trim().is_empty()
+                                    && !reset_time.starts_with("1970-01-01") =>
+                                {
+                                    0.0
+                                }
+                                _ => return None,
+                            };
                             Some(QuotaBucket {
                                 bucket_id: b.bucket_id.unwrap_or_default(),
                                 window: b.window.unwrap_or_default(),
-                                remaining_fraction: b.remaining_fraction?,
-                                reset_time: b.reset_time.unwrap_or_default(),
+                                remaining_fraction: frac,
+                                reset_time,
                                 display_name: b.display_name,
                             })
                         })
@@ -1091,6 +1114,101 @@ pub fn preserve_tier_if_lca_missing(snap: &mut QuotaSnapshot, old_quota: Option<
         }
     }
     snap.subscription_tier = Some("UNKNOWN".into());
+}
+
+/// 判断分组是否为 Gemini 主配额组（排除独立 Argon / Carbon 组）。
+pub fn is_gemini_primary_group(g: &QuotaGroup) -> bool {
+    let gn = g.display_name.to_ascii_lowercase();
+    (gn.contains("gemini") && !gn.contains("argon") && !gn.contains("carbon"))
+        || g.buckets
+            .iter()
+            .any(|b| b.bucket_id.to_ascii_lowercase().starts_with("gemini"))
+}
+
+/// 判断快照是否已包含非空 Gemini 主配额组。
+pub fn snapshot_has_gemini_group(snap: &QuotaSnapshot) -> bool {
+    snap.quota_groups
+        .iter()
+        .any(|g| is_gemini_primary_group(g) && !g.buckets.is_empty())
+}
+
+/// 当 HTTP `retrieveUserQuotaSummary` 偶发缺失 `Gemini` 分组时，
+/// 合并保留旧缓存中的 `Gemini` 分组（保留 `description` 与 `weekly` 桶，避免刷新抹除已有周限额），
+/// 并用本次 `fetchAvailableModels` 最新的 Gemini 5H 余量刷新其 5H 桶，已过重置点的周限额自动归位 100%。
+pub fn preserve_cached_gemini_group_if_missing(
+    snap: &mut QuotaSnapshot,
+    old_quota: Option<&QuotaSnapshot>,
+) {
+    if snapshot_has_gemini_group(snap) {
+        return;
+    }
+    let Some(old) = old_quota else {
+        return;
+    };
+    let Some(old_gemini) = old
+        .quota_groups
+        .iter()
+        .find(|g| is_gemini_primary_group(g) && !g.buckets.is_empty())
+    else {
+        return;
+    };
+
+    let mut preserved = old_gemini.clone();
+    let now_secs = snap.fetched_at.max(chrono::Utc::now().timestamp());
+
+    // 1. 从本次 models 中提取最新 Gemini 5H 余量，更新 5h 桶
+    let fresh_gemini_5h = snap
+        .models
+        .iter()
+        .filter(|m| {
+            let n = m.name.to_ascii_lowercase();
+            !n.starts_with("claude") && !n.starts_with("gpt")
+        })
+        .min_by_key(|m| m.percentage.clamp(0, 100))
+        .map(|m| (m.percentage.clamp(0, 100) as f64 / 100.0, m.reset_time.clone()));
+
+    let mut had_5h = false;
+    for b in &mut preserved.buckets {
+        let w = b.window.to_ascii_lowercase();
+        let bid = b.bucket_id.to_ascii_lowercase();
+        let is_weekly =
+            w.contains("week") || bid.contains("week") || w.contains("7d") || bid.contains("7d");
+        if is_weekly {
+            // 若旧周限额重置时间已过，按自然重置归位为 100%
+            let rt = b.reset_time.trim();
+            if !rt.is_empty() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(rt) {
+                    if old.fetched_at < dt.timestamp() && now_secs >= dt.timestamp() {
+                        b.remaining_fraction = 1.0;
+                        b.reset_time.clear();
+                    }
+                }
+            }
+        } else {
+            had_5h = true;
+            if let Some((pct_frac, ref rt)) = fresh_gemini_5h {
+                b.remaining_fraction = pct_frac;
+                if !rt.trim().is_empty() {
+                    b.reset_time = rt.clone();
+                } else if pct_frac >= 0.999 {
+                    b.reset_time.clear();
+                }
+            }
+        }
+    }
+    if !had_5h {
+        if let Some((pct_frac, rt)) = fresh_gemini_5h {
+            preserved.buckets.push(QuotaBucket {
+                bucket_id: "gemini-5h".into(),
+                window: "5h".into(),
+                remaining_fraction: pct_frac,
+                reset_time: rt,
+                display_name: Some("Five Hour Limit Remaining".into()),
+            });
+        }
+    }
+
+    snap.quota_groups.insert(0, preserved);
 }
 
 /// 对比刷新前后的状态快照，识别掉 Pro/Ultra、升档、新增异常或验证恢复。
@@ -1303,7 +1421,6 @@ pub async fn probe_single_account_ban_with_client(
             .post(*ep)
             .bearer_auth(access_token)
             .header(reqwest::header::USER_AGENT, hub_user_agent)
-            .header(reqwest::header::CONNECTION, "close")
             .json(&payload)
             .send()
             .await
@@ -1661,5 +1778,80 @@ mod tests {
             detect_account_status_change("u@example.com", Some(&old_pro), &lca_timeout_snap)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn preserve_cached_gemini_group_keeps_weekly_and_updates_5h() {
+        let old = QuotaSnapshot {
+            subscription_tier: Some("PRO".into()),
+            fetched_at: 1_796_000_000,
+            quota_groups: vec![QuotaGroup {
+                display_name: "Gemini Models".into(),
+                description: Some("Models within this group: Gemini 4 Carbon, Gemini 4 Neon".into()),
+                buckets: vec![
+                    QuotaBucket {
+                        bucket_id: "gemini-weekly".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: 0.31,
+                        reset_time: "2099-01-01T00:00:00Z".into(),
+                        display_name: None,
+                    },
+                    QuotaBucket {
+                        bucket_id: "gemini-5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.15,
+                        reset_time: "2099-01-01T00:00:00Z".into(),
+                        display_name: None,
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        let mut new_http_only_claude = QuotaSnapshot {
+            subscription_tier: Some("PRO".into()),
+            fetched_at: 1_796_003_600,
+            models: vec![
+                ModelQuota {
+                    name: "gemini-3-flash".into(),
+                    percentage: 62,
+                    reset_time: "2099-01-01T04:00:00Z".into(),
+                    display_name: None,
+                },
+                ModelQuota {
+                    name: "claude-opus-5-5-high".into(),
+                    percentage: 100,
+                    reset_time: String::new(),
+                    display_name: None,
+                },
+            ],
+            quota_groups: vec![QuotaGroup {
+                display_name: "Claude and GPT models".into(),
+                description: Some("Models within this group: Claude Opus 5.5".into()),
+                buckets: vec![QuotaBucket {
+                    bucket_id: "3p-weekly".into(),
+                    window: "weekly".into(),
+                    remaining_fraction: 1.0,
+                    reset_time: String::new(),
+                    display_name: None,
+                }],
+            }],
+            ..Default::default()
+        };
+
+        preserve_cached_gemini_group_if_missing(&mut new_http_only_claude, Some(&old));
+        assert_eq!(new_http_only_claude.quota_groups.len(), 2);
+        assert_eq!(new_http_only_claude.quota_groups[0].display_name, "Gemini Models");
+        let w = new_http_only_claude.quota_groups[0]
+            .buckets
+            .iter()
+            .find(|b| b.window == "weekly")
+            .unwrap();
+        let h = new_http_only_claude.quota_groups[0]
+            .buckets
+            .iter()
+            .find(|b| b.window == "5h")
+            .unwrap();
+        assert!((w.remaining_fraction - 0.31).abs() < 1e-6);
+        assert!((h.remaining_fraction - 0.62).abs() < 1e-6);
     }
 }

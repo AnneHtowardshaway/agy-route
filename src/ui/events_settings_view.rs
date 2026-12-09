@@ -9,7 +9,7 @@ use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{status_dot, toggle_switch};
 use crate::ui::workspace::{
-    EventsViewTab, NavTab, ProxyLogFilter, SettingsSection, ToastKind, Workspace,
+    EventsViewTab, ProxyLogFilter, SettingsSection, ToastKind, Workspace,
 };
 
 pub fn render_events(
@@ -781,8 +781,8 @@ pub fn render_settings(
         (
             SettingsSection::Security,
             "settings-cat-security",
-            "终端与安全",
-            CatalogIcon::Terminal,
+            "安全与维护",
+            CatalogIcon::ShieldCheck,
         ),
     ];
 
@@ -860,112 +860,7 @@ pub fn render_settings(
         SettingsSection::General => {
             let this_autostart = this.clone();
             let this_close_action = this.clone();
-            let this_auto_ref = this.clone();
             let this_open_onboarding = this.clone();
-
-            let interval_options: [(u64, &str); 4] = [
-                (30, "30 分钟"),
-                (60, "1 小时"),
-                (120, "2 小时"),
-                (360, "6 小时"),
-            ];
-            let mut interval_pills = h_flex()
-                .p(px(3.))
-                .rounded_lg()
-                .bg(palette.subtle_bg)
-                .border_1()
-                .border_color(palette.border)
-                .gap(px(2.));
-            for (idx, (mins, label)) in interval_options.iter().enumerate() {
-                let active = ws.settings.quota_auto_refresh_interval_mins == *mins;
-                let this_pick = this.clone();
-                let next_mins = *mins;
-                interval_pills = interval_pills.child(
-                    div()
-                        .id(("quota-ref-interval-pill", idx))
-                        .px(px(9.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .bg(if active {
-                            palette.card_solid_bg
-                        } else {
-                            Hsla::transparent_black()
-                        })
-                        .when(active, |el| el.shadow(palette.button_shadow()))
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active {
-                            palette.text_primary
-                        } else {
-                            palette.text_muted
-                        })
-                        .on_click(move |_, _, cx| {
-                            let _ = this_pick.update(cx, |w, cx| {
-                                w.settings.quota_auto_refresh_interval_mins = next_mins;
-                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                cx.notify();
-                            });
-                        })
-                        .child(*label),
-                );
-            }
-
-            let scope_options: [(&str, &str); 3] = [
-                ("non_banned", "全部非封禁"),
-                ("healthy", "仅健康号"),
-                ("paid", "仅 Ultra/Pro"),
-            ];
-            let mut scope_pills = h_flex()
-                .p(px(3.))
-                .rounded_lg()
-                .bg(palette.subtle_bg)
-                .border_1()
-                .border_color(palette.border)
-                .gap(px(2.));
-            for (idx, (val, label)) in scope_options.iter().enumerate() {
-                let active = ws.settings.quota_auto_refresh_scope == *val;
-                let this_pick = this.clone();
-                let next_val = (*val).to_string();
-                scope_pills = scope_pills.child(
-                    div()
-                        .id(("quota-ref-scope-pill", idx))
-                        .px(px(9.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .bg(if active {
-                            palette.card_solid_bg
-                        } else {
-                            Hsla::transparent_black()
-                        })
-                        .when(active, |el| el.shadow(palette.button_shadow()))
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active {
-                            palette.text_primary
-                        } else {
-                            palette.text_muted
-                        })
-                        .on_click(move |_, _, cx| {
-                            let v = next_val.clone();
-                            let _ = this_pick.update(cx, |w, cx| {
-                                w.settings.quota_auto_refresh_scope = v;
-                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                cx.notify();
-                            });
-                        })
-                        .child(*label),
-                );
-            }
 
             v_flex()
                 .w_full()
@@ -1097,91 +992,12 @@ pub fn render_settings(
                             Input::new(&ws.settings_form.switch_cooldown_minutes),
                         ))),
                 )
-                .child(
-                    card_shell()
-                        .child(section_header(CatalogIcon::RefreshCw, "状态巡检"))
-                        .child(
-                            setting_row_base("toggle-quota-auto-refresh")
-                                .on_click(move |_, _, cx| {
-                                    let _ = this_auto_ref.update(cx, |w, cx| {
-                                        w.settings.quota_auto_refresh_enabled =
-                                            !w.settings.quota_auto_refresh_enabled;
-                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child("后台定时巡检"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("按绑定出口串行检测掉级与额度"),
-                                        ),
-                                )
-                                .child(toggle_switch(
-                                    ws.settings.quota_auto_refresh_enabled,
-                                    palette,
-                                )),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .child("巡检周期"),
-                                )
-                                .child(interval_pills),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .child("巡检范围"),
-                                )
-                                .child(scope_pills),
-                        ),
-                )
                 .into_any_element()
         }
         SettingsSection::Proxy => {
             let this_clear_hop = this.clone();
             let this_detect_env_hop = this.clone();
             let this_force_h1 = this.clone();
-            let this_open_routing = this.clone();
 
             let mut hop_bar = h_flex().w_full().flex_wrap().items_center().gap(px(6.));
             hop_bar = hop_bar.child(
@@ -1275,62 +1091,12 @@ pub fn render_settings(
                     .child("探测端口"),
             );
 
-            let is_split_mode = !ws.settings.ide_route_mode.eq_ignore_ascii_case("global");
-
             v_flex()
                 .w_full()
                 .gap(px(14.))
                 .child(
                     card_shell()
                         .child(section_header(CatalogIcon::Waypoints, "前置跳板与路由端口"))
-                        .child(
-                            h_flex()
-                                .id("settings-goto-routing")
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .on_click(move |_, window, cx| {
-                                    let _ = this_open_routing.update(cx, |w, cx| {
-                                        w.switch_tab(NavTab::Routing, window, cx);
-                                    });
-                                })
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(lucide_icon(
-                                            CatalogIcon::GitBranch,
-                                            14.,
-                                            palette.accent_indigo,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(palette.text_primary)
-                                                .child(if is_split_mode {
-                                                    "出站模式与三栏规则（当前：智能分流）"
-                                                } else {
-                                                    "出站模式与三栏规则（当前：全局账号代理）"
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.accent_indigo)
-                                        .child("前往「出站路由」→"),
-                                ),
-                        )
                         .child(field(
                             "默认前置跳板（留空直连）",
                             Input::new(&ws.settings_form.default_local_hop),
@@ -1684,595 +1450,84 @@ pub fn render_settings(
                 .into_any_element()
         }
         SettingsSection::Security => {
-            let this_sync_file = this.clone();
             let this_restore = this.clone();
-            let this_install_shims = this.clone();
-            let this_override_agy = this.clone();
-            let this_clean_legacy = this.clone();
-            let this_toggle_statusline = this.clone();
-
-            let shims_installed = ws.cli_shims.installed;
-            let sl_enabled = ws.cli_statusline.enabled && ws.cli_statusline.points_to_current_cli;
-            let sl_stale = ws.cli_statusline.enabled && !ws.cli_statusline.points_to_current_cli;
-            let mut sl_feature_chips = h_flex().w_full().flex_wrap().gap(px(5.));
-            for feat in [
-                "上下文进度条 & 缓存率",
-                "生成速度 tok/s",
-                "5H / 周剩余额度",
-                "账号与专属出口",
-                "会话估算费用",
-            ] {
-                sl_feature_chips = sl_feature_chips.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(2.5))
-                        .rounded_md()
-                        .bg(palette.subtle_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.text_secondary)
-                        .child(feat),
-                );
-            }
-            let mut cmd_chips = h_flex().w_full().flex_wrap().gap(px(5.));
-            for cmd in &ws.cli_shims.generated_commands {
-                let is_agy = cmd == "agy" || cmd.starts_with("agy-");
-                cmd_chips = cmd_chips.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(2.5))
-                        .rounded_md()
-                        .bg(if is_agy {
-                            palette.indigo_tint
-                        } else {
-                            palette.subtle_bg
-                        })
-                        .border_1()
-                        .border_color(if is_agy {
-                            palette.accent_indigo.opacity(0.32)
-                        } else {
-                            palette.border
-                        })
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if is_agy {
-                            palette.accent_indigo
-                        } else {
-                            palette.text_primary
-                        })
-                        .child(cmd.clone()),
-                );
-            }
-
-            let this_go_mcp = this.clone();
-
-            v_flex()
-                .w_full()
-                .gap(px(14.))
+            let restore_armed = ws.is_confirm_armed("restore-baseline");
+            card_shell()
+                .child(section_header(CatalogIcon::ShieldCheck, "安全与基线恢复"))
                 .child(
-                    card_shell()
-                        .child(section_header(CatalogIcon::Terminal, "终端启动器（agyr）"))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .gap(px(2.))
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(7.))
-                                                .child(status_dot(
-                                                    if shims_installed {
-                                                        palette.status_ok
-                                                    } else {
-                                                        palette.status_idle
-                                                    },
-                                                    shims_installed,
-                                                    7.,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(palette.text_primary)
-                                                        .child(if shims_installed {
-                                                            "agyr 终端命令已安装"
-                                                        } else {
-                                                            "未安装 agyr 终端命令"
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .truncate()
-                                                .child(if shims_installed {
-                                                    format!(
-                                                        "任意目录输入 agyr / agyr-<别名> 自动隔离启动 · {}",
-                                                        ws.cli_shims.shims_dir
-                                                    )
-                                                } else {
-                                                    "在任意文件夹直接输入 agyr 自动走当前账号隔离代理（Fail-Closed）"
-                                                        .to_string()
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-toggle-cli-shims")
-                                        .flex_shrink_0()
-                                        .px(px(11.))
-                                        .py(px(6.))
-                                        .rounded_lg()
-                                        .bg(if shims_installed {
-                                            gpui_kit::Background::from(palette.subtle_bg)
-                                        } else {
-                                            palette.brand_gradient()
-                                        })
-                                        .border_1()
-                                        .border_color(if shims_installed {
-                                            palette.border
-                                        } else {
-                                            palette.primary_bg
-                                        })
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.88))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if shims_installed {
-                                            palette.text_secondary
-                                        } else {
-                                            palette.primary_fg
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_install_shims.update(cx, |w, _| {
-                                                if w.cli_shims.installed {
-                                                    w.send_cmd(BackendCmd::UninstallCliShims);
-                                                } else {
-                                                    w.send_cmd(BackendCmd::InstallCliShims);
-                                                }
-                                            });
-                                        })
-                                        .child(if shims_installed {
-                                            "卸载命令"
-                                        } else {
-                                            "安装 agyr"
-                                        }),
-                                ),
-                        )
-                        .child(
-                            setting_row_base("toggle-cli-override-agy")
-                                .on_click(move |_, _, cx| {
-                                    let _ = this_override_agy.update(cx, |w, cx| {
-                                        w.settings.cli_override_agy = !w.settings.cli_override_agy;
-                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(palette.text_primary)
-                                                .child("将原命令 agy 托管指向 agyr"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("默认与原 agy 共存；开启后同时生成 agy 与 agy-<别名>"),
-                                        ),
-                                )
-                                .child(toggle_switch(ws.settings.cli_override_agy, palette)),
-                        )
-                        .when(!ws.cli_shims.generated_commands.is_empty(), |el| {
-                            el.child(
-                                v_flex()
-                                    .w_full()
-                                    .gap(px(5.))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.text_muted)
-                                            .child("已生成命令（在「账号 → 管理」设置短别名自动同步）："),
-                                    )
-                                    .child(cmd_chips),
-                            )
-                        })
-                        .when_some(
-                            ws.cli_shims.legacy_ps_profile_conflict.clone(),
-                            |el, conflict_path| {
-                                el.child(
-                                    h_flex()
-                                        .w_full()
-                                        .px(px(12.))
-                                        .py(px(9.))
-                                        .rounded_xl()
-                                        .bg(palette.warn_tint)
-                                        .border_1()
-                                        .border_color(palette.status_warn)
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(10.))
-                                        .child(
-                                            v_flex()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .gap(px(2.))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(palette.status_warn)
-                                                        .child("检测到旧版 10808 PowerShell agy 包装函数（会抢占 agy 命令导致串 IP）"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(palette.text_secondary)
-                                                        .truncate()
-                                                        .child(conflict_path),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("btn-clean-legacy-ps-profile")
-                                                .flex_shrink_0()
-                                                .px(px(10.))
-                                                .py(px(5.5))
-                                                .rounded_lg()
-                                                .bg(palette.card_solid_bg)
-                                                .border_1()
-                                                .border_color(palette.status_warn)
-                                                .cursor_pointer()
-                                                .hover(|s| s.opacity(0.88))
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.status_warn)
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = this_clean_legacy.update(cx, |w, _| {
-                                                        w.send_cmd(
-                                                            BackendCmd::CleanLegacyPsProfile,
-                                                        );
-                                                    });
-                                                })
-                                                .child("备份并清理"),
-                                        ),
-                                )
-                            },
-                        ),
-                )
-                .child(
-                    card_shell()
-                        .child(section_header(
-                            CatalogIcon::Activity,
-                            "agy CLI 底部遥测状态栏（statusLine）",
-                        ))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .gap(px(2.))
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(7.))
-                                                .child(status_dot(
-                                                    if sl_enabled {
-                                                        palette.status_ok
-                                                    } else if sl_stale {
-                                                        palette.status_warn
-                                                    } else {
-                                                        palette.status_idle
-                                                    },
-                                                    sl_enabled,
-                                                    7.,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(palette.text_primary)
-                                                        .child(if sl_enabled {
-                                                            "已启用 agy CLI 原生 2 行遥测状态栏"
-                                                        } else if sl_stale {
-                                                            "已配置自定义状态栏（指向旧路径/其他命令）"
-                                                        } else {
-                                                            "未启用 agy CLI 遥测状态栏"
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .truncate()
-                                                .child(if ws.cli_statusline.settings_path.is_empty() {
-                                                    "通过官方 statusLine 协议在 agy 输入框下方实时渲染 2 行遥测信息".to_string()
-                                                } else {
-                                                    format!(
-                                                        "通过官方 statusLine 协议实时渲染 · {}",
-                                                        ws.cli_statusline.settings_path
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-toggle-cli-statusline")
-                                        .flex_shrink_0()
-                                        .px(px(11.))
-                                        .py(px(6.))
-                                        .rounded_lg()
-                                        .bg(if sl_enabled {
-                                            gpui_kit::Background::from(palette.subtle_bg)
-                                        } else {
-                                            palette.brand_gradient()
-                                        })
-                                        .border_1()
-                                        .border_color(if sl_enabled {
-                                            palette.border
-                                        } else {
-                                            palette.primary_bg
-                                        })
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.88))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if sl_enabled {
-                                            palette.text_secondary
-                                        } else {
-                                            palette.primary_fg
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_toggle_statusline.update(cx, |w, _| {
-                                                let active = w.cli_statusline.enabled
-                                                    && w.cli_statusline.points_to_current_cli;
-                                                if active {
-                                                    w.send_cmd(BackendCmd::UninstallCliStatusline);
-                                                } else {
-                                                    w.send_cmd(BackendCmd::InstallCliStatusline);
-                                                }
-                                            });
-                                        })
-                                        .child(if sl_enabled {
-                                            "停用还原"
-                                        } else if sl_stale {
-                                            "同步路径"
-                                        } else {
-                                            "一键启用"
-                                        }),
-                                ),
-                        )
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
                         .child(
                             v_flex()
-                                .w_full()
-                                .gap(px(5.))
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child("原机基线回滚"),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(11.))
                                         .text_color(palette.text_muted)
-                                        .child("终端底部实时遥测项（纯 Rust 同步快速路径，零延迟且可随时 /statusline reset 还原）："),
-                                )
-                                .child(sl_feature_chips),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .px(px(14.))
-                        .py(px(11.))
-                        .rounded_2xl()
-                        .bg(palette.card_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .shadow(palette.card_shadow(false))
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(9.))
-                                .child(lucide_icon(CatalogIcon::Cpu, 15., palette.accent_indigo))
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child("多账号并发 MCP Server 已升级为独立页面"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("支持暴露账号白名单、额度保护止损线、三端一键接入与 AI 自动配置提示词"),
-                                        ),
+                                        .child("恢复首次接管前的原始凭据与设备指纹"),
                                 ),
                         )
                         .child(
-                            div()
-                                .id("settings-go-mcp-tab")
-                                .flex_shrink_0()
-                                .px(px(12.))
-                                .py(px(6.))
-                                .rounded_xl()
-                                .bg(palette.indigo_tint)
-                                .border_1()
-                                .border_color(palette.accent_indigo.opacity(0.38))
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.88))
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.accent_indigo)
-                                .on_click(move |_, window, cx| {
-                                    let _ = this_go_mcp.update(cx, |w, cx| {
-                                        w.switch_tab(
-                                            crate::ui::workspace::NavTab::Mcp,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                })
-                                .child("前往 MCP 页面 →"),
-                        ),
-                )
-                .child(
-                    card_shell()
-                        .child(section_header(CatalogIcon::ShieldCheck, "CLI 路径与原机基线"))
-                        .child(
                             h_flex()
-                                .w_full()
-                                .gap(px(12.))
-                                .child(div().flex_1().child(field(
-                                    "agy.exe 路径",
-                                    Input::new(&ws.settings_form.agy_executable),
-                                )))
-                                .child(div().flex_1().child(field(
-                                    "默认工作目录",
-                                    Input::new(&ws.settings_form.default_workspace_dir),
-                                ))),
-                        )
-                        .child(
-                            setting_row_base("toggle-agy-file-sync")
-                                .on_click(move |_, _, cx| {
-                                    let _ = this_sync_file.update(cx, |w, cx| {
-                                        w.settings.sync_agy_file_fallback =
-                                            !w.settings.sync_agy_file_fallback;
-                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(palette.text_primary)
-                                                .child("同步写入 CLI 凭据文件"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("额外同步至本地回退文件"),
-                                        ),
-                                )
-                                .child(toggle_switch(ws.settings.sync_agy_file_fallback, palette)),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .pt(px(10.))
-                                .border_t_1()
-                                .border_color(palette.divider)
+                                .id("btn-restore-baseline")
                                 .items_center()
-                                .justify_between()
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child("原机基线回滚"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child("恢复首次接管前的原始凭据与指纹"),
-                                        ),
-                                )
-                                .child({
-                                    let restore_armed = ws.is_confirm_armed("restore-baseline");
-                                    h_flex()
-                                        .id("btn-restore-baseline")
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .px(px(12.))
-                                        .py(px(6.5))
-                                        .rounded_lg()
-                                        .border_1()
-                                        .border_color(if restore_armed {
-                                            palette.status_err
-                                        } else {
-                                            palette.status_warn
-                                        })
-                                        .bg(if restore_armed {
-                                            palette.err_tint
-                                        } else {
-                                            palette.warn_tint
-                                        })
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if restore_armed {
-                                            palette.status_err
-                                        } else {
-                                            palette.status_warn
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_restore.update(cx, |w, cx| {
-                                                if w.arm_or_confirm(
-                                                    "restore-baseline",
-                                                    "高危操作：5 秒内再次点击确认回滚原机凭据与设备指纹",
-                                                    cx,
-                                                ) {
-                                                    w.send_cmd(BackendCmd::RestoreBaseline);
-                                                }
-                                            });
-                                        })
-                                        .child(lucide_icon(
-                                            CatalogIcon::RotateCcw,
-                                            12.5,
-                                            if restore_armed {
-                                                palette.status_err
-                                            } else {
-                                                palette.status_warn
-                                            },
-                                        ))
-                                        .child(if restore_armed {
-                                            "确认回滚基线?"
-                                        } else {
-                                            "回滚原机基线"
-                                        })
+                                .gap(px(5.))
+                                .px(px(12.))
+                                .py(px(6.5))
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(if restore_armed {
+                                    palette.status_err
+                                } else {
+                                    palette.status_warn
+                                })
+                                .bg(if restore_armed {
+                                    palette.err_tint
+                                } else {
+                                    palette.warn_tint
+                                })
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if restore_armed {
+                                    palette.status_err
+                                } else {
+                                    palette.status_warn
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_restore.update(cx, |w, cx| {
+                                        if w.arm_or_confirm(
+                                            "restore-baseline",
+                                            "高危操作：5 秒内再次点击确认回滚原机凭据与设备指纹",
+                                            cx,
+                                        ) {
+                                            w.send_cmd(BackendCmd::RestoreBaseline);
+                                        }
+                                    });
+                                })
+                                .child(lucide_icon(
+                                    CatalogIcon::RotateCcw,
+                                    12.5,
+                                    if restore_armed {
+                                        palette.status_err
+                                    } else {
+                                        palette.status_warn
+                                    },
+                                ))
+                                .child(if restore_armed {
+                                    "确认回滚基线?"
+                                } else {
+                                    "回滚原机基线"
                                 }),
                         ),
                 )

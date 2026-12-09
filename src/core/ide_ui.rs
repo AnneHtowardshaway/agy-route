@@ -21,6 +21,7 @@ use crate::core::autoswitch::{
 };
 use crate::core::cdp_client::CdpClient;
 use crate::core::fingerprint::desktop_user_data_dir;
+use crate::core::ide_scope_bridge::{export_closed_bundle_scope, install_closed_bundle_hooks};
 use crate::core::models::{
     AccountRecord, AppSettings, ProxyNode, QuotaBucket, QuotaGroup, QuotaSnapshot, SwitchTarget,
 };
@@ -182,7 +183,7 @@ async fn discover_declared_names(
         .unwrap_or("unknown")
         .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
 
-    let cache_path = pt_dir.join(format!("declared-names-{ag_ver}.json"));
+    let cache_path = pt_dir.join(format!("declared-names-v2-{ag_ver}.json"));
     if let Ok(raw) = fs::read_to_string(&cache_path) {
         if let Ok(names) = serde_json::from_str::<Vec<String>>(&raw) {
             if names.len() > 200 {
@@ -481,8 +482,9 @@ async fn attach_target_session_inner(
         )
         .await?;
 
-    let declared_names =
-        discover_declared_names(&target.origin, client, callbacks.store.data_dir()).await?;
+    let declared_names = Arc::new(
+        discover_declared_names(&target.origin, client, callbacks.store.data_dir()).await?,
+    );
 
     let app_settings = callbacks.store.load_settings().unwrap_or_default();
     let pt_settings = load_powertools_settings(callbacks.store.data_dir(), &app_settings);
@@ -498,17 +500,11 @@ async fn attach_target_session_inner(
         )
         .await;
 
-    client
-        .send(
-            "Runtime.evaluate",
-            json!({ "expression": source, "returnByValue": false }),
-            Duration::from_secs(8),
-        )
-        .await?;
-
-    // 启动该窗口专属的 CDP 事件监听循环（零阻塞并发响应每个 RPC）
+    // 先启动该窗口专属的 CDP 事件监听循环，确保注入脚本首帧发起的 `native.bridgeScope` / `native.installScopeHooks` 可立即得到响应
     let client_for_loop = client.clone();
     let target_id = target.id.clone();
+    let declared_for_loop = declared_names.clone();
+    let scope_bridge_lock = Arc::new(Mutex::new(()));
     tokio::spawn(async move {
         while let Some(evt) = evt_rx.recv().await {
             if evt.method != "Runtime.bindingCalled" {
@@ -543,11 +539,35 @@ async fn attach_target_session_inner(
             let css_rev = css_revision.clone();
             let s_rev = state_rev.clone();
             let all_clients = active_targets.clone();
+            let declared_names_rpc = declared_for_loop.clone();
+            let bridge_lock = scope_bridge_lock.clone();
             tokio::spawn(async move {
-                let reply = match handle_rpc_request(&req, &cb, &css_rev, &s_rev, &all_clients).await
-                {
-                    Ok(v) => v,
-                    Err(err) => json!({ "error": err.to_string() }),
+                let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let reply = if method == "native.bridgeScope" {
+                    let _guard = bridge_lock.lock().await;
+                    let res = export_closed_bundle_scope(&c_reply, context_id, &declared_names_rpc)
+                        .await;
+                    tracing::debug!(result = %res, "handled native.bridgeScope");
+                    res
+                } else if method == "native.installScopeHooks" {
+                    let _guard = bridge_lock.lock().await;
+                    let hook_names: Vec<String> = req
+                        .get("names")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let res = install_closed_bundle_hooks(&c_reply, &hook_names, context_id).await;
+                    tracing::debug!(result = %res, "handled native.installScopeHooks");
+                    res
+                } else {
+                    match handle_rpc_request(&req, &cb, &css_rev, &s_rev, &all_clients).await {
+                        Ok(v) => v,
+                        Err(err) => json!({ "error": err.to_string() }),
+                    }
                 };
                 let reply_json = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
                 let expr = format!(
@@ -561,6 +581,14 @@ async fn attach_target_session_inner(
         map.remove(&target_id);
         connected.store(!map.is_empty(), Ordering::SeqCst);
     });
+
+    client
+        .send(
+            "Runtime.evaluate",
+            json!({ "expression": source, "returnByValue": false }),
+            Duration::from_secs(8),
+        )
+        .await?;
 
     Ok(())
 }
@@ -957,12 +985,23 @@ async fn handle_rpc_request(
                 let _guard = switch_lock.lock().await;
                 tokio::time::sleep(Duration::from_millis(220)).await;
                 let _ = tokio::task::spawn_blocking(move || {
-                    let _ = crate::core::process::close_desktop_processes(SwitchTarget::Classic, 10);
-                    let _ = crate::core::process::launch_desktop_with_proxy(
-                        SwitchTarget::Classic,
-                        router_port,
-                        &settings_for_launch,
-                    );
+                    match crate::core::process::close_desktop_processes(SwitchTarget::Classic, 12) {
+                        Ok(_) => {
+                            if let Err(e) = crate::core::process::launch_desktop_with_proxy(
+                                SwitchTarget::Classic,
+                                router_port,
+                                &settings_for_launch,
+                            ) {
+                                tracing::warn!("proxy.relaunch 拉起新 IDE 失败: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            // Fail-Closed：旧进程未完全退出时绝不盲目拉起，防止 Electron 单实例锁吞掉 --proxy-server
+                            tracing::warn!(
+                                "proxy.relaunch 关闭旧 IDE 失败，已中止重启以防单实例锁吞掉代理参数: {e}"
+                            );
+                        }
+                    }
                 })
                 .await;
             });
@@ -1277,6 +1316,10 @@ async fn handle_rpc_request(
                 )
                 .await?;
                 crate::core::quota::preserve_tier_if_lca_missing(&mut snap, acc.quota.as_ref());
+                crate::core::quota::preserve_cached_gemini_group_if_missing(
+                    &mut snap,
+                    acc.quota.as_ref(),
+                );
                 let mut updated = acc;
                 updated.token = fresh_tok;
                 if let Some(pid) = resolved_pid {
@@ -1769,7 +1812,7 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
         .next()
         .ok_or_else(|| anyhow!("未找到开启 CDP 的 Antigravity 页面（请先通过「Antigravity 启动器」启动 Antigravity）"))?;
 
-    let (client, _rx) = CdpClient::connect(&target.ws_url, Duration::from_secs(4)).await?;
+    let (client, mut evt_rx) = CdpClient::connect(&target.ws_url, Duration::from_secs(4)).await?;
     let _ = client
         .send("Runtime.enable", json!({}), Duration::from_secs(3))
         .await;
@@ -1788,11 +1831,65 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
         )
         .await;
 
-    let declared_names = discover_declared_names(&target.origin, &client, store.data_dir()).await?;
+    let declared_names = Arc::new(
+        discover_declared_names(&target.origin, &client, store.data_dir()).await?,
+    );
     let app_settings = store.load_settings().unwrap_or_default();
     let pt_settings = load_powertools_settings(store.data_dir(), &app_settings);
     let custom_css = load_custom_css(store.data_dir());
     let source = build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, 1);
+
+    // 临时响应 Antigravity 2.39.0+ 引导期作用域桥接 RPC
+    let client_bridge = client.clone();
+    let names_bridge = declared_names.clone();
+    let bridge_lock = Arc::new(Mutex::new(()));
+    let responder = tokio::spawn(async move {
+        while let Some(evt) = evt_rx.recv().await {
+            if evt.method != "Runtime.bindingCalled" {
+                continue;
+            }
+            if evt.params.get("name").and_then(|v| v.as_str()) != Some(HOST_BINDING_NAME) {
+                continue;
+            }
+            let context_id = evt.params.get("executionContextId").and_then(|v| v.as_i64());
+            let Ok(req) = serde_json::from_str::<Value>(
+                evt.params.get("payload").and_then(|v| v.as_str()).unwrap_or(""),
+            ) else {
+                continue;
+            };
+            let Some(req_id) = req.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            if method != "native.bridgeScope" && method != "native.installScopeHooks" {
+                continue;
+            }
+            let c_reply = client_bridge.clone();
+            let names_ref = names_bridge.clone();
+            let lock = bridge_lock.clone();
+            let method_owned = method.to_string();
+            let hook_names: Vec<String> = req
+                .get("names")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            tokio::spawn(async move {
+                let _guard = lock.lock().await;
+                let reply = if method_owned == "native.bridgeScope" {
+                    export_closed_bundle_scope(&c_reply, context_id, &names_ref).await
+                } else {
+                    install_closed_bundle_hooks(&c_reply, &hook_names, context_id).await
+                };
+                let reply_json = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
+                let expr = format!("globalThis.__agyPowertoolsReceive?.({req_id},{reply_json})");
+                c_reply.eval_fire_and_forget(&expr, context_id).await;
+            });
+        }
+    });
 
     client
         .send(
@@ -1802,19 +1899,34 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
         )
         .await?;
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let check = client
-        .send(
-            "Runtime.evaluate",
-            json!({
-                "expression": "({version: globalThis.__agyPowertools?.version || '', bundleHash: globalThis.__agyPowertools?.bundleHash || '', healthy: Boolean(globalThis.__agyPowertools?.status?.healthy), mounted: Number(globalThis.__agyPowertools?.status?.mounted) || 0, error: globalThis.__agyCompatibilityError || ''})",
-                "returnByValue": true
-            }),
-            Duration::from_secs(4),
-        )
-        .await?;
+    let mut check_val = Value::Null;
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let check = client
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "({version: globalThis.__agyPowertools?.version || '', bundleHash: globalThis.__agyPowertools?.bundleHash || '', healthy: Boolean(globalThis.__agyPowertools?.status?.healthy), mounted: Number(globalThis.__agyPowertools?.status?.mounted) || 0, pending: Boolean(globalThis.__agyNativeBootPending), error: globalThis.__agyCompatibilityError || ''})",
+                    "returnByValue": true
+                }),
+                Duration::from_secs(4),
+            )
+            .await?;
+        check_val = check["result"]["value"].clone();
+        let pending = check_val.get("pending").and_then(|v| v.as_bool()).unwrap_or(false);
+        let healthy = check_val.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false);
+        let has_err = !check_val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty();
+        if !pending && (healthy || has_err) {
+            break;
+        }
+    }
+    responder.abort();
     client.close();
-    Ok(check["result"]["value"].clone())
+    Ok(check_val)
 }
 
 // ---------- 与 Powertools 页面对齐的账号/配额数据契约 ----------

@@ -279,19 +279,24 @@ pub fn rank_auto_switch_candidates_with_order(
         _ => "any",
     };
     let resolved_active_group = resolve_model_quota_group(active_model);
+    let normalized_depleted = if depleted_group_key.trim().eq_ignore_ascii_case("any") {
+        ""
+    } else {
+        depleted_group_key.trim()
+    };
     let target_group = match mode {
         "gemini" => "gemini",
         "claude" => "claude",
         "active" => {
-            if depleted_group_key == "gemini" && resolved_active_group == "argon" {
+            if normalized_depleted == "gemini" && resolved_active_group == "argon" {
                 "gemini"
             } else if !resolved_active_group.is_empty() {
                 resolved_active_group
             } else {
-                depleted_group_key
+                normalized_depleted
             }
         }
-        _ => depleted_group_key,
+        _ => normalized_depleted,
     };
     let effective_model = if (mode == "gemini" || mode == "claude") && resolved_active_group != mode
     {
@@ -591,6 +596,70 @@ pub fn detect_depleted_group(
     quota_group_mode: &str,
 ) -> Option<String> {
     detect_triggered_group(groups, active_model, quota_group_mode, 0).map(|(k, _)| k)
+}
+
+/// 按与 `rank_auto_switch_candidates_with_order` 完全一致的口径，检查某账号在给定模型提示下
+/// 是否触达或低于止损线 `min_pct`（`<= min_pct`，自动忽略已过重置时间的过期旧窗口）。
+/// 若触达止损线，返回 `Some(min_remaining_pct)`；否则返回 `None`。
+pub fn account_breaches_quota_floor(
+    acc: &AccountRecord,
+    model_hint: Option<&str>,
+    min_pct: i32,
+    now_unix: i64,
+) -> Option<i32> {
+    if min_pct <= 0 {
+        return None;
+    }
+    let min_fraction = (min_pct.clamp(0, 80) as f64) / 100.0;
+    let q = acc.quota.as_ref()?;
+    let target_group = model_hint
+        .map(resolve_model_quota_group)
+        .filter(|g| !g.is_empty())
+        .unwrap_or("");
+
+    if !q.quota_groups.is_empty() {
+        let matching_group: Option<&QuotaGroup> = if !target_group.is_empty() {
+            q.quota_groups.iter().find(|g| {
+                let bids = g
+                    .buckets
+                    .iter()
+                    .map(|b| b.bucket_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                quota_group_key(&g.display_name, &bids) == target_group
+            })
+        } else {
+            None
+        };
+
+        let buckets: Vec<&QuotaBucket> = match matching_group {
+            Some(g) => g.buckets.iter().collect(),
+            None => q.quota_groups.iter().flat_map(|g| g.buckets.iter()).collect(),
+        };
+
+        let mut worst: Option<f64> = None;
+        for b in buckets {
+            let (eff_frac, _, _) = effective_bucket_fraction(b, q.fetched_at, now_unix);
+            if worst.map(|cur| eff_frac < cur).unwrap_or(true) {
+                worst = Some(eff_frac);
+            }
+        }
+        if let Some(frac) = worst {
+            if frac <= min_fraction + 1e-6 {
+                return Some((frac * 100.0).round().clamp(0.0, 100.0) as i32);
+            }
+        }
+        return None;
+    }
+
+    if !q.models.is_empty() {
+        let min_model_pct = q.models.iter().map(|m| m.percentage).min().unwrap_or(100);
+        let frac = (min_model_pct.clamp(0, 100) as f64) / 100.0;
+        if frac <= min_fraction + 1e-6 {
+            return Some(min_model_pct.clamp(0, 100));
+        }
+    }
+    None
 }
 
 // ---------- 本地只读 IDE 运行态探针（DevToolsActivePort CDP + language_server.log，零外网请求） ----------

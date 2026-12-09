@@ -100,6 +100,72 @@ pub fn write_desktop_machineid(target: SwitchTarget, uuid_str: &str) -> Result<(
     atomic_write(&p, clean.as_bytes())
 }
 
+/// 切号冷切关闭 IDE 后，清理 Electron/Chromium 的跨账号持久化追踪态
+/// （`Crashpad` 崩溃上报客户端 GUID、`Network`/`Cookies`/`Local Storage`/`Session Storage`/`IndexedDB`/`Cache` 等），
+/// 同时严格保留 `User/`（用户设置、快捷键、扩展、工作区）、`Local State`（`os_crypt` 密钥）、`app_storage.json` 与 `machineid`。
+pub fn clean_electron_tracking_state(target: SwitchTarget) -> usize {
+    match desktop_user_data_dir(target) {
+        Ok(dir) => clean_electron_tracking_state_at(&dir),
+        Err(_) => 0,
+    }
+}
+
+/// 底层可测试实现：在指定 Electron `userData` 根目录清理跨账号追踪态，返回实际移除的文件/目录条目数。
+pub fn clean_electron_tracking_state_at(user_data_dir: &Path) -> usize {
+    if !user_data_dir.is_dir() {
+        return 0;
+    }
+
+    const TRACKING_DIRS: &[&str] = &[
+        "Crashpad",
+        "Network",
+        "Local Storage",
+        "Session Storage",
+        "IndexedDB",
+        "Cache",
+        "Code Cache",
+        "GPUCache",
+        "DawnGraphiteCache",
+        "DawnWebGPUCache",
+        "Shared Dictionary",
+        "Service Worker",
+        "WebStorage",
+        "blob_storage",
+    ];
+
+    const TRACKING_FILES: &[&str] = &[
+        "Cookies",
+        "Cookies-journal",
+        "TransportSecurity",
+        "Trust Tokens",
+        "Trust Tokens-journal",
+        "Network Persistent State",
+        "Reporting and NEL",
+        "Reporting and NEL-journal",
+        "QuotaManager",
+        "QuotaManager-journal",
+    ];
+
+    let mut removed = 0usize;
+    for dir_name in TRACKING_DIRS {
+        let p = user_data_dir.join(dir_name);
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.file_type().is_dir() && std::fs::remove_dir_all(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    for file_name in TRACKING_FILES {
+        let p = user_data_dir.join(file_name);
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.file_type().is_file() && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// 切号后清理 `%APPDATA%\Antigravity\credential-user-scope` 缓存文件（对齐 agy-powertools 防串号规范）。
 pub fn clear_credential_user_scope(target: SwitchTarget) -> Result<bool> {
     let p = credential_user_scope_path(target)?;
@@ -463,6 +529,46 @@ mod tests {
         assert_eq!(v["agy.onboarding.lastLoginUsername"], "new@gmail.com");
         assert_eq!(v["jetski.onboarding.lastLoginUsername"], "new@gmail.com");
         assert_eq!(v["agy.onboarding.lastLoginIsGcpTos"], "false");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn electron_light_isolation_cleans_tracking_but_preserves_user_config_and_local_state() {
+        let tmp = std::env::temp_dir().join(format!("ag_clean_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("User").join("globalStorage")).unwrap();
+        std::fs::create_dir_all(tmp.join("Crashpad").join("reports")).unwrap();
+        std::fs::create_dir_all(tmp.join("Network")).unwrap();
+        std::fs::create_dir_all(tmp.join("Local Storage").join("leveldb")).unwrap();
+        std::fs::create_dir_all(tmp.join("Session Storage")).unwrap();
+        std::fs::create_dir_all(tmp.join("IndexedDB")).unwrap();
+        std::fs::create_dir_all(tmp.join("Cache")).unwrap();
+
+        std::fs::write(tmp.join("User").join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+        std::fs::write(tmp.join("Local State"), r#"{"os_crypt":{"encrypted_key":"keep"}}"#).unwrap();
+        std::fs::write(tmp.join("app_storage.json"), r#"{"projectsOrder":"[]"}"#).unwrap();
+        std::fs::write(tmp.join("machineid"), "11111111-1111-4111-8111-111111111111").unwrap();
+        std::fs::write(tmp.join("Crashpad").join("settings.dat"), b"guid").unwrap();
+        std::fs::write(tmp.join("Network").join("Cookies"), b"cookie").unwrap();
+        std::fs::write(tmp.join("Cookies"), b"legacy-cookie").unwrap();
+        std::fs::write(tmp.join("TransportSecurity"), b"hsts").unwrap();
+
+        let removed = clean_electron_tracking_state_at(&tmp);
+        assert!(removed >= 8, "should remove tracking dirs/files, got {removed}");
+        assert!(!tmp.join("Crashpad").exists());
+        assert!(!tmp.join("Network").exists());
+        assert!(!tmp.join("Local Storage").exists());
+        assert!(!tmp.join("Session Storage").exists());
+        assert!(!tmp.join("IndexedDB").exists());
+        assert!(!tmp.join("Cache").exists());
+        assert!(!tmp.join("Cookies").exists());
+        assert!(!tmp.join("TransportSecurity").exists());
+
+        // 必须完整保留用户配置、Local State 密钥、app_storage 与 machineid
+        assert!(tmp.join("User").join("settings.json").is_file());
+        assert!(tmp.join("Local State").is_file());
+        assert!(tmp.join("app_storage.json").is_file());
+        assert!(tmp.join("machineid").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

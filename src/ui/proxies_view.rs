@@ -19,23 +19,9 @@ pub fn render(
     let this_add = this.clone();
     let this_batch = this.clone();
     let this_sync = this.clone();
-    let this_refresh_tel = this.clone();
+    let this_local_px = this.clone();
     let this_grid = this.clone();
     let this_table = this.clone();
-
-    let managed_online = ws
-        .bridges
-        .iter()
-        .filter(|b| b.bridge_mode == BridgeMode::Managed && b.listening)
-        .count();
-    let ext_online = ws
-        .bridges
-        .iter()
-        .filter(|b| b.bridge_mode == BridgeMode::External && b.listening)
-        .count();
-    let active_conns: usize = ws.bridges.iter().map(|b| b.active_conns).sum();
-    let total_conns: u64 = ws.bridges.iter().map(|b| b.total_conns).sum();
-    let total_bytes: u64 = ws.bridges.iter().map(|b| b.bytes_tx + b.bytes_rx).sum();
 
     let count_all = ws.proxies.len();
     let count_healthy = ws
@@ -51,7 +37,10 @@ pub fn render(
     let count_crowded = ws
         .proxies
         .iter()
-        .filter(|p| ws.proxy_bind_count(&p.id) >= 3)
+        .filter(|p| {
+            !(p.source == "local_proxy" || p.nature.contains("本机代理"))
+                && ws.proxy_bind_count(&p.id) >= 3
+        })
         .count();
     let count_free = ws
         .proxies
@@ -73,7 +62,9 @@ pub fn render(
                 ProxyFilter::All => true,
                 ProxyFilter::Healthy => p.enabled && p.hk_redirected != Some(true),
                 ProxyFilter::Bound => bind_cnt > 0,
-                ProxyFilter::Crowded => bind_cnt >= 3,
+                ProxyFilter::Crowded => {
+                    !(p.source == "local_proxy" || p.nature.contains("本机代理")) && bind_cnt >= 3
+                }
                 ProxyFilter::Free => p.enabled && p.hk_redirected != Some(true) && bind_cnt == 0,
                 ProxyFilter::Risky => !p.enabled || p.hk_redirected == Some(true),
             };
@@ -235,6 +226,26 @@ pub fn render(
                         .id("btn-proxy-sync")
                         .test_support()
                         .items_center()
+                        .justify_center()
+                        .size(px(30.))
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.card_solid_bg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.subtle_bg))
+                        .on_click(move |_, _, cx| {
+                            let _ = this_sync.update(cx, |w, _| {
+                                w.send_cmd(BackendCmd::SyncBridges);
+                            });
+                        })
+                        .child(lucide_icon(CatalogIcon::RefreshCw, 13., palette.text_secondary)),
+                )
+                .child(
+                    h_flex()
+                        .id("btn-proxy-local-quick")
+                        .test_support()
+                        .items_center()
                         .gap(px(5.))
                         .px(px(10.))
                         .py(px(6.))
@@ -245,14 +256,18 @@ pub fn render(
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
                         .text_size(px(12.))
-                        .text_color(palette.text_secondary)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
                         .on_click(move |_, _, cx| {
-                            let _ = this_sync.update(cx, |w, _| {
-                                w.send_cmd(BackendCmd::SyncBridges);
+                            let _ = this_local_px.update(cx, |w, _| {
+                                w.send_cmd(BackendCmd::CreateLocalProxyNode {
+                                    addr: None,
+                                    bind_unbound_accounts: false,
+                                });
                             });
                         })
-                        .child(lucide_icon(CatalogIcon::RefreshCw, 12.5, palette.text_secondary))
-                        .child("同步监听"),
+                        .child(lucide_icon(CatalogIcon::Zap, 12.5, palette.text_secondary))
+                        .child("本机代理"),
                 )
                 .child(
                     h_flex()
@@ -303,215 +318,289 @@ pub fn render(
                 ),
         );
 
-    // 2. 顶部精简双栏状态条（前置跳板 + 本地桥接引擎）
-    let hop_direct = ws.settings.default_local_hop.trim().is_empty();
-    let hop_ok = hop_direct || ws.hop_status.online;
-    let infra_banner = h_flex()
-        .w_full()
-        .mb(px(10.))
-        .gap(px(10.))
-        .items_stretch()
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .px(px(13.))
-                .py(px(9.))
-                .rounded_xl()
-                .bg(palette.card_bg)
-                .border_1()
-                .border_color(if hop_ok {
-                    palette.border
+    // 2. 紧凑筛选栏：告别 6 个平铺胶囊，改为「空闲可绑」快捷切换 +「线路状态」下拉菜单
+    let cur_filter = ws.proxy_filter;
+    let free_active = cur_filter == ProxyFilter::Free;
+    let this_free = this.clone();
+    let free_quick_btn = h_flex()
+        .id("px-flt-quick-free")
+        .h(px(30.))
+        .px(px(10.))
+        .gap(px(5.))
+        .items_center()
+        .rounded_lg()
+        .border_1()
+        .border_color(if free_active {
+            palette.status_ok.opacity(0.45)
+        } else {
+            palette.border
+        })
+        .bg(if free_active {
+            palette.ok_tint
+        } else {
+            palette.card_solid_bg
+        })
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(if free_active {
+                palette.ok_tint
+            } else {
+                palette.subtle_bg
+            })
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |_, _, cx| {
+            let _ = this_free.update(cx, |w, cx| {
+                w.proxy_filter_menu_open = false;
+                w.proxy_filter = if w.proxy_filter == ProxyFilter::Free {
+                    ProxyFilter::All
                 } else {
-                    palette.status_err.opacity(0.45)
+                    ProxyFilter::Free
+                };
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(if free_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
                 })
-                .shadow(palette.card_shadow(false))
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_w_0()
-                        .child(status_dot(
-                            if hop_ok {
-                                palette.status_ok
-                            } else {
-                                palette.status_err
-                            },
-                            true,
-                            7.5,
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child("前置跳板"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(if hop_ok {
-                                    palette.text_secondary
-                                } else {
-                                    palette.status_err
-                                })
-                                .truncate()
-                                .child(if hop_direct {
-                                    "直连模式".to_string()
-                                } else {
-                                    format!(
-                                        "{} · {}",
-                                        ws.hop_status.addr,
-                                        if ws.hop_status.online {
-                                            format!("{}ms", ws.hop_status.latency_ms.unwrap_or(0))
-                                        } else {
-                                            "离线".into()
-                                        }
-                                    )
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("btn-hop-recheck")
-                        .px(px(8.))
-                        .py(px(2.5))
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(11.))
-                        .text_color(palette.text_muted)
-                        .on_click(move |_, _, cx| {
-                            let _ = this_refresh_tel.update(cx, |w, _| {
-                                w.send_cmd(BackendCmd::RefreshLiveTelemetry);
-                            });
-                        })
-                        .child("检测"),
-                ),
+                .text_color(if free_active {
+                    palette.status_ok
+                } else {
+                    palette.text_primary
+                })
+                .child("空闲可绑"),
         )
         .child(
+            div()
+                .px(px(5.5))
+                .py(px(0.5))
+                .rounded_full()
+                .bg(if free_active {
+                    palette.status_ok.opacity(0.14)
+                } else {
+                    palette.subtle_bg
+                })
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if free_active {
+                    palette.status_ok
+                } else {
+                    palette.text_muted
+                })
+                .child(count_free.to_string()),
+        );
+
+    let filter_label = match cur_filter {
+        ProxyFilter::All => "全部",
+        ProxyFilter::Healthy => "可用健康",
+        ProxyFilter::Bound => "已绑定",
+        ProxyFilter::Crowded => "多号拥挤 (≥3)",
+        ProxyFilter::Free => "空闲可绑",
+        ProxyFilter::Risky => "已拦截 / 停用",
+    };
+    let is_menu_open = ws.proxy_filter_menu_open;
+    let dropdown_active = cur_filter != ProxyFilter::All || is_menu_open;
+    let this_toggle_menu = this.clone();
+
+    let px_menu_item = |id: &'static str, label: &'static str, cnt: usize, f: ProxyFilter| {
+        let selected = cur_filter == f;
+        let this_f = this.clone();
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(30.))
+            .px(px(8.))
+            .rounded_lg()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .cursor_pointer()
+            .bg(if selected {
+                palette.subtle_bg
+            } else {
+                Hsla::transparent_black()
+            })
+            .hover(|s| s.bg(palette.subtle_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                let _ = this_f.update(cx, |w, cx| {
+                    w.proxy_filter = f;
+                    w.proxy_filter_menu_open = false;
+                    cx.notify();
+                });
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(if selected {
+                        lucide_icon(CatalogIcon::Check, 12., palette.text_primary)
+                            .into_any_element()
+                    } else {
+                        div().w(px(12.)).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if cnt == 0 {
+                        palette.text_faint
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(cnt.to_string()),
+            )
+    };
+
+    let status_dropdown = div()
+        .relative()
+        .child(
             h_flex()
-                .flex_1()
-                .min_w_0()
-                .px(px(13.))
-                .py(px(9.))
-                .rounded_xl()
-                .bg(palette.card_bg)
-                .border_1()
-                .border_color(palette.border)
-                .shadow(palette.card_shadow(false))
+                .id("px-flt-menu-trigger")
+                .h(px(30.))
+                .px(px(10.))
+                .gap(px(5.))
                 .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(lucide_icon(CatalogIcon::Activity, 13.5, palette.text_secondary))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child(format!(
-                                    "托管 {managed_online} · 外部 {ext_online}"
-                                )),
-                        ),
-                )
+                .rounded_lg()
+                .border_1()
+                .border_color(if dropdown_active {
+                    palette.border_strong
+                } else {
+                    palette.border
+                })
+                .bg(if dropdown_active {
+                    palette.subtle_bg
+                } else {
+                    palette.card_solid_bg
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.subtle_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_toggle_menu.update(cx, |w, cx| {
+                        w.proxy_filter_menu_open = !w.proxy_filter_menu_open;
+                        cx.notify();
+                    });
+                })
                 .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(palette.text_muted)
-                        .child(format!(
-                            "活跃 {active_conns} · 累计 {total_conns} 次 · {}",
-                            format_bytes(total_bytes)
-                        )),
-                ),
-        );
-
-    // 3. 筛选胶囊条（新增「多号拥挤 ≥3」风控筛选）
-    let filter_pill =
-        |id: &'static str, label: &'static str, cnt: usize, f: ProxyFilter, warn_highlight: bool| {
-            let active = ws.proxy_filter == f;
-            let this_f = this.clone();
-            h_flex()
-                .id(id)
-                .items_center()
-                .gap(px(5.))
-                .px(px(10.5))
-                .py(px(4.5))
-                .rounded_full()
-                .border_1()
-                .border_color(if active {
-                    if warn_highlight {
-                        palette.status_warn
-                    } else {
-                        palette.primary_bg
-                    }
-                } else if warn_highlight && cnt > 0 {
-                    palette.status_warn.opacity(0.45)
-                } else {
-                    palette.border
-                })
-                .bg(if active {
-                    if warn_highlight {
-                        palette.warn_tint
-                    } else {
-                        palette.indigo_tint
-                    }
-                } else {
-                    palette.card_bg
-                })
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.subtle_bg))
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    if warn_highlight {
-                        palette.status_warn
-                    } else {
-                        palette.accent_indigo
-                    }
-                } else if warn_highlight && cnt > 0 {
-                    palette.status_warn
-                } else {
-                    palette.text_secondary
-                })
-                .on_click(move |_, _, cx| {
-                    let _ = this_f.update(cx, |w, cx| {
-                        w.proxy_filter = f;
-                        cx.notify();
-                    });
-                })
-                .child(label)
+                        .child("状态"),
+                )
                 .child(
                     div()
-                        .px(px(5.5))
-                        .py(px(0.5))
-                        .rounded_full()
-                        .bg(if warn_highlight && cnt > 0 {
-                            palette.warn_tint
+                        .text_size(px(12.))
+                        .font_weight(if cur_filter != ProxyFilter::All {
+                            FontWeight::SEMIBOLD
                         } else {
-                            palette.subtle_bg
+                            FontWeight::MEDIUM
                         })
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if warn_highlight && cnt > 0 {
-                            palette.status_warn
+                        .text_color(if cur_filter != ProxyFilter::All {
+                            palette.text_primary
                         } else {
-                            palette.text_muted
+                            palette.text_secondary
                         })
-                        .child(cnt.to_string()),
+                        .child(filter_label),
                 )
-        };
+                .child(lucide_icon(
+                    if is_menu_open {
+                        CatalogIcon::ChevronUp
+                    } else {
+                        CatalogIcon::ChevronDown
+                    },
+                    12.,
+                    palette.text_muted,
+                )),
+        )
+        .when(is_menu_open, |el| {
+            let panel = v_flex()
+                .w(px(196.))
+                .p(px(5.))
+                .gap(px(2.))
+                .rounded_xl()
+                .bg(palette.card_solid_bg)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow(palette.card_shadow(true))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(px_menu_item("px-flt-all", "全部线路", count_all, ProxyFilter::All))
+                .child(px_menu_item(
+                    "px-flt-healthy",
+                    "可用健康",
+                    count_healthy,
+                    ProxyFilter::Healthy,
+                ))
+                .child(px_menu_item(
+                    "px-flt-bound",
+                    "已绑定",
+                    count_bound,
+                    ProxyFilter::Bound,
+                ))
+                .child(px_menu_item(
+                    "px-flt-crowded",
+                    "多号拥挤 (≥3)",
+                    count_crowded,
+                    ProxyFilter::Crowded,
+                ))
+                .child(px_menu_item(
+                    "px-flt-free",
+                    "空闲可绑",
+                    count_free,
+                    ProxyFilter::Free,
+                ))
+                .child(px_menu_item(
+                    "px-flt-risky",
+                    "已拦截 / 停用",
+                    count_risky,
+                    ProxyFilter::Risky,
+                ));
+            el.child(
+                div()
+                    .absolute()
+                    .top_full()
+                    .left_0()
+                    .mt(px(5.))
+                    .child(deferred(panel).with_priority(10)),
+            )
+        });
 
+    let has_px_filter = cur_filter != ProxyFilter::All || !ws.search_query.is_empty();
+    let this_px_reset = this.clone();
     let filter_bar = h_flex()
         .w_full()
         .mb(px(10.))
@@ -522,44 +611,47 @@ pub fn render(
             h_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(6.))
-                .flex_wrap()
-                .child(filter_pill("px-flt-all", "全部线路", count_all, ProxyFilter::All, false))
-                .child(filter_pill(
-                    "px-flt-healthy",
-                    "可用健康",
-                    count_healthy,
-                    ProxyFilter::Healthy,
-                    false,
-                ))
-                .child(filter_pill(
-                    "px-flt-bound",
-                    "已绑定",
-                    count_bound,
-                    ProxyFilter::Bound,
-                    false,
-                ))
-                .child(filter_pill(
-                    "px-flt-crowded",
-                    "多号拥挤 (≥3)",
-                    count_crowded,
-                    ProxyFilter::Crowded,
-                    true,
-                ))
-                .child(filter_pill(
-                    "px-flt-free",
-                    "空闲可绑",
-                    count_free,
-                    ProxyFilter::Free,
-                    false,
-                ))
-                .child(filter_pill(
-                    "px-flt-risky",
-                    "已拦截 / 停用",
-                    count_risky,
-                    ProxyFilter::Risky,
-                    false,
-                )),
+                .items_center()
+                .gap(px(7.))
+                .child(free_quick_btn)
+                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(palette.border))
+                .child(status_dropdown)
+                .when(has_px_filter, |el| {
+                    el.child(
+                        h_flex()
+                            .id("px-flt-reset-inline")
+                            .h(px(28.))
+                            .px(px(8.))
+                            .gap(px(4.))
+                            .items_center()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.subtle_bg))
+                            .text_size(px(11.5))
+                            .text_color(palette.text_muted)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, window, cx| {
+                                let _ = this_px_reset.update(cx, |w, cx| {
+                                    w.proxy_filter = ProxyFilter::All;
+                                    w.proxy_filter_menu_open = false;
+                                    if !w.search_query.is_empty() {
+                                        w.search_query.clear();
+                                        w.search_input
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(lucide_icon(
+                                CatalogIcon::RotateCcw,
+                                11.,
+                                palette.text_muted,
+                            ))
+                            .child("重置"),
+                    )
+                }),
         )
         .child(ws.render_search_box(this, palette));
 
@@ -662,7 +754,6 @@ pub fn render(
         .size_full()
         .min_h_0()
         .child(header)
-        .child(infra_banner)
         .child(filter_bar)
         .child(
             div()
@@ -676,42 +767,28 @@ pub fn render(
         )
 }
 
-/// 渲染绑定数风控分级徽章（空闲灰 / 1-2 蓝 / 3-4 琥珀预警 / ≥5 红橙警示），点击展开已绑账号清单。
+/// 渲染极简绑定数胶囊：统一中性浅灰，仅在拥挤 ≥3 号时点缀一颗 5.5px 小提示点，告别满屏红黄药丸。
 fn render_bind_count_badge(
     proxy_id: &str,
     bind_cnt: usize,
+    is_local_shared: bool,
     expanded: bool,
     this: &Entity<Workspace>,
     palette: &Palette,
 ) -> AnyElement {
-    let (bg, border, fg, label) = if bind_cnt == 0 {
-        (
-            palette.subtle_bg,
-            palette.border,
-            palette.text_faint,
-            "空闲".to_string(),
-        )
-    } else if bind_cnt <= 2 {
-        (
-            palette.indigo_tint,
-            palette.accent_indigo.opacity(0.32),
-            palette.accent_indigo,
-            format!("已绑 {bind_cnt} 号 {}", if expanded { "▴" } else { "▾" }),
-        )
-    } else if bind_cnt <= 4 {
-        (
-            palette.warn_tint,
-            palette.status_warn.opacity(0.45),
-            palette.status_warn,
-            format!("已绑 {bind_cnt} 号 {}", if expanded { "▴" } else { "▾" }),
-        )
+    let label = if bind_cnt == 0 {
+        "空闲".to_string()
+    } else if is_local_shared {
+        format!("共用 {bind_cnt} {}", if expanded { "▴" } else { "▾" })
     } else {
-        (
-            palette.err_tint,
-            palette.status_err.opacity(0.5),
-            palette.status_err,
-            format!("拥挤 · {bind_cnt} 号 {}", if expanded { "▴" } else { "▾" }),
-        )
+        format!("已绑 {bind_cnt} {}", if expanded { "▴" } else { "▾" })
+    };
+    let dot_opt = if is_local_shared || bind_cnt < 3 {
+        None
+    } else if bind_cnt < 5 {
+        Some(palette.status_warn)
+    } else {
+        Some(palette.status_err)
     };
 
     let pid = proxy_id.to_string();
@@ -720,29 +797,21 @@ fn render_bind_count_badge(
         .id(SharedString::from(format!("px-bind-toggle-{proxy_id}")))
         .flex_shrink_0()
         .items_center()
-        .gap(px(4.))
+        .gap(px(5.))
         .px(px(8.))
         .py(px(2.5))
         .rounded_full()
-        .bg(bg)
+        .bg(palette.subtle_bg)
         .border_1()
-        .border_color(border)
+        .border_color(palette.border)
         .text_size(px(10.5))
-        .font_weight(if bind_cnt >= 3 {
-            FontWeight::BOLD
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if bind_cnt == 0 {
+            palette.text_faint
         } else {
-            FontWeight::SEMIBOLD
+            palette.text_secondary
         })
-        .text_color(fg)
-        .child(lucide_icon(
-            if bind_cnt >= 5 {
-                CatalogIcon::ShieldAlert
-            } else {
-                CatalogIcon::Users
-            },
-            10.5,
-            fg,
-        ))
+        .when_some(dot_opt, |el, c| el.child(status_dot(c, false, 5.5)))
         .child(label);
 
     if bind_cnt > 0 {
@@ -787,7 +856,7 @@ fn render_expanded_occupants(
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_secondary)
-                        .child(format!("已绑定此出口的 {} 个账号（点击账号可改绑）", occupants.len())),
+                        .child(format!("已绑定 {} 个账号", occupants.len())),
                 ),
         );
 
@@ -979,15 +1048,11 @@ fn render_bridge_card(
         .bg(palette.card_bg)
         .border_1()
         .border_color(if hk_bad {
-            palette.status_err.opacity(0.6)
-        } else if bind_cnt >= 5 {
-            palette.status_err.opacity(0.45)
-        } else if bind_cnt >= 3 {
-            palette.status_warn.opacity(0.45)
+            palette.status_err.opacity(0.55)
         } else {
             palette.border
         })
-        .shadow(palette.card_shadow(bind_cnt > 0))
+        .shadow(palette.card_shadow(false))
         // 1. 顶部：状态灯 + 名称 + 端口 + 地区/送中徽章 + 右侧风控分级绑定胶囊
         .child(
             h_flex()
@@ -1059,46 +1124,40 @@ fn render_bridge_card(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(6.))
-                                    .py(px(1.5))
+                                    .px(px(5.5))
+                                    .py(px(1.))
                                     .rounded_md()
-                                    .bg(if is_hk_cc {
-                                        palette.warn_tint
-                                    } else {
-                                        palette.ok_tint
-                                    })
+                                    .bg(palette.subtle_bg)
                                     .text_size(px(10.))
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(if is_hk_cc {
                                         palette.status_warn
                                     } else {
-                                        palette.status_ok
+                                        palette.text_muted
                                     })
                                     .child(cc.to_string()),
                             )
                         }),
                 )
-                .child(render_bind_count_badge(&p.id, bind_cnt, expanded, this, palette)),
+                .child(render_bind_count_badge(
+                    &p.id,
+                    bind_cnt,
+                    p.source == "local_proxy" || p.nature.contains("本机代理"),
+                    expanded,
+                    this,
+                    palette,
+                )),
         )
-        // 2. 中部：出口公网 IP + ISP + 延迟 & 上游/性质紧凑双行盒
-        .child(
+        // 2. 中部：第 1 行纯公网 IP + 右对齐延迟，第 2 行 ISP · 备注/上游
+        .child({
+            let detail_line = match p.isp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(isp) => format!("{isp} · {sub_meta}"),
+                None => sub_meta,
+            };
             v_flex()
                 .w_full()
-                .px(px(10.))
-                .py(px(8.))
-                .gap(px(4.))
-                .rounded_xl()
-                .bg(if hk_bad {
-                    palette.err_tint
-                } else {
-                    palette.muted_surface_bg
-                })
-                .border_1()
-                .border_color(if hk_bad {
-                    palette.status_err.opacity(0.35)
-                } else {
-                    palette.border
-                })
+                .px(px(2.))
+                .gap(px(3.))
                 .child(
                     h_flex()
                         .w_full()
@@ -1106,54 +1165,31 @@ fn render_bridge_card(
                         .justify_between()
                         .gap(px(8.))
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.))
+                            div()
                                 .min_w_0()
                                 .flex_1()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if hk_bad {
-                                            palette.status_err
-                                        } else if p.last_egress_ip.is_some() {
-                                            palette.text_primary
-                                        } else {
-                                            palette.text_faint
-                                        })
-                                        .truncate()
-                                        .child(ip_disp.to_string()),
-                                )
-                                .when_some(
-                                    p.isp.as_deref().filter(|s| !s.trim().is_empty()),
-                                    |el, isp| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(palette.text_muted)
-                                                .truncate()
-                                                .child(isp.to_string()),
-                                        )
-                                    },
-                                ),
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if hk_bad {
+                                    palette.status_err
+                                } else if p.last_egress_ip.is_some() {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_faint
+                                })
+                                .truncate()
+                                .child(ip_disp.to_string()),
                         )
                         .when_some(latency_opt, |el, ms| {
                             let lat_color = if ms >= 2500 {
                                 palette.status_warn
                             } else {
-                                palette.status_ok
+                                palette.text_muted
                             };
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded_md()
-                                    .bg(palette.card_solid_bg)
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(lat_color)
                                     .child(format!("{ms}ms")),
@@ -1165,9 +1201,9 @@ fn render_bridge_card(
                         .text_size(px(10.5))
                         .text_color(palette.text_muted)
                         .truncate()
-                        .child(sub_meta),
-                ),
-        )
+                        .child(detail_line),
+                )
+        })
         // 按需展开的全部已绑账号清单（点击绑定胶囊触发）
         .when(expanded, |el| {
             el.child(render_expanded_occupants(&p.id, &occupants, this, palette))
@@ -1392,7 +1428,7 @@ fn render_bridge_card(
                                     if del_armed {
                                         Hsla::from(rgb(0xffffff))
                                     } else {
-                                        palette.status_err
+                                        palette.text_muted
                                     },
                                 ))
                                 .when(del_armed, |el| el.child("删?")),
@@ -1401,7 +1437,7 @@ fn render_bridge_card(
         )
 }
 
-/// 紧凑表格视图（适合 20+ 节点快速总览、排查多号拥挤与一键展开改绑）。
+/// 紧凑 7 列严格垂直对齐表格视图：节点/端口 | 地区 | 公网 IP | ISP | 延迟 | 绑定 | 操作。
 fn render_table_view(
     ws: &Workspace,
     proxies: &[&ProxyNode],
@@ -1419,7 +1455,7 @@ fn render_table_view(
             h_flex()
                 .w_full()
                 .px(px(14.))
-                .py(px(8.))
+                .py(px(8.5))
                 .bg(palette.subtle_bg)
                 .border_b_1()
                 .border_color(palette.divider)
@@ -1427,10 +1463,27 @@ fn render_table_view(
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_muted)
-                .child(div().w(px(210.)).child("节点 / 本地端口"))
-                .child(div().flex_1().min_w_0().child("公网出口 / 地区 / ISP"))
-                .child(div().w(px(120.)).child("绑定负载"))
-                .child(div().w(px(200.)).flex().justify_end().child("操作")),
+                .child(div().w(px(195.)).flex_shrink_0().child("节点 / 端口"))
+                .child(div().w(px(52.)).flex_shrink_0().child("地区"))
+                .child(div().w(px(185.)).flex_shrink_0().child("公网 IP"))
+                .child(div().flex_1().min_w_0().child("ISP / 运营商"))
+                .child(
+                    div()
+                        .w(px(62.))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child("延迟"),
+                )
+                .child(div().w(px(88.)).flex_shrink_0().child("绑定"))
+                .child(
+                    div()
+                        .w(px(210.))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child("操作"),
+                ),
         );
 
     for (idx, p) in proxies.iter().enumerate() {
@@ -1455,32 +1508,35 @@ fn render_table_view(
         };
 
         let pid_probe = p.id.clone();
+        let pid_copy = p.id.clone();
         let pid_toggle = p.id.clone();
         let pid_del = p.id.clone();
         let p_edit = (*p).clone();
         let p_toggle = (*p).clone();
         let del_armed = ws.is_delete_proxy_armed(&p.id);
         let this_probe = this.clone();
+        let this_copy = this.clone();
         let this_edit = this.clone();
         let this_toggle = this.clone();
         let this_del = this.clone();
 
-        let egress_line = {
-            let mut parts = Vec::new();
-            parts.push(p.last_egress_ip.as_deref().unwrap_or("待实测").to_string());
-            if let Some(ref cc) = p.country_code {
-                parts.push(format!("[{cc}]"));
-            }
-            if let Some(ref isp) = p.isp {
-                if !isp.trim().is_empty() {
-                    parts.push(isp.clone());
-                }
-            }
-            if let Some(ms) = p.last_latency_ms {
-                parts.push(format!("{ms}ms"));
-            }
-            parts.join(" · ")
+        let ip_text = p.last_egress_ip.as_deref().unwrap_or("—");
+        let cc_text = if hk_bad {
+            "送中".to_string()
+        } else {
+            p.country_code
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("—")
+                .to_string()
         };
+        let isp_text = p
+            .isp
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("—");
+        let lat_opt = p.last_latency_ms;
 
         table = table.child(
             v_flex()
@@ -1490,23 +1546,27 @@ fn render_table_view(
                     h_flex()
                         .w_full()
                         .px(px(14.))
-                        .py(px(9.))
+                        .py(px(8.5))
                         .gap(px(10.))
                         .items_center()
                         .hover(|s| s.bg(palette.subtle_bg.opacity(0.6)))
+                        // 列 1：节点 / 端口
                         .child(
                             h_flex()
-                                .w(px(210.))
+                                .w(px(195.))
+                                .flex_shrink_0()
                                 .items_center()
                                 .gap(px(7.))
                                 .min_w_0()
                                 .child(status_dot(
                                     dot_color,
                                     listening && p.enabled && !hk_bad && !is_hk_cc,
-                                    7.5,
+                                    7.,
                                 ))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if p.enabled {
@@ -1520,7 +1580,7 @@ fn render_table_view(
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .px(px(5.5))
+                                        .px(px(5.))
                                         .py(px(1.))
                                         .rounded_md()
                                         .bg(palette.subtle_bg)
@@ -1529,35 +1589,113 @@ fn render_table_view(
                                         .child(format!(":{eff_port}")),
                                 ),
                         )
+                        // 列 2：地区（严格对齐）
+                        .child(
+                            h_flex()
+                                .w(px(52.))
+                                .flex_shrink_0()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded_md()
+                                        .bg(if hk_bad {
+                                            palette.err_tint
+                                        } else if cc_text == "—" {
+                                            Hsla::transparent_black()
+                                        } else {
+                                            palette.subtle_bg
+                                        })
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if hk_bad {
+                                            palette.status_err
+                                        } else if is_hk_cc {
+                                            palette.status_warn
+                                        } else if cc_text == "—" {
+                                            palette.text_faint
+                                        } else {
+                                            palette.text_secondary
+                                        })
+                                        .child(cc_text),
+                                ),
+                        )
+                        // 列 3：公网 IP（严格对齐）
+                        .child(
+                            div()
+                                .w(px(185.))
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .font_weight(if p.last_egress_ip.is_some() {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if hk_bad {
+                                    palette.status_err
+                                } else if p.last_egress_ip.is_some() {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_faint
+                                })
+                                .truncate()
+                                .child(ip_text.to_string()),
+                        )
+                        // 列 4：ISP / 运营商（弹性列）
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(11.5))
-                                .text_color(if hk_bad {
-                                    palette.status_err
+                                .text_color(if isp_text == "—" {
+                                    palette.text_faint
                                 } else {
-                                    palette.text_secondary
+                                    palette.text_muted
                                 })
                                 .truncate()
-                                .child(if hk_bad {
-                                    format!("送中拦截 · {egress_line}")
-                                } else {
-                                    egress_line
-                                }),
+                                .child(isp_text.to_string()),
                         )
+                        // 列 5：延迟（右对齐）
                         .child(
-                            div().w(px(120.)).child(render_bind_count_badge(
-                                &p.id,
-                                bind_cnt,
-                                expanded,
-                                this,
-                                palette,
-                            )),
+                            div()
+                                .w(px(62.))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(match lat_opt {
+                                    Some(ms) if ms >= 2500 => palette.status_warn,
+                                    Some(_) => palette.text_muted,
+                                    None => palette.text_faint,
+                                })
+                                .child(
+                                    lat_opt
+                                        .map(|ms| format!("{ms}ms"))
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
                         )
+                        // 列 6：绑定（自然宽紧凑胶囊，不再被 120px 拉长变形）
                         .child(
                             h_flex()
-                                .w(px(200.))
+                                .w(px(88.))
+                                .flex_shrink_0()
+                                .items_center()
+                                .child(render_bind_count_badge(
+                                    &p.id,
+                                    bind_cnt,
+                                    p.source == "local_proxy" || p.nature.contains("本机代理"),
+                                    expanded,
+                                    this,
+                                    palette,
+                                )),
+                        )
+                        // 列 7：操作（右对齐）
+                        .child(
+                            h_flex()
+                                .w(px(210.))
+                                .flex_shrink_0()
                                 .justify_end()
                                 .items_center()
                                 .gap(px(4.))
@@ -1568,7 +1706,7 @@ fn render_table_view(
                                         .gap(px(3.))
                                         .px(px(7.))
                                         .py(px(3.5))
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .bg(palette.indigo_tint)
                                         .cursor_pointer()
                                         .text_size(px(10.5))
@@ -1587,11 +1725,39 @@ fn render_table_view(
                                 )
                                 .child(
                                     h_flex()
+                                        .id(SharedString::from(format!("tbl-px-copy-{pid_copy}")))
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(24.))
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .bg(palette.card_solid_bg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .on_click(move |_, _, cx| {
+                                            let socks = format!("socks5://127.0.0.1:{eff_port}");
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                socks.clone(),
+                                            ));
+                                            let _ = this_copy.update(cx, |w, cx| {
+                                                w.set_toast(ToastKind::Ok, format!("已复制 {socks}"));
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::Copy,
+                                            11.5,
+                                            palette.text_secondary,
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
                                         .id(SharedString::from(format!("tbl-px-edit-{}", p.id)))
                                         .items_center()
                                         .justify_center()
                                         .size(px(24.))
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
                                         .bg(palette.card_solid_bg)
@@ -1615,7 +1781,7 @@ fn render_table_view(
                                         .items_center()
                                         .px(px(6.5))
                                         .py(px(3.5))
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
                                         .bg(palette.card_solid_bg)
@@ -1641,9 +1807,10 @@ fn render_table_view(
                                         .id(SharedString::from(format!("tbl-px-del-{pid_del}")))
                                         .items_center()
                                         .justify_center()
+                                        .gap(px(2.5))
                                         .px(px(6.))
                                         .py(px(3.5))
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .border_1()
                                         .border_color(if del_armed {
                                             palette.status_err
@@ -1656,6 +1823,13 @@ fn render_table_view(
                                             palette.card_solid_bg
                                         })
                                         .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(if del_armed {
+                                                palette.status_err
+                                            } else {
+                                                palette.err_tint
+                                            })
+                                        })
                                         .on_click(move |_, _, cx| {
                                             let id_c = pid_del.clone();
                                             let _ = this_del.update(cx, |w, cx| {
@@ -1668,9 +1842,18 @@ fn render_table_view(
                                             if del_armed {
                                                 Hsla::from(rgb(0xffffff))
                                             } else {
-                                                palette.status_err
+                                                palette.text_muted
                                             },
-                                        )),
+                                        ))
+                                        .when(del_armed, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0xffffff))
+                                                    .child("删?"),
+                                            )
+                                        }),
                                 ),
                         ),
                 )

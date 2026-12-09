@@ -358,9 +358,40 @@ impl BridgeManager {
     }
 
     /// 热更新 IDE 动态路由 (:18921) 的出站分流策略（无需重启 Antigravity 立即生效）。
+    /// 当策略发生实际变化（特别是从 `split` 切换至 `global` 或分流规则收敛）时，主动换代并切断存量长连接，
+    /// 防止此前通过 `hop` / `direct` 建立的长连接在切入 `global` 后继续复用。
     pub async fn set_ide_split_policy(&self, policy: IdeSplitPolicy) {
-        let mut slot = self.ide_split_policy.write().await;
-        *slot = policy;
+        let changed = {
+            let mut slot = self.ide_split_policy.write().await;
+            if *slot == policy {
+                false
+            } else {
+                *slot = policy;
+                true
+            }
+        };
+        if changed {
+            self.reset_active_ide_connections().await;
+        }
+    }
+
+    /// 保持当前 IDE 路由账号与出口节点不变，仅递增代际并向存量长连接发送取消信号（供模式切换/策略收敛调用）。
+    pub async fn reset_active_ide_connections(&self) {
+        let old_cancel = {
+            let mut slot = self.ide_route_target.write().await;
+            if let Some(entry) = slot.as_mut() {
+                let generation = self.ide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let (new_cancel_tx, _) = watch::channel(false);
+                let prev_cancel_tx = std::mem::replace(&mut entry.cancel_tx, new_cancel_tx);
+                entry.generation = generation;
+                Some(prev_cancel_tx)
+            } else {
+                None
+            }
+        };
+        if let Some(prev) = old_cancel {
+            let _ = prev.send(true);
+        }
     }
 
     /// 原子切换 IDE 动态路由口指向目标账号的专属出口，并立即断开上一代残留连接。

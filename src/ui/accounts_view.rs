@@ -9,15 +9,102 @@ use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
     account_avatar, account_avatar_styled, extract_cpa_quota_groups, extract_w_5h_summary,
-    format_last_used, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
+    format_last_used, pill_track, quota_summary_badge, render_cpa_quota_panel, section_card,
+    section_title, status_dot, tier_badge, toggle_switch,
 };
-use crate::ui::workspace::{AccountFilter, AccountViewMode, Workspace};
+use crate::ui::workspace::{
+    AccountFilterMenu, AccountModelFilter, AccountStatusFilter, AccountTierFilter,
+    AccountViewMode, AccountsSubTab, Workspace,
+};
 
 pub fn render(
     ws: &Workspace,
     this: &Entity<Workspace>,
     palette: &Palette,
 ) -> impl IntoElement {
+    let this_sub_list = this.clone();
+    let this_sub_relay = this.clone();
+    let in_auto_relay = ws.accounts_sub_tab == AccountsSubTab::AutoRelay;
+    let sub_track = pill_track(palette)
+        .child(
+            div()
+                .id("sub-acc-list")
+                .px(px(12.))
+                .py(px(4.5))
+                .rounded_md()
+                .bg(if !in_auto_relay {
+                    palette.card_solid_bg
+                } else {
+                    Hsla::transparent_black()
+                })
+                .when(!in_auto_relay, |el| el.shadow(palette.nav_active_shadow()))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(if !in_auto_relay {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if !in_auto_relay {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_sub_list.update(cx, |w, cx| {
+                        w.accounts_sub_tab = AccountsSubTab::List;
+                        cx.notify();
+                    });
+                })
+                .child("账号列表"),
+        )
+        .child(
+            div()
+                .id("sub-acc-autorelay")
+                .px(px(12.))
+                .py(px(4.5))
+                .rounded_md()
+                .bg(if in_auto_relay {
+                    palette.card_solid_bg
+                } else {
+                    Hsla::transparent_black()
+                })
+                .when(in_auto_relay, |el| el.shadow(palette.nav_active_shadow()))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(if in_auto_relay {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if in_auto_relay {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_sub_relay.update(cx, |w, cx| {
+                        w.accounts_sub_tab = AccountsSubTab::AutoRelay;
+                        cx.notify();
+                    });
+                })
+                .child("自动接力与巡检"),
+        );
+
+    if in_auto_relay {
+        return v_flex()
+            .size_full()
+            .min_h_0()
+            .gap(px(10.))
+            .child(h_flex().w_full().flex_shrink_0().items_center().child(sub_track))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(render_auto_relay_view(ws, this, palette)),
+            );
+    }
+
     let filtered = ws.filtered_accounts();
     let this_grid = this.clone();
     let this_table = this.clone();
@@ -32,23 +119,6 @@ pub fn render(
         .count();
 
     let count_all = ws.accounts.len();
-    let count_healthy = ws.healthy_account_count();
-    let count_ultra = ws.accounts.iter().filter(|a| a.tier_label() == "ULTRA").count();
-    let count_pro = ws.accounts.iter().filter(|a| a.tier_label() == "PRO").count();
-    let count_free = ws.accounts.iter().filter(|a| a.tier_label() == "FREE").count();
-    let count_unbound = ws.accounts.iter().filter(|a| a.bound_proxy_id.is_none()).count();
-    let count_disabled = ws.accounts.iter().filter(|a| a.disabled).count();
-    let count_issue = ws
-        .accounts
-        .iter()
-        .filter(|a| {
-            !a.disabled
-                && a.quota
-                    .as_ref()
-                    .map(|q| q.has_ide_issue())
-                    .unwrap_or(false)
-        })
-        .count();
 
     let header = h_flex()
         .w_full()
@@ -60,28 +130,17 @@ pub fn render(
             h_flex()
                 .items_center()
                 .gap(px(10.))
+                .child(sub_track)
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(palette.text_primary)
-                                .child("账号"),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(2.))
-                                .rounded_full()
-                                .bg(palette.subtle_bg)
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_muted)
-                                .child(format!("{} / {}", filtered.len(), count_all)),
-                        ),
+                    div()
+                        .px(px(8.))
+                        .py(px(2.5))
+                        .rounded_full()
+                        .bg(palette.subtle_bg)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_muted)
+                        .child(format!("{} / {}", filtered.len(), count_all)),
                 )
                 .child(
                     // 网格 / 表格 视图切换分段胶囊（紧贴左侧标题旁）
@@ -269,118 +328,15 @@ pub fn render(
                             let _ = this_import.update(cx, |w, cx| w.open_oauth_modal(window, cx));
                         })
                         .child(lucide_icon(CatalogIcon::Plus, 13., palette.primary_fg))
-                        .child("账号导入"),
+                        .child("添加账号"),
                 ),
         );
 
-    // 胶囊筛选栏（对齐 Antigravity Tools 账号筛选条）
-    let filter_pill = |id: &'static str, label: &'static str, cnt: usize, f: AccountFilter| {
-        let active = ws.filter == f;
-        let this_f = this.clone();
-        h_flex()
-            .id(id)
-            .test_support()
-            .items_center()
-            .gap(px(5.))
-            .px(px(11.))
-            .py(px(5.))
-            .rounded_full()
-            .border_1()
-            .border_color(if active {
-                palette.primary_bg
-            } else {
-                palette.border
-            })
-            .bg(if active {
-                palette.indigo_tint
-            } else {
-                palette.card_bg
-            })
-            .cursor_pointer()
-            .hover(|s| s.bg(palette.subtle_bg))
-            .text_size(px(12.))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if active {
-                palette.accent_indigo
-            } else {
-                palette.text_secondary
-            })
-            .on_click(move |_, _, cx| {
-                let _ = this_f.update(cx, |w, cx| {
-                    w.filter = f;
-                    cx.notify();
-                });
-            })
-            .child(label)
-            .child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded_full()
-                    .bg(if active {
-                        palette.accent_indigo.opacity(0.16)
-                    } else {
-                        palette.subtle_bg
-                    })
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if active {
-                        palette.accent_indigo
-                    } else {
-                        palette.text_faint
-                    })
-                    .child(cnt.to_string()),
-            )
-    };
-
-    let filter_bar = h_flex()
-        .w_full()
-        .mb(px(12.))
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(7.))
-                .flex_wrap()
-                .child(filter_pill("acc-flt-all", "全部", count_all, AccountFilter::All))
-                .child(filter_pill(
-                    "acc-flt-healthy",
-                    "可用健康",
-                    count_healthy,
-                    AccountFilter::Healthy,
-                ))
-                .child(filter_pill("acc-flt-ultra", "Ultra", count_ultra, AccountFilter::Ultra))
-                .child(filter_pill("acc-flt-pro", "Pro", count_pro, AccountFilter::Pro))
-                .child(filter_pill("acc-flt-free", "Free", count_free, AccountFilter::Free))
-                .child(filter_pill(
-                    "acc-flt-unbound",
-                    "待绑桥接",
-                    count_unbound,
-                    AccountFilter::Unbound,
-                ))
-                .child(filter_pill(
-                    "acc-flt-issue",
-                    "异常 / 受限",
-                    count_issue,
-                    AccountFilter::Issue,
-                ))
-                .child(filter_pill(
-                    "acc-flt-disabled",
-                    "已停用",
-                    count_disabled,
-                    AccountFilter::Disabled,
-                )),
-        )
-        .child(ws.render_search_box(this, palette));
+    let filter_bar = render_account_filter_bar(ws, this, palette);
 
     let body: AnyElement = if filtered.is_empty() {
+        let has_filter = ws.has_active_account_filters();
+        let this_reset_flt = this.clone();
         v_flex()
             .id("accounts-empty-state")
             .test_support()
@@ -398,25 +354,57 @@ pub fn render(
                 div()
                     .size(px(46.))
                     .rounded_2xl()
-                    .bg(palette.indigo_tint)
+                    .bg(palette.subtle_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(lucide_icon(CatalogIcon::Users, 22., palette.accent_indigo)),
+                    .child(lucide_icon(CatalogIcon::Users, 22., palette.text_muted)),
             )
             .child(
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
-                    .child("暂无匹配账号"),
+                    .child(if has_filter {
+                        "当前筛选无匹配账号"
+                    } else {
+                        "暂无账号"
+                    }),
             )
-            .child(
+            .child(if has_filter {
+                div()
+                    .id("btn-acc-reset-filter")
+                    .px(px(12.))
+                    .py(px(5.5))
+                    .rounded_lg()
+                    .bg(palette.subtle_bg)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .on_click(move |_, window, cx| {
+                        let _ = this_reset_flt.update(cx, |w, cx| {
+                            w.account_status_filter = AccountStatusFilter::All;
+                            w.account_model_filter = AccountModelFilter::All;
+                            w.account_tier_filter = AccountTierFilter::All;
+                            w.account_filter_menu = None;
+                            w.search_query.clear();
+                            w.search_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            cx.notify();
+                        });
+                    })
+                    .child("清空筛选")
+                    .into_any_element()
+            } else {
                 div()
                     .text_size(px(12.))
                     .text_color(palette.text_muted)
-                    .child("点击「账号导入」或右上角「+」通过 OAuth 或 Refresh Token 添加账号"),
-            )
+                    .child("点击右上角「添加账号」通过 OAuth 或 Refresh Token 添加")
+                    .into_any_element()
+            })
             .into_any_element()
     } else if ws.account_view_mode == AccountViewMode::Table {
         render_table_view(ws, &filtered, this, palette).into_any_element()
@@ -451,16 +439,468 @@ pub fn render(
         .min_h_0()
         .child(header)
         .child(filter_bar)
+            .child(
+                div()
+                    .id("accounts-scroll")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pr(px(4.))
+                    .child(body),
+            )
+}
+
+/// 紧凑多维组合筛选栏：「高配可用」一键预设 + 模型 / 状态 / 等级三个下拉菜单 + 搜索框。
+fn render_account_filter_bar(
+    ws: &Workspace,
+    this: &Entity<Workspace>,
+    palette: &Palette,
+) -> impl IntoElement {
+    let flagship_active = ws.is_flagship_preset_active();
+    let flagship_count = ws.count_accounts_for(
+        AccountStatusFilter::Healthy,
+        AccountModelFilter::Advanced,
+        AccountTierFilter::All,
+    );
+    let this_preset = this.clone();
+
+    let preset_btn = h_flex()
+        .id("acc-flt-preset-flagship")
+        .test_support()
+        .h(px(30.))
+        .px(px(10.))
+        .gap(px(5.))
+        .items_center()
+        .rounded_lg()
+        .border_1()
+        .border_color(if flagship_active {
+            palette.status_ok.opacity(0.45)
+        } else {
+            palette.border
+        })
+        .bg(if flagship_active {
+            palette.ok_tint
+        } else {
+            palette.card_solid_bg
+        })
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(if flagship_active {
+                palette.ok_tint
+            } else {
+                palette.subtle_bg
+            })
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |_, _, cx| {
+            let _ = this_preset.update(cx, |w, cx| {
+                w.account_filter_menu = None;
+                if w.is_flagship_preset_active() {
+                    w.account_status_filter = AccountStatusFilter::All;
+                    w.account_model_filter = AccountModelFilter::All;
+                    w.account_tier_filter = AccountTierFilter::All;
+                } else {
+                    w.account_status_filter = AccountStatusFilter::Healthy;
+                    w.account_model_filter = AccountModelFilter::Advanced;
+                    w.account_tier_filter = AccountTierFilter::All;
+                }
+                cx.notify();
+            });
+        })
+        .child(lucide_icon(
+            CatalogIcon::Sparkles,
+            12.,
+            if flagship_active {
+                palette.status_ok
+            } else {
+                palette.text_secondary
+            },
+        ))
         .child(
             div()
-                .id("accounts-scroll")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .pr(px(4.))
-                .child(body),
+                .text_size(px(12.))
+                .font_weight(if flagship_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if flagship_active {
+                    palette.status_ok
+                } else {
+                    palette.text_primary
+                })
+                .child("高配可用"),
         )
+        .child(
+            div()
+                .px(px(5.5))
+                .py(px(0.5))
+                .rounded_full()
+                .bg(if flagship_active {
+                    palette.status_ok.opacity(0.14)
+                } else {
+                    palette.subtle_bg
+                })
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if flagship_active {
+                    palette.status_ok
+                } else {
+                    palette.text_muted
+                })
+                .child(flagship_count.to_string()),
+        );
+
+    let render_menu_row = |id: &'static str,
+                           label: &'static str,
+                           cnt: usize,
+                           selected: bool,
+                           on_pick: Box<dyn Fn(&mut Workspace, &mut Context<Workspace>)>|
+     -> AnyElement {
+        let this_pick = this.clone();
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(30.))
+            .px(px(8.))
+            .rounded_lg()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .cursor_pointer()
+            .bg(if selected {
+                palette.subtle_bg
+            } else {
+                Hsla::transparent_black()
+            })
+            .hover(|s| s.bg(palette.subtle_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                let _ = this_pick.update(cx, |w, cx| {
+                    on_pick(w, cx);
+                    w.account_filter_menu = None;
+                    cx.notify();
+                });
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(if selected {
+                        lucide_icon(CatalogIcon::Check, 12., palette.text_primary)
+                            .into_any_element()
+                    } else {
+                        div().w(px(12.)).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .truncate()
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if cnt == 0 {
+                        palette.text_faint
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(cnt.to_string()),
+            )
+            .into_any_element()
+    };
+
+    let render_dropdown = |trigger_id: &'static str,
+                           menu_kind: AccountFilterMenu,
+                           prefix: &'static str,
+                           current_label: &'static str,
+                           is_filtered: bool,
+                           menu_width: f32,
+                           rows: Vec<AnyElement>|
+     -> AnyElement {
+        let is_open = ws.account_filter_menu == Some(menu_kind);
+        let this_toggle = this.clone();
+        let active_style = is_filtered || is_open;
+
+        div()
+            .relative()
+            .child(
+                h_flex()
+                    .id(trigger_id)
+                    .test_support()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .gap(px(5.))
+                    .items_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if active_style {
+                        palette.border_strong
+                    } else {
+                        palette.border
+                    })
+                    .bg(if active_style {
+                        palette.subtle_bg
+                    } else {
+                        palette.card_solid_bg
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.subtle_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = this_toggle.update(cx, |w, cx| {
+                            w.account_filter_menu = if w.account_filter_menu == Some(menu_kind) {
+                                None
+                            } else {
+                                Some(menu_kind)
+                            };
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(palette.text_muted)
+                            .child(prefix),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(if is_filtered {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_filtered {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(current_label),
+                    )
+                    .child(lucide_icon(
+                        if is_open {
+                            CatalogIcon::ChevronUp
+                        } else {
+                            CatalogIcon::ChevronDown
+                        },
+                        12.,
+                        palette.text_muted,
+                    )),
+            )
+            .when(is_open, |el| {
+                let mut panel = v_flex()
+                    .w(px(menu_width))
+                    .p(px(5.))
+                    .gap(px(2.))
+                    .rounded_xl()
+                    .bg(palette.card_solid_bg)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow(palette.card_shadow(true))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    });
+                for r in rows {
+                    panel = panel.child(r);
+                }
+                el.child(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .left_0()
+                        .mt(px(5.))
+                        .child(deferred(panel).with_priority(10)),
+                )
+            })
+            .into_any_element()
+    };
+
+    let divider = || {
+        div()
+            .w_full()
+            .h(px(1.))
+            .my(px(3.))
+            .bg(palette.border)
+            .into_any_element()
+    };
+
+    let cur_status = ws.account_status_filter;
+    let cur_model = ws.account_model_filter;
+    let cur_tier = ws.account_tier_filter;
+
+    // 模型下拉菜单（按模型价值分层：综合高配 / 具体模型 / 无高级模型）
+    let model_row = |id: &'static str, m: AccountModelFilter| {
+        let cnt = ws.count_accounts_for(cur_status, m, cur_tier);
+        render_menu_row(
+            id,
+            m.label(),
+            cnt,
+            cur_model == m,
+            Box::new(move |w, _| w.account_model_filter = m),
+        )
+    };
+    let model_dropdown = render_dropdown(
+        "acc-flt-menu-model",
+        AccountFilterMenu::Model,
+        "模型",
+        cur_model.short_label(),
+        cur_model != AccountModelFilter::All,
+        244.,
+        vec![
+            model_row("acc-m-all", AccountModelFilter::All),
+            model_row("acc-m-adv", AccountModelFilter::Advanced),
+            model_row("acc-m-g4", AccountModelFilter::G4Flagship),
+            divider(),
+            model_row("acc-m-carbon", AccountModelFilter::G4Carbon),
+            model_row("acc-m-neon", AccountModelFilter::G4Neon),
+            model_row("acc-m-argon", AccountModelFilter::G4Argon),
+            model_row("acc-m-claude", AccountModelFilter::Claude),
+            divider(),
+            model_row("acc-m-none", AccountModelFilter::NoAdvanced),
+        ],
+    );
+
+    // 状态下拉菜单
+    let status_row = |id: &'static str, s: AccountStatusFilter| {
+        let cnt = ws.count_accounts_for(s, cur_model, cur_tier);
+        render_menu_row(
+            id,
+            s.label(),
+            cnt,
+            cur_status == s,
+            Box::new(move |w, _| w.account_status_filter = s),
+        )
+    };
+    let status_dropdown = render_dropdown(
+        "acc-flt-menu-status",
+        AccountFilterMenu::Status,
+        "状态",
+        cur_status.short_label(),
+        cur_status != AccountStatusFilter::All,
+        172.,
+        vec![
+            status_row("acc-s-all", AccountStatusFilter::All),
+            status_row("acc-s-healthy", AccountStatusFilter::Healthy),
+            status_row("acc-s-unbound", AccountStatusFilter::Unbound),
+            status_row("acc-s-issue", AccountStatusFilter::Issue),
+            status_row("acc-s-disabled", AccountStatusFilter::Disabled),
+        ],
+    );
+
+    // 等级下拉菜单
+    let tier_row = |id: &'static str, t: AccountTierFilter| {
+        let cnt = ws.count_accounts_for(cur_status, cur_model, t);
+        render_menu_row(
+            id,
+            t.label(),
+            cnt,
+            cur_tier == t,
+            Box::new(move |w, _| w.account_tier_filter = t),
+        )
+    };
+    let tier_dropdown = render_dropdown(
+        "acc-flt-menu-tier",
+        AccountFilterMenu::Tier,
+        "等级",
+        cur_tier.short_label(),
+        cur_tier != AccountTierFilter::All,
+        148.,
+        vec![
+            tier_row("acc-t-all", AccountTierFilter::All),
+            tier_row("acc-t-ultra", AccountTierFilter::Ultra),
+            tier_row("acc-t-pro", AccountTierFilter::Pro),
+            tier_row("acc-t-free", AccountTierFilter::Free),
+        ],
+    );
+
+    let has_filters = ws.has_active_account_filters();
+    let this_reset = this.clone();
+
+    h_flex()
+        .w_full()
+        .mb(px(12.))
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(7.))
+                .child(preset_btn)
+                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(palette.border))
+                .child(model_dropdown)
+                .child(status_dropdown)
+                .child(tier_dropdown)
+                .when(has_filters, |el| {
+                    el.child(
+                        h_flex()
+                            .id("acc-flt-reset-inline")
+                            .h(px(28.))
+                            .px(px(8.))
+                            .gap(px(4.))
+                            .items_center()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.subtle_bg))
+                            .text_size(px(11.5))
+                            .text_color(palette.text_muted)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, window, cx| {
+                                let _ = this_reset.update(cx, |w, cx| {
+                                    w.account_status_filter = AccountStatusFilter::All;
+                                    w.account_model_filter = AccountModelFilter::All;
+                                    w.account_tier_filter = AccountTierFilter::All;
+                                    w.account_filter_menu = None;
+                                    if !w.search_query.is_empty() {
+                                        w.search_query.clear();
+                                        w.search_input
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(lucide_icon(
+                                CatalogIcon::RotateCcw,
+                                11.,
+                                palette.text_muted,
+                            ))
+                            .child("重置"),
+                    )
+                }),
+        )
+        .child(ws.render_search_box(this, palette))
 }
 
 fn render_account_card(
@@ -619,40 +1059,25 @@ fn render_account_card(
                 .child(format!("编排 #{qpos}")),
         );
     }
-    if !acc.cli_alias.trim().is_empty() {
-        let cmd_tag = if ws.settings.cli_override_agy {
-            format!("agy-{}", acc.cli_alias.trim())
+    let meta_sub_line: Option<String> = {
+        let mut parts: Vec<String> = Vec::new();
+        if !acc.cli_alias.trim().is_empty() {
+            let cmd_tag = if ws.settings.cli_override_agy {
+                format!("agy-{}", acc.cli_alias.trim())
+            } else {
+                format!("agyr-{}", acc.cli_alias.trim())
+            };
+            parts.push(cmd_tag);
+        }
+        if !acc.notes.trim().is_empty() {
+            parts.push(acc.notes.trim().to_string());
+        }
+        if parts.is_empty() {
+            None
         } else {
-            format!("agyr-{}", acc.cli_alias.trim())
-        };
-        badges = badges.child(
-            div()
-                .px(px(6.))
-                .py(px(1.5))
-                .rounded_full()
-                .bg(palette.indigo_tint)
-                .border_1()
-                .border_color(palette.accent_indigo.opacity(0.25))
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.accent_indigo)
-                .child(cmd_tag),
-        );
-    }
-    if !acc.notes.trim().is_empty() {
-        badges = badges.child(
-            div()
-                .px(px(6.))
-                .py(px(1.5))
-                .rounded_full()
-                .bg(palette.subtle_bg)
-                .border_1()
-                .border_color(palette.border)
-                .text_size(px(10.))
-                .text_color(palette.text_secondary)
-                .child(acc.notes.trim().to_string()),
-        );
-    }
+            Some(parts.join(" · "))
+        }
+    };
 
     card = card.child(
         h_flex()
@@ -677,7 +1102,7 @@ fn render_account_card(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(4.))
+                            .gap(px(3.5))
                             .child(
                                 div()
                                     .text_size(px(13.5))
@@ -690,7 +1115,16 @@ fn render_account_card(
                                     .truncate()
                                     .child(acc.email.clone()),
                             )
-                            .child(badges),
+                            .child(badges)
+                            .when_some(meta_sub_line, |el, sub| {
+                                el.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(palette.text_muted)
+                                        .truncate()
+                                        .child(sub),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -698,7 +1132,7 @@ fn render_account_card(
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(6.))
-                    .when(!is_muted, |el| {
+                    .when(!is_muted && cpa_groups.is_empty(), |el| {
                         el.child(quota_summary_badge(w_pct, h_pct, palette))
                     })
                     .child(
@@ -957,23 +1391,11 @@ fn render_account_card(
             h_flex()
                 .items_center()
                 .gap(px(4.))
-                .child(lucide_icon(
-                    CatalogIcon::Clock,
-                    11.,
-                    if cooldown.1 {
-                        palette.status_warn
-                    } else {
-                        palette.text_faint
-                    },
-                ))
+                .child(lucide_icon(CatalogIcon::Clock, 11., palette.text_faint))
                 .child(
                     div()
                         .text_size(px(11.))
-                        .text_color(if cooldown.1 {
-                            palette.status_warn
-                        } else {
-                            palette.text_faint
-                        })
+                        .text_color(palette.text_muted)
                         .child(cooldown.0),
                 ),
         )
@@ -983,6 +1405,7 @@ fn render_account_card(
                 .gap(px(5.))
                 .child({
                     let is_browser_running = ws.is_account_browser_running(acc);
+                    let _ = has_bound_browser;
                     h_flex()
                         .id(SharedString::from(format!("acc-browser-{}", acc.id)))
                         .items_center()
@@ -994,12 +1417,10 @@ fn render_account_card(
                         .border_1()
                         .border_color(if is_browser_running {
                             palette.status_ok
-                        } else if has_bound_browser && can_open_browser {
-                            palette.status_ok.opacity(0.45)
                         } else {
                             palette.border
                         })
-                        .bg(if is_browser_running || (has_bound_browser && can_open_browser) {
+                        .bg(if is_browser_running {
                             palette.ok_tint
                         } else {
                             palette.card_solid_bg
@@ -1026,7 +1447,7 @@ fn render_account_card(
                         .child(lucide_icon(
                             CatalogIcon::Globe,
                             12.5,
-                            if is_browser_running || (has_bound_browser && can_open_browser) {
+                            if is_browser_running {
                                 palette.status_ok
                             } else {
                                 palette.text_secondary
@@ -1131,24 +1552,27 @@ fn render_account_card(
                         .id(SharedString::from(format!("acc-switch-agy-{}", acc.id)))
                         .items_center()
                         .gap(px(4.))
-                        .px(px(10.))
+                        .px(px(9.))
                         .py(px(5.))
                         .rounded_lg()
-                        .bg(if can_switch {
-                            palette.brand_gradient()
+                        .border_1()
+                        .border_color(if can_switch {
+                            palette.border_strong
                         } else {
-                            palette.subtle_bg.into()
+                            palette.border
                         })
+                        .bg(palette.subtle_bg)
                         .cursor(if can_switch && !is_switching {
                             CursorStyle::PointingHand
                         } else {
                             CursorStyle::Arrow
                         })
-                        .opacity(if can_switch { 1.0 } else { 0.48 })
+                        .opacity(if can_switch { 1.0 } else { 0.42 })
+                        .hover(|s| s.bg(palette.card_hover_bg))
                         .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if can_switch {
-                            palette.primary_fg
+                            palette.text_primary
                         } else {
                             palette.text_muted
                         })
@@ -1165,12 +1589,12 @@ fn render_account_card(
                             CatalogIcon::Zap,
                             12.,
                             if can_switch {
-                                palette.primary_fg
+                                palette.text_primary
                             } else {
                                 palette.text_muted
                             },
                         ))
-                        .child(if is_switching { "切换中" } else { "切换" })
+                        .child(if is_switching { "切换中" } else { "切 CLI" })
                         .into_any_element()
                 })
                 .child(
@@ -1229,11 +1653,11 @@ fn render_account_card(
                             },
                         ))
                         .child(if is_active {
-                            "当前IDE"
+                            "当前 IDE"
                         } else if ide_armed {
-                            "确认切IDE?"
+                            "确认切 IDE?"
                         } else {
-                            "切IDE"
+                            "切 IDE"
                         }),
                 )
                 .child(
@@ -1333,14 +1757,18 @@ fn render_table_view(
 
         let aid_ref = acc.id.clone();
         let aid_agy = acc.id.clone();
+        let aid_ide = acc.id.clone();
         let aid_det = acc.id.clone();
         let aid_br = acc.id.clone();
         let aid_ver = acc.id.clone();
         let aid_app = acc.id.clone();
         let aid_dis = acc.id.clone();
         let tbl_disabled = acc.disabled;
+        let tbl_ide_armed = ws.is_ide_switch_armed(&acc.id);
+        let can_switch_ide = can_switch && !is_active;
         let this_ref = this.clone();
         let this_agy = this.clone();
+        let this_ide = this.clone();
         let this_det = this.clone();
         let this_br = this.clone();
         let this_ver = this.clone();
@@ -1592,9 +2020,55 @@ fn render_table_view(
                                         w.trigger_switch(id, SwitchTarget::Agy, false, false, cx);
                                     });
                                 })
-                                .child("切换")
+                                .child("切 CLI")
                                 .into_any_element()
                         })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("tbl-ide-{}", acc.id)))
+                                .px(px(7.))
+                                .py(px(4.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(if tbl_ide_armed {
+                                    palette.status_warn
+                                } else {
+                                    palette.border
+                                })
+                                .bg(if tbl_ide_armed {
+                                    palette.warn_tint
+                                } else {
+                                    palette.card_solid_bg
+                                })
+                                .cursor(if can_switch_ide {
+                                    CursorStyle::PointingHand
+                                } else {
+                                    CursorStyle::Arrow
+                                })
+                                .opacity(if can_switch_ide { 1.0 } else { 0.45 })
+                                .text_size(px(11.))
+                                .text_color(if tbl_ide_armed {
+                                    palette.status_warn
+                                } else {
+                                    palette.text_primary
+                                })
+                                .on_click(move |_, _, cx| {
+                                    if !can_switch_ide {
+                                        return;
+                                    }
+                                    let id = aid_ide.clone();
+                                    let _ = this_ide.update(cx, |w, cx| {
+                                        w.request_ide_switch_with_confirm(id, cx);
+                                    });
+                                })
+                                .child(if is_active {
+                                    "当前"
+                                } else if tbl_ide_armed {
+                                    "确认?"
+                                } else {
+                                    "切 IDE"
+                                }),
+                        )
                         .child(
                             div()
                                 .id(SharedString::from(format!("tbl-dis-{}", acc.id)))
@@ -1654,4 +2128,473 @@ fn render_table_view(
     }
 
     table
+}
+
+/// 「账号 → 自动接力与巡检」子页：收拢原「前端注入」的自动接力策略与原「设置」的定时巡检，全部即时生效、零废话。
+fn render_auto_relay_view(
+    ws: &Workspace,
+    this: &Entity<Workspace>,
+    palette: &Palette,
+) -> impl IntoElement {
+    let as_enabled = ws.settings.auto_switch_enabled;
+    let is_auto = ws.settings.auto_switch_mode.eq_ignore_ascii_case("auto");
+    let trigger_pct = ws.settings.auto_switch_trigger_pct;
+    let group_val = ws.settings.auto_switch_quota_group.clone();
+    let idle_grace = ws.settings.auto_switch_idle_grace_secs;
+    let fallback_pool = ws.settings.auto_switch_fallback_pool;
+    let cd_secs = ws.settings.auto_switch_cooldown_secs;
+
+    let auto_ref_enabled = ws.settings.quota_auto_refresh_enabled;
+    let ref_mins = ws.settings.quota_auto_refresh_interval_mins;
+    let ref_scope = ws.settings.quota_auto_refresh_scope.clone();
+
+    let ordered_accounts: Vec<&AccountRecord> = ws
+        .settings
+        .auto_switch_order
+        .iter()
+        .filter_map(|id| ws.accounts.iter().find(|a| &a.id == id))
+        .collect();
+    let mut order_chain = h_flex()
+        .flex_1()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.));
+    if ordered_accounts.is_empty() {
+        order_chain = order_chain.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(palette.text_muted)
+                .child("未编排固定顺位（按健康余量自动排序）"),
+        );
+    } else {
+        for (idx, acc) in ordered_accounts.iter().take(5).enumerate() {
+            let name = if acc.cli_alias.trim().is_empty() {
+                acc.short_label()
+            } else {
+                acc.cli_alias.trim().to_string()
+            };
+            if idx > 0 {
+                order_chain = order_chain.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(palette.text_faint)
+                        .child("→"),
+                );
+            }
+            order_chain = order_chain.child(
+                div()
+                    .px(px(8.))
+                    .py(px(2.5))
+                    .rounded_md()
+                    .bg(if idx == 0 {
+                        palette.indigo_tint
+                    } else {
+                        palette.subtle_bg
+                    })
+                    .text_size(px(11.))
+                    .font_weight(if idx == 0 {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if idx == 0 {
+                        palette.accent_indigo
+                    } else {
+                        palette.text_secondary
+                    })
+                    .child(format!("#{} {name}", idx + 1)),
+            );
+        }
+        if ordered_accounts.len() > 5 {
+            order_chain = order_chain.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(palette.text_muted)
+                    .child(format!("+{}", ordered_accounts.len() - 5)),
+            );
+        }
+    }
+
+    let make_pills = |id_prefix: &'static str,
+                      opts: &[(&'static str, &'static str)],
+                      current: &str,
+                      on_pick: fn(&mut Workspace, String)| {
+        let mut track = pill_track(palette);
+        for (idx, (val, label)) in opts.iter().enumerate() {
+            let active = current.eq_ignore_ascii_case(val);
+            let this_p = this.clone();
+            let v = (*val).to_string();
+            track = track.child(
+                div()
+                    .id((id_prefix, idx))
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded_md()
+                    .bg(if active {
+                        palette.card_solid_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        palette.accent_indigo
+                    } else {
+                        palette.text_secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        let val_c = v.clone();
+                        let _ = this_p.update(cx, |w, cx| {
+                            on_pick(w, val_c);
+                            w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                            cx.notify();
+                        });
+                    })
+                    .child(*label),
+            );
+        }
+        track
+    };
+
+    let make_num_pills = |id_prefix: &'static str,
+                          opts: &[(u64, &'static str)],
+                          current: u64,
+                          on_pick: fn(&mut Workspace, u64)| {
+        let mut track = pill_track(palette);
+        for (idx, (val, label)) in opts.iter().enumerate() {
+            let active = current == *val;
+            let this_p = this.clone();
+            let v = *val;
+            track = track.child(
+                div()
+                    .id((id_prefix, idx))
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded_md()
+                    .bg(if active {
+                        palette.card_solid_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        palette.accent_indigo
+                    } else {
+                        palette.text_secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = this_p.update(cx, |w, cx| {
+                            on_pick(w, v);
+                            w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                            cx.notify();
+                        });
+                    })
+                    .child(*label),
+            );
+        }
+        track
+    };
+
+    let this_as_tog = this.clone();
+    let this_fb_tog = this.clone();
+    let this_open_order = this.clone();
+    let this_ref_tog = this.clone();
+
+    v_flex()
+        .id("accounts-autorelay-scroll")
+        .size_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap(px(14.))
+        .pr(px(4.))
+        .pb(px(16.))
+        // 卡片 1：低余量自动接力
+        .child(
+            section_card(palette)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(section_title(CatalogIcon::Zap, "低余量自动接力", palette))
+                        .child(
+                            div()
+                                .id("ar-enable-toggle")
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_as_tog.update(cx, |w, cx| {
+                                        w.settings.auto_switch_enabled =
+                                            !w.settings.auto_switch_enabled;
+                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                                        cx.notify();
+                                    });
+                                })
+                                .child(toggle_switch(as_enabled, palette)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("执行模式"),
+                        )
+                        .child(make_pills(
+                            "ar-mode",
+                            &[("prompt", "半自动提醒"), ("auto", "全自动切换")],
+                            if is_auto { "auto" } else { "prompt" },
+                            |w, v| w.settings.auto_switch_mode = v,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("触发阈值"),
+                        )
+                        .child(make_num_pills(
+                            "ar-trig",
+                            &[
+                                (5, "5%"),
+                                (10, "10%"),
+                                (15, "15%"),
+                                (20, "20%"),
+                                (30, "30%"),
+                            ],
+                            trigger_pct.max(0) as u64,
+                            |w, v| w.settings.auto_switch_trigger_pct = v as i32,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("监控分组"),
+                        )
+                        .child(make_pills(
+                            "ar-grp",
+                            &[
+                                ("any", "任意组"),
+                                ("gemini", "Gemini"),
+                                ("claude", "Claude"),
+                                ("both", "双组耗尽"),
+                            ],
+                            &group_val,
+                            |w, v| w.settings.auto_switch_quota_group = v,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("空闲缓冲"),
+                        )
+                        .child(make_num_pills(
+                            "ar-grace",
+                            &[(3, "3s"), (5, "5s"), (10, "10s"), (15, "15s")],
+                            idle_grace,
+                            |w, v| w.settings.auto_switch_idle_grace_secs = v,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("换号冷却"),
+                        )
+                        .child(make_num_pills(
+                            "ar-cd",
+                            &[(60, "1 分"), (180, "3 分"), (300, "5 分"), (600, "10 分")],
+                            cd_secs,
+                            |w, v| w.settings.auto_switch_cooldown_secs = v,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("队列耗尽自动候补"),
+                        )
+                        .child(
+                            div()
+                                .id("ar-fallback-toggle")
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_fb_tog.update(cx, |w, cx| {
+                                        w.settings.auto_switch_fallback_pool =
+                                            !w.settings.auto_switch_fallback_pool;
+                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                                        cx.notify();
+                                    });
+                                })
+                                .child(toggle_switch(fallback_pool, palette)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(palette.divider)
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_secondary)
+                                        .child("接力顺位"),
+                                )
+                                .child(order_chain),
+                        )
+                        .child(
+                            div()
+                                .id("ar-edit-order-btn")
+                                .flex_shrink_0()
+                                .px(px(10.))
+                                .py(px(4.5))
+                                .rounded_lg()
+                                .bg(palette.indigo_tint)
+                                .border_1()
+                                .border_color(palette.accent_indigo.opacity(0.38))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.accent_indigo)
+                                .on_click(move |_, window, cx| {
+                                    let _ = this_open_order.update(cx, |w, cx| {
+                                        w.open_relay_order_modal(window, cx);
+                                    });
+                                })
+                                .child("编排顺位"),
+                        ),
+                ),
+        )
+        // 卡片 2：定时状态巡检
+        .child(
+            section_card(palette)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(section_title(CatalogIcon::RefreshCw, "定时状态巡检", palette))
+                        .child(
+                            div()
+                                .id("ar-ref-toggle")
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_ref_tog.update(cx, |w, cx| {
+                                        w.settings.quota_auto_refresh_enabled =
+                                            !w.settings.quota_auto_refresh_enabled;
+                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                                        cx.notify();
+                                    });
+                                })
+                                .child(toggle_switch(auto_ref_enabled, palette)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("巡检周期"),
+                        )
+                        .child(make_num_pills(
+                            "ar-ref-int",
+                            &[
+                                (60, "1 小时"),
+                                (120, "2 小时"),
+                                (180, "3 小时"),
+                                (360, "6 小时"),
+                            ],
+                            ref_mins,
+                            |w, v| w.settings.quota_auto_refresh_interval_mins = v,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("巡检范围"),
+                        )
+                        .child(make_pills(
+                            "ar-ref-scope",
+                            &[
+                                ("non_banned", "全部非封禁"),
+                                ("healthy", "仅健康"),
+                                ("paid", "仅付费"),
+                            ],
+                            &ref_scope,
+                            |w, v| w.settings.quota_auto_refresh_scope = v,
+                        )),
+                ),
+        )
 }

@@ -1,3 +1,6 @@
+pub mod acp_config;
+pub mod acp_profile;
+pub mod acp_router;
 pub mod autostart;
 pub mod autoswitch;
 pub mod browser;
@@ -6,6 +9,7 @@ pub mod cli_shims;
 pub mod cli_statusline;
 pub mod discovery;
 pub mod fingerprint;
+pub mod ide_scope_bridge;
 pub mod ide_ui;
 pub mod importer;
 pub mod keyring_win;

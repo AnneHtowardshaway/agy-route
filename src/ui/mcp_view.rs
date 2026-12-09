@@ -1,19 +1,20 @@
-//! 独立一级页面「MCP」：
-//! - 安全护栏：额度保护止损线（达到设定百分比自动停止派发）+ 全局只读锁；
-//! - 账号暴露选择：全部健康账号 / 仅勾选白名单，支持一键同步编排主力号；
-//! - 统一接入配置：Antigravity / Claude Code / Codex CLI 一键写入 + 通用 JSON / Codex TOML /「复制给 AI 自动配置」提示词。
+//! 「协议接入 → MCP」子页（与 ACP 保持完全一致的极简 3 卡片无废话设计）：
+//! 1. MCP 服务：复用「账号」页健康顺位预览（可直达编排），旧白名单配置提供一键切回统一编排；
+//! 2. 安全护栏：额度止损线（与 ACP 档位一致）+ 允许写入模式开关；
+//! 3. 客户端接入：Antigravity / Claude Code / OpenAI Codex 一键写入（保留旧版 agy-switch 升级态）+ 底部片段预览。
 
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::core::mcp_runner::{account_min_effective_quota_pct, is_account_exposed_to_mcp};
+use crate::core::mcp_runner::account_min_effective_quota_pct;
+use crate::core::models::AccountRecord;
 use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
-use crate::ui::widgets::{status_dot, tier_badge, toggle_switch};
-use crate::ui::workspace::{ToastKind, Workspace};
+use crate::ui::widgets::{pill_track, section_card, section_title, status_dot, toggle_switch};
+use crate::ui::workspace::{NavTab, ToastKind, Workspace};
 
 pub fn render(
     ws: &Workspace,
@@ -22,99 +23,312 @@ pub fn render(
 ) -> impl IntoElement {
     let now = chrono::Utc::now().timestamp();
     let floor_pct = ws.settings.mcp_quota_floor_pct.clamp(0, 80);
-    let is_selected_mode = ws.settings.mcp_expose_mode.eq_ignore_ascii_case("selected");
+    let allow_write = ws.settings.mcp_allow_write_mode;
+    let is_legacy_whitelist = ws.settings.mcp_expose_mode.eq_ignore_ascii_case("selected");
 
-    let card_shell = || {
-        v_flex()
-            .w_full()
-            .p(px(16.))
-            .gap(px(12.))
-            .rounded_2xl()
-            .bg(palette.card_bg)
-            .border_1()
-            .border_color(palette.border)
-            .shadow(palette.card_shadow(false))
-    };
-
-    let section_header = |icon: CatalogIcon, title: &'static str| {
-        h_flex()
-            .items_center()
-            .gap(px(7.))
-            .child(lucide_icon(icon, 14., palette.accent_indigo))
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(palette.text_primary)
-                    .child(title),
-            )
-    };
-
-    // 1. 统计健康账号与当前暴露/受保护数量
-    let mut healthy_accounts: Vec<&crate::core::models::AccountRecord> = ws
+    // 1. 严格复用「账号」页全局健康状态与 auto_switch_order 顺位
+    let mut healthy_accounts: Vec<&AccountRecord> = ws
         .accounts
         .iter()
         .filter(|a| ws.is_account_healthy(a))
         .collect();
-    // 排序：编排顺位靠前 -> 已在白名单 -> ULTRA > PRO > FREE -> 邮箱
     healthy_accounts.sort_by(|a, b| {
-        let key = |acc: &crate::core::models::AccountRecord| {
+        let key = |acc: &AccountRecord| {
             let qpos = ws
                 .settings
                 .auto_switch_order
                 .iter()
                 .position(|id| id == &acc.id)
                 .unwrap_or(usize::MAX);
-            let allowed = ws.settings.mcp_allowed_accounts.iter().any(|id| id == &acc.id);
             let tier_r: u8 = match acc.tier_label() {
                 "ULTRA" => 0,
                 "PRO" => 1,
                 "FREE" => 2,
                 _ => 3,
             };
-            (qpos, !allowed, tier_r, acc.email.to_ascii_lowercase())
+            (qpos, tier_r, acc.email.to_ascii_lowercase())
         };
         key(a).cmp(&key(b))
     });
 
     let total_healthy = healthy_accounts.len();
-    let exposed_count = healthy_accounts
-        .iter()
-        .filter(|a| is_account_exposed_to_mcp(a, &ws.settings))
-        .count();
-    let protected_count = healthy_accounts
+    let exposed_accounts: Vec<&AccountRecord> = if is_legacy_whitelist {
+        healthy_accounts
+            .iter()
+            .copied()
+            .filter(|a| ws.settings.mcp_allowed_accounts.iter().any(|id| id == &a.id))
+            .collect()
+    } else {
+        healthy_accounts.clone()
+    };
+    let exposed_count = exposed_accounts.len();
+    let protected_count = exposed_accounts
         .iter()
         .filter(|a| {
-            is_account_exposed_to_mcp(a, &ws.settings)
-                && floor_pct > 0
+            floor_pct > 0
                 && account_min_effective_quota_pct(a, now).is_some_and(|p| p <= floor_pct)
         })
         .count();
 
-    // 2. 顶部快捷复制按钮
-    let this_copy_ai = this.clone();
-    let this_copy_json = this.clone();
-    let this_copy_toml = this.clone();
-    let ai_prompt = ws.mcp_config.ai_setup_prompt.clone();
-    let json_snip = ws.mcp_config.snippet_json.clone();
-    let toml_snip = ws.mcp_config.codex_toml_snippet.clone();
+    let order_expanded = ws.mcp_order_expanded;
 
-    // 3. 额度保护止损线分段胶囊
+    // 2. 当前首选账号（与 ACP 视觉完全一致：仅突出显示当前号 + 完整顺序展开 + 跳转编排）
+    let current_pick: Option<(usize, &AccountRecord, Option<i32>, bool)> = exposed_accounts
+        .iter()
+        .enumerate()
+        .map(|(idx, acc)| {
+            let min_pct = account_min_effective_quota_pct(acc, now);
+            let below_floor = floor_pct > 0 && min_pct.is_some_and(|p| p <= floor_pct);
+            (idx, *acc, min_pct, below_floor)
+        })
+        .find(|(_, _, _, below)| !*below)
+        .or_else(|| {
+            exposed_accounts.first().map(|acc| {
+                let min_pct = account_min_effective_quota_pct(acc, now);
+                let below_floor = floor_pct > 0 && min_pct.is_some_and(|p| p <= floor_pct);
+                (0, *acc, min_pct, below_floor)
+            })
+        });
+
+    let current_pick_idx = current_pick.map(|(i, _, _, _)| i);
+    let current_account_view = if let Some((idx, acc, min_pct, below_floor)) = current_pick {
+        let display_name = if acc.cli_alias.trim().is_empty() {
+            acc.email.clone()
+        } else {
+            format!("{} · {}", acc.cli_alias.trim(), acc.email)
+        };
+        let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(3.5))
+                    .rounded_lg()
+                    .bg(if below_floor {
+                        palette.warn_tint
+                    } else {
+                        palette.subtle_bg
+                    })
+                    .border_1()
+                    .border_color(if below_floor {
+                        palette.status_warn.opacity(0.45)
+                    } else {
+                        palette.border
+                    })
+                    .child(status_dot(
+                        if below_floor {
+                            palette.status_warn
+                        } else {
+                            palette.status_ok
+                        },
+                        !below_floor,
+                        6.,
+                    ))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_muted)
+                            .child(format!("#{}", idx + 1)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(display_name),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if below_floor {
+                                palette.status_warn
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(pct_label),
+                    ),
+            )
+            .when(exposed_count > 1, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(palette.text_muted)
+                        .child(format!("共 {exposed_count} 号")),
+                )
+            })
+    } else {
+        h_flex().flex_1().min_w_0().items_center().child(
+            div()
+                .text_size(px(11.5))
+                .text_color(palette.text_muted)
+                .child("暂无可用健康账号"),
+        )
+    };
+
+    let mut full_order_list = v_flex()
+        .id("mcp-full-order-scroll")
+        .w_full()
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        .gap(px(4.))
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(palette.divider);
+    if order_expanded {
+        for (idx, acc) in exposed_accounts.iter().enumerate() {
+            let min_pct = account_min_effective_quota_pct(acc, now);
+            let below_floor = floor_pct > 0 && min_pct.is_some_and(|p| p <= floor_pct);
+            let is_current = current_pick_idx == Some(idx);
+            let pct_label = min_pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
+            let label = if acc.cli_alias.trim().is_empty() {
+                acc.email.clone()
+            } else {
+                format!("{} · {}", acc.cli_alias.trim(), acc.email)
+            };
+            full_order_list = full_order_list.child(
+                h_flex()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(5.5))
+                    .rounded_lg()
+                    .bg(if is_current {
+                        palette.card_solid_bg
+                    } else {
+                        palette.subtle_bg
+                    })
+                    .border_1()
+                    .border_color(if is_current {
+                        palette.border_strong
+                    } else {
+                        palette.border
+                    })
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(status_dot(
+                                if below_floor {
+                                    palette.status_warn
+                                } else if is_current {
+                                    palette.status_ok
+                                } else {
+                                    palette.text_faint
+                                },
+                                is_current && !below_floor,
+                                5.5,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_muted)
+                                    .child(format!("#{}", idx + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .font_weight(if is_current {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(palette.text_primary)
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(is_current, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.5))
+                                        .rounded_md()
+                                        .bg(palette.ok_tint)
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.status_ok)
+                                        .child("当前"),
+                                )
+                            })
+                            .when(below_floor, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.5))
+                                        .rounded_md()
+                                        .bg(palette.warn_tint)
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.status_warn)
+                                        .child("触达止损"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .px(px(5.5))
+                                    .py(px(1.5))
+                                    .rounded_md()
+                                    .bg(palette.subtle_bg)
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_muted)
+                                    .child(acc.tier_label().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(34.))
+                                    .text_right()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if below_floor {
+                                        palette.status_warn
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .child(pct_label),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    // 3. 额度止损线分段胶囊（与 ACP 档位与样式完全统一）
     let floor_opts: &[(i32, &str)] = &[
         (0, "关闭"),
-        (10, "≤ 10%"),
-        (15, "≤ 15%"),
-        (20, "≤ 20%"),
-        (30, "≤ 30%"),
-        (40, "≤ 40%"),
+        (10, "10%"),
+        (15, "15%"),
+        (20, "20%"),
+        (30, "30%"),
     ];
-    let mut floor_pills = h_flex()
-        .p(px(3.))
-        .rounded_lg()
-        .bg(palette.subtle_bg)
-        .border_1()
-        .border_color(palette.border)
-        .gap(px(2.));
+    let mut floor_pills = pill_track(palette);
     for (idx, (val, label)) in floor_opts.iter().enumerate() {
         let active = floor_pct == *val;
         let this_f = this.clone();
@@ -130,23 +344,24 @@ pub fn render(
                 } else {
                     Hsla::transparent_black()
                 })
-                .when(active, |el| el.shadow(palette.button_shadow()))
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
-                    FontWeight::MEDIUM
+                    FontWeight::NORMAL
                 })
                 .text_color(if active {
-                    palette.text_primary
+                    palette.accent_indigo
                 } else {
-                    palette.text_muted
+                    palette.text_secondary
                 })
                 .on_click(move |_, _, cx| {
                     let _ = this_f.update(cx, |w, cx| {
-                        w.settings.mcp_quota_floor_pct = next_v;
-                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                        let mut next = w.settings.clone();
+                        next.mcp_quota_floor_pct = next_v;
+                        w.settings = next.clone();
+                        w.send_cmd(BackendCmd::SaveSettings(next));
                         cx.notify();
                     });
                 })
@@ -154,424 +369,64 @@ pub fn render(
         );
     }
 
-    // 4. 暴露模式分段胶囊（全部健康号 | 仅勾选白名单）
-    let mode_opts = [("all", "全部健康号"), ("selected", "仅勾选白名单")];
-    let mut expose_mode_pills = h_flex()
-        .p(px(3.))
-        .rounded_lg()
-        .bg(palette.subtle_bg)
-        .border_1()
-        .border_color(palette.border)
-        .gap(px(2.));
-    for (idx, (val, label)) in mode_opts.iter().enumerate() {
-        let active = ws.settings.mcp_expose_mode.eq_ignore_ascii_case(val);
-        let this_m = this.clone();
-        let next_m = (*val).to_string();
-        expose_mode_pills = expose_mode_pills.child(
-            div()
-                .id(("mcp-expose-mode", idx))
-                .px(px(9.))
-                .py(px(4.))
-                .rounded_md()
-                .bg(if active {
-                    palette.card_solid_bg
-                } else {
-                    Hsla::transparent_black()
-                })
-                .when(active, |el| el.shadow(palette.button_shadow()))
-                .cursor_pointer()
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    palette.text_primary
-                } else {
-                    palette.text_muted
-                })
-                .on_click(move |_, _, cx| {
-                    let m = next_m.clone();
-                    let _ = this_m.update(cx, |w, cx| {
-                        w.settings.mcp_expose_mode = m;
-                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                        cx.notify();
-                    });
-                })
-                .child(*label),
-        );
-    }
-
-    // 5. 账号暴露选择网格（2 列紧凑卡片，点击即勾选/取消）
-    let mut account_grid = v_flex().w_full().gap(px(8.));
-    if healthy_accounts.is_empty() {
-        account_grid = account_grid.child(
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(14.))
-                .rounded_xl()
-                .bg(palette.muted_surface_bg)
-                .border_1()
-                .border_dashed()
-                .border_color(palette.border)
-                .text_size(px(12.))
-                .text_color(palette.text_muted)
-                .child("当前暂无可用健康账号（需启用、已绑未送中出口且非封禁/待验证）。"),
-        );
-    } else {
-        for chunk in healthy_accounts.chunks(2) {
-            let mut row = h_flex().w_full().gap(px(8.)).items_stretch();
-            for acc in chunk {
-                let checked = is_account_exposed_to_mcp(acc, &ws.settings);
-                let min_pct = account_min_effective_quota_pct(acc, now);
-                let hit_floor = floor_pct > 0 && min_pct.is_some_and(|p| p <= floor_pct);
-                let proxy = ws.proxy_for(acc.bound_proxy_id.as_deref());
-                let proxy_label = proxy
-                    .map(|p| format!("{} · :{}", p.name, p.effective_port()))
-                    .unwrap_or_else(|| "未绑出口".into());
-                let qpos = ws
-                    .settings
-                    .auto_switch_order
-                    .iter()
-                    .position(|id| id == &acc.id)
-                    .map(|i| i + 1);
-                let alias_clean = acc.cli_alias.trim().to_string();
-                let aid_toggle = acc.id.clone();
-                let this_toggle = this.clone();
-
-                row = row.child(
-                    h_flex()
-                        .id(SharedString::from(format!("mcp-acc-pick-{}", acc.id)))
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(11.))
-                        .py(px(9.))
-                        .gap(px(10.))
-                        .rounded_xl()
-                        .bg(if checked {
-                            if hit_floor {
-                                palette.warn_tint
-                            } else {
-                                palette.indigo_tint
-                            }
-                        } else {
-                            palette.card_solid_bg
-                        })
-                        .border_1()
-                        .border_color(if checked {
-                            if hit_floor {
-                                palette.status_warn.opacity(0.6)
-                            } else {
-                                palette.accent_indigo.opacity(0.55)
-                            }
-                        } else {
-                            palette.border
-                        })
-                        .items_center()
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(palette.accent_indigo))
-                        .on_click(move |_, _, cx| {
-                            let id = aid_toggle.clone();
-                            let _ = this_toggle.update(cx, |w, cx| {
-                                // 若原本处于「全部健康号」模式，点击单号自动切到白名单模式并从当前健康集剔除该号
-                                if !w.settings.mcp_expose_mode.eq_ignore_ascii_case("selected") {
-                                    let all_healthy_ids: Vec<String> = w
-                                        .accounts
-                                        .iter()
-                                        .filter(|a| w.is_account_healthy(a) && a.id != id)
-                                        .map(|a| a.id.clone())
-                                        .collect();
-                                    w.settings.mcp_expose_mode = "selected".into();
-                                    w.settings.mcp_allowed_accounts = all_healthy_ids;
-                                } else if let Some(pos) = w
-                                    .settings
-                                    .mcp_allowed_accounts
-                                    .iter()
-                                    .position(|x| x == &id)
-                                {
-                                    w.settings.mcp_allowed_accounts.remove(pos);
-                                } else {
-                                    w.settings.mcp_allowed_accounts.push(id);
-                                }
-                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                cx.notify();
-                            });
-                        })
-                        // 左侧勾选圆框
-                        .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .w(px(22.))
-                                .h(px(22.))
-                                .rounded_full()
-                                .bg(if checked {
-                                    if hit_floor {
-                                        palette.status_warn
-                                    } else {
-                                        palette.accent_indigo
-                                    }
-                                } else {
-                                    palette.subtle_bg
-                                })
-                                .border_1()
-                                .border_color(if checked {
-                                    if hit_floor {
-                                        palette.status_warn
-                                    } else {
-                                        palette.accent_indigo
-                                    }
-                                } else {
-                                    palette.border_strong
-                                })
-                                .items_center()
-                                .justify_center()
-                                .child(if checked {
-                                    lucide_icon(CatalogIcon::Check, 12.5, palette.primary_fg)
-                                        .into_any_element()
-                                } else {
-                                    div().into_any_element()
-                                }),
-                        )
-                        // 右侧账号信息
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .gap(px(3.))
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child(acc.email.clone()),
-                                        )
-                                        .when_some(qpos, |el, p| {
-                                            el.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(5.))
-                                                    .py(px(1.))
-                                                    .rounded_sm()
-                                                    .bg(palette.card_solid_bg)
-                                                    .border_1()
-                                                    .border_color(palette.accent_indigo.opacity(0.35))
-                                                    .text_size(px(10.))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(palette.accent_indigo)
-                                                    .child(format!("#{p}")),
-                                            )
-                                        })
-                                        .when(!alias_clean.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(5.))
-                                                    .py(px(1.))
-                                                    .rounded_sm()
-                                                    .bg(palette.primary_bg)
-                                                    .text_size(px(10.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(palette.primary_fg)
-                                                    .child(alias_clean),
-                                            )
-                                        })
-                                        .child(tier_badge(acc.tier_label(), palette)),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(11.))
-                                                .text_color(palette.text_muted)
-                                                .child(proxy_label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(10.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(if hit_floor {
-                                                    palette.status_warn
-                                                } else {
-                                                    palette.status_ok
-                                                })
-                                                .child(match (min_pct, hit_floor) {
-                                                    (Some(p), true) => {
-                                                        format!("余 {p}% · 已保护停派")
-                                                    }
-                                                    (Some(p), false) => format!("最低余 {p}%"),
-                                                    (None, _) => "待刷额度".to_string(),
-                                                }),
-                                        ),
-                                ),
-                        ),
-                );
-            }
-            if chunk.len() == 1 {
-                row = row.child(div().flex_1());
-            }
-            account_grid = account_grid.child(row);
-        }
-    }
-
-    // 6. 统一接入配置预览切换（通用 JSON | Codex TOML | 发给 AI 自动配置）
-    let preview_tabs = [
-        (0usize, "通用 JSON（Antigravity / CC / Cursor）"),
-        (1usize, "Codex TOML（~/.codex/config.toml）"),
-        (2usize, "发给 AI 一键配置提示词"),
-    ];
-    let mut preview_pills = h_flex()
-        .p(px(3.))
-        .rounded_lg()
-        .bg(palette.subtle_bg)
-        .border_1()
-        .border_color(palette.border)
-        .gap(px(2.));
-    for (idx, label) in preview_tabs {
-        let active = ws.mcp_snippet_tab == idx;
-        let this_tab = this.clone();
-        preview_pills = preview_pills.child(
-            div()
-                .id(("mcp-snippet-tab", idx))
-                .px(px(9.))
-                .py(px(4.))
-                .rounded_md()
-                .bg(if active {
-                    palette.card_solid_bg
-                } else {
-                    Hsla::transparent_black()
-                })
-                .when(active, |el| el.shadow(palette.button_shadow()))
-                .cursor_pointer()
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    palette.text_primary
-                } else {
-                    palette.text_muted
-                })
-                .on_click(move |_, _, cx| {
-                    let _ = this_tab.update(cx, |w, cx| {
-                        w.mcp_snippet_tab = idx;
-                        cx.notify();
-                    });
-                })
-                .child(label),
-        );
-    }
-
-    let active_preview_text = match ws.mcp_snippet_tab {
-        1 => ws.mcp_config.codex_toml_snippet.clone(),
-        2 => ws.mcp_config.ai_setup_prompt.clone(),
-        _ => ws.mcp_config.snippet_json.clone(),
-    };
-    let active_preview_copy = active_preview_text.clone();
-    let this_copy_active = this.clone();
-    let active_preview_copy_label = match ws.mcp_snippet_tab {
-        1 => "复制 Codex TOML",
-        2 => "复制 AI 配置提示词",
-        _ => "复制通用 JSON",
-    };
-
-    // 工具徽章
-    let mcp_tools = [
-        ("agy_list_accounts", "查看可用账号"),
-        ("agy_run", "同步派发"),
-        ("agy_spawn", "并发异步拉起"),
-        ("agy_status", "查任务状态"),
-        ("agy_wait", "等任务汇总"),
-        ("agy_kill", "终止任务"),
-    ];
-    let mut tool_chips = h_flex().w_full().flex_wrap().gap(px(6.));
-    for (name, desc) in mcp_tools {
-        tool_chips = tool_chips.child(
-            h_flex()
-                .items_center()
-                .gap(px(5.))
-                .px(px(8.))
-                .py(px(3.5))
-                .rounded_lg()
-                .bg(palette.muted_surface_bg)
-                .border_1()
-                .border_color(palette.border)
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.accent_indigo)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(palette.text_muted)
-                        .child(desc),
-                ),
-        );
-    }
-
-    // 客户端一键接入行构造器
+    // 4. 客户端接入行（保留旧版 agy-switch 橙色一键升级态）
     let client_row = |id_prefix: &'static str,
                       target_key: &'static str,
                       title: &'static str,
                       path_str: String,
-                      installed: bool| {
+                      installed: bool,
+                      command: Option<String>| {
         let this_in = this.clone();
         let this_rm = this.clone();
+        let legacy_upgrade = !installed && command.is_some();
+        let subtitle = if legacy_upgrade {
+            format!("{}  ·  {}", path_str, command.unwrap_or_default())
+        } else {
+            path_str
+        };
         h_flex()
             .w_full()
             .px(px(12.))
             .py(px(9.))
             .rounded_xl()
-            .bg(palette.muted_surface_bg)
+            .bg(if legacy_upgrade {
+                palette.warn_tint
+            } else {
+                palette.subtle_bg
+            })
             .border_1()
             .border_color(if installed {
                 palette.status_ok.opacity(0.35)
+            } else if legacy_upgrade {
+                palette.status_warn.opacity(0.55)
             } else {
                 palette.border
             })
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
-                v_flex()
+                h_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(2.))
+                    .items_center()
+                    .gap(px(9.))
+                    .child(status_dot(
+                        if installed {
+                            palette.status_ok
+                        } else if legacy_upgrade {
+                            palette.status_warn
+                        } else {
+                            palette.text_faint
+                        },
+                        installed || legacy_upgrade,
+                        7.,
+                    ))
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(status_dot(
-                                if installed {
-                                    palette.status_ok
-                                } else {
-                                    palette.text_faint
-                                },
-                                installed,
-                                7.,
-                            ))
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(1.5))
                             .child(
                                 div()
                                     .text_size(px(12.))
@@ -579,37 +434,56 @@ pub fn render(
                                     .text_color(palette.text_primary)
                                     .child(if installed {
                                         format!("{title} · 已接入")
+                                    } else if legacy_upgrade {
+                                        format!("{title} · 检测到旧版 agy-switch")
                                     } else {
-                                        format!("{title} · 未接入")
+                                        title.to_string()
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(if legacy_upgrade {
+                                        palette.status_warn
+                                    } else {
+                                        palette.text_muted
+                                    })
+                                    .truncate()
+                                    .child(subtitle),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(palette.text_muted)
-                            .truncate()
-                            .child(path_str),
                     ),
             )
             .child(
                 h_flex()
                     .flex_shrink_0()
+                    .items_center()
                     .gap(px(6.))
                     .child(
                         div()
                             .id(SharedString::from(format!("mcp-install-{id_prefix}")))
                             .px(px(10.))
-                            .py(px(5.5))
+                            .py(px(5.))
                             .rounded_lg()
-                            .bg(palette.indigo_tint)
+                            .bg(if legacy_upgrade {
+                                palette.status_warn.opacity(0.16)
+                            } else {
+                                palette.indigo_tint
+                            })
                             .border_1()
-                            .border_color(palette.accent_indigo.opacity(0.38))
+                            .border_color(if legacy_upgrade {
+                                palette.status_warn.opacity(0.55)
+                            } else {
+                                palette.accent_indigo.opacity(0.38)
+                            })
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.88))
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.accent_indigo)
+                            .text_color(if legacy_upgrade {
+                                palette.status_warn
+                            } else {
+                                palette.accent_indigo
+                            })
                             .on_click(move |_, _, cx| {
                                 let _ = this_in.update(cx, |w, _| {
                                     w.send_cmd(BackendCmd::InstallMcpClient(
@@ -617,14 +491,20 @@ pub fn render(
                                     ));
                                 });
                             })
-                            .child(if installed { "更新路径" } else { "一键写入" }),
+                            .child(if installed {
+                                "更新"
+                            } else if legacy_upgrade {
+                                "一键升级"
+                            } else {
+                                "写入"
+                            }),
                     )
                     .when(installed, |el| {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("mcp-remove-{id_prefix}")))
                                 .px(px(9.))
-                                .py(px(5.5))
+                                .py(px(5.))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
@@ -646,10 +526,57 @@ pub fn render(
             )
     };
 
+    // 5. 底部配置片段 Tab（唯一复制入口，彻底移除页头 3 个重复复制按钮）
+    let snippet_tabs = [
+        ("通用 JSON", ws.mcp_config.snippet_json.clone()),
+        ("Codex TOML", ws.mcp_config.codex_toml_snippet.clone()),
+        ("AI 配置词", ws.mcp_config.ai_setup_prompt.clone()),
+    ];
+    let active_snip_idx = ws.mcp_snippet_tab.min(snippet_tabs.len() - 1);
+    let active_snip_text = snippet_tabs[active_snip_idx].1.clone();
+    let this_copy_snip = this.clone();
+
+    let mut snip_tab_bar = h_flex().flex_wrap().items_center().gap(px(4.));
+    for (idx, (label, _)) in snippet_tabs.iter().enumerate() {
+        let active = idx == active_snip_idx;
+        let this_t = this.clone();
+        snip_tab_bar = snip_tab_bar.child(
+            div()
+                .id(("mcp-snip-tab", idx))
+                .px(px(9.))
+                .py(px(4.))
+                .rounded_lg()
+                .bg(if active {
+                    palette.indigo_tint
+                } else {
+                    palette.subtle_bg
+                })
+                .cursor_pointer()
+                .text_size(px(11.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    palette.accent_indigo
+                } else {
+                    palette.text_secondary
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_t.update(cx, |w, cx| {
+                        w.mcp_snippet_tab = idx;
+                        cx.notify();
+                    });
+                })
+                .child(*label),
+        );
+    }
+
+    let this_toggle_order = this.clone();
+    let this_go_accounts = this.clone();
+    let this_reset_all = this.clone();
     let this_write_toggle = this.clone();
-    let this_pick_queue = this.clone();
-    let this_pick_all = this.clone();
-    let this_pick_clear = this.clone();
 
     v_flex()
         .id("mcp-page-scroll")
@@ -659,7 +586,7 @@ pub fn render(
         .gap(px(14.))
         .pr(px(4.))
         .pb(px(16.))
-        // 页头
+        // 页头：标题 + 极简状态
         .child(
             h_flex()
                 .w_full()
@@ -675,7 +602,7 @@ pub fn render(
                                 .text_size(px(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
-                                .child("MCP Server"),
+                                .child("MCP"),
                         )
                         .child(
                             div()
@@ -686,14 +613,7 @@ pub fn render(
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.accent_indigo)
-                                .child(format!(
-                                    "已暴露 {exposed_count}/{total_healthy} 个健康号{}",
-                                    if floor_pct > 0 {
-                                        format!(" · 保护线 ≤{floor_pct}%")
-                                    } else {
-                                        " · 保护线关闭".to_string()
-                                    }
-                                )),
+                                .child(format!("{exposed_count}/{total_healthy} 可用")),
                         )
                         .when(protected_count > 0, |el| {
                             el.child(
@@ -705,427 +625,283 @@ pub fn render(
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.status_warn)
-                                    .child(format!("{protected_count} 个已触发额度保护停派")),
+                                    .child(format!("{protected_count} 触发止损")),
                             )
                         }),
-                )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            h_flex()
-                                .id("mcp-hdr-copy-json")
-                                .items_center()
-                                .gap(px(5.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .rounded_xl()
-                                .bg(palette.card_solid_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_secondary)
-                                .on_click(move |_, _, cx| {
-                                    let s = json_snip.clone();
-                                    let _ = this_copy_json.update(cx, |w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                                        w.set_toast(ToastKind::Ok, "已复制通用 MCP JSON 配置");
-                                        cx.notify();
-                                    });
-                                })
-                                .child(lucide_icon(CatalogIcon::Copy, 12., palette.text_muted))
-                                .child("复制 JSON"),
-                        )
-                        .child(
-                            h_flex()
-                                .id("mcp-hdr-copy-toml")
-                                .items_center()
-                                .gap(px(5.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .rounded_xl()
-                                .bg(palette.card_solid_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_secondary)
-                                .on_click(move |_, _, cx| {
-                                    let s = toml_snip.clone();
-                                    let _ = this_copy_toml.update(cx, |w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                                        w.set_toast(ToastKind::Ok, "已复制 Codex TOML 配置");
-                                        cx.notify();
-                                    });
-                                })
-                                .child(lucide_icon(CatalogIcon::Terminal, 12., palette.text_muted))
-                                .child("复制 Codex"),
-                        )
-                        .child(
-                            h_flex()
-                                .id("mcp-hdr-copy-ai-prompt")
-                                .items_center()
-                                .gap(px(5.))
-                                .px(px(12.))
-                                .py(px(6.5))
-                                .rounded_xl()
-                                .bg(palette.primary_bg)
-                                .shadow(palette.button_shadow())
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.primary_fg)
-                                .on_click(move |_, _, cx| {
-                                    let s = ai_prompt.clone();
-                                    let _ = this_copy_ai.update(cx, |w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                                        w.set_toast(
-                                            ToastKind::Ok,
-                                            "已复制统一接入提示词：直接粘贴发给 Codex / Claude / Cursor 等 AI 即可自动配置",
-                                        );
-                                        cx.notify();
-                                    });
-                                })
-                                .child(lucide_icon(CatalogIcon::Sparkles, 13., palette.primary_fg))
-                                .child("复制给 AI 自动配置"),
-                        ),
                 ),
         )
-        // 卡片 1：安全护栏与额度保护
+        // 卡片 1：MCP 当前账号 + 「完整顺序」展开 + 「跳转编排」
         .child(
-            card_shell()
-                .child(section_header(CatalogIcon::ShieldCheck, "额度保护与安全护栏"))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded_xl()
-                        .bg(palette.muted_surface_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            v_flex()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .child("MCP 额度保护止损线"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(palette.text_muted)
-                                        .child("任一配额桶剩余低于等于此值时自动停止 MCP 派发，保留主力号余量"),
-                                ),
-                        )
-                        .child(floor_pills),
-                )
-                .child(
-                    h_flex()
-                        .id("mcp-toggle-write-mode")
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded_xl()
-                        .bg(palette.muted_surface_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.subtle_bg))
-                        .on_click(move |_, _, cx| {
-                            let _ = this_write_toggle.update(cx, |w, cx| {
-                                w.settings.mcp_allow_write_mode = !w.settings.mcp_allow_write_mode;
-                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            v_flex()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .child("允许 MCP 申请写入/自动执行模式"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(palette.text_muted)
-                                        .child("默认每次派发均走只读 plan；关闭此开关将全局锁死只读，拒绝 accept-edits / auto 请求"),
-                                ),
-                        )
-                        .child(toggle_switch(ws.settings.mcp_allow_write_mode, palette)),
-                )
-                .child(tool_chips),
-        )
-        // 卡片 2：暴露给 MCP 的账号选择
-        .child(
-            card_shell()
+            section_card(palette)
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
                         .gap(px(10.))
-                        .child(section_header(CatalogIcon::Users, "暴露给 MCP 的账号池"))
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(expose_mode_pills)
                                 .child(
                                     div()
-                                        .id("mcp-pick-from-queue")
-                                        .px(px(9.))
-                                        .py(px(4.5))
-                                        .rounded_lg()
-                                        .bg(palette.indigo_tint)
-                                        .border_1()
-                                        .border_color(palette.accent_indigo.opacity(0.35))
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.88))
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.accent_indigo)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_pick_queue.update(cx, |w, cx| {
-                                                let q_ids: Vec<String> = w
-                                                    .settings
-                                                    .auto_switch_order
-                                                    .iter()
-                                                    .filter(|id| {
-                                                        w.accounts.iter().any(|a| {
-                                                            &a.id == *id && w.is_account_healthy(a)
-                                                        })
-                                                    })
-                                                    .cloned()
-                                                    .collect();
-                                                if q_ids.is_empty() {
-                                                    w.set_toast(
-                                                        ToastKind::Err,
-                                                        "当前编排队列为空，请先在「账号 → 编排顺位」中编排主力号",
-                                                    );
-                                                } else {
-                                                    let cnt = q_ids.len();
-                                                    w.settings.mcp_expose_mode = "selected".into();
-                                                    w.settings.mcp_allowed_accounts = q_ids;
-                                                    w.send_cmd(BackendCmd::SaveSettings(
-                                                        w.settings.clone(),
-                                                    ));
-                                                    w.set_toast(
-                                                        ToastKind::Ok,
-                                                        format!(
-                                                            "已同步仅暴露编排队列中的 {cnt} 个主力号给 MCP"
-                                                        ),
-                                                    );
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child("仅选编排主力"),
-                                )
-                                .child(
-                                    div()
-                                        .id("mcp-pick-all")
-                                        .px(px(8.))
-                                        .py(px(4.5))
-                                        .rounded_lg()
-                                        .bg(palette.card_solid_bg)
-                                        .border_1()
-                                        .border_color(palette.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(palette.subtle_bg))
-                                        .text_size(px(11.))
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this_pick_all.update(cx, |w, cx| {
-                                                let all_ids: Vec<String> = w
-                                                    .accounts
-                                                    .iter()
-                                                    .filter(|a| w.is_account_healthy(a))
-                                                    .map(|a| a.id.clone())
-                                                    .collect();
-                                                if all_ids.is_empty() {
-                                                    w.set_toast(
-                                                        crate::ui::workspace::ToastKind::Err,
-                                                        "当前暂无健康可用账号可供勾选",
-                                                    );
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                w.settings.mcp_expose_mode = "selected".into();
-                                                w.settings.mcp_allowed_accounts = all_ids;
-                                                w.send_cmd(BackendCmd::SaveSettings(
-                                                    w.settings.clone(),
-                                                ));
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child("全选"),
+                                        .child("当前账号"),
                                 )
-                                .when(is_selected_mode, |el| {
-                                    let clear_armed = ws.is_confirm_armed("mcp-clear-whitelist");
+                                .child(current_account_view),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(!exposed_accounts.is_empty(), |el| {
                                     el.child(
                                         div()
-                                            .id("mcp-pick-clear")
-                                            .px(px(8.))
-                                            .py(px(4.5))
+                                            .id("mcp-toggle-full-order")
+                                            .px(px(9.))
+                                            .py(px(4.))
                                             .rounded_lg()
-                                            .bg(if clear_armed {
-                                                palette.err_tint
-                                            } else {
+                                            .bg(if order_expanded {
                                                 palette.card_solid_bg
+                                            } else {
+                                                palette.subtle_bg
                                             })
                                             .border_1()
-                                            .border_color(if clear_armed {
-                                                palette.status_err
+                                            .border_color(if order_expanded {
+                                                palette.border_strong
                                             } else {
                                                 palette.border
                                             })
                                             .cursor_pointer()
-                                            .hover(|s| s.border_color(palette.status_err))
+                                            .hover(|s| s.border_color(palette.border_strong))
                                             .text_size(px(11.))
-                                            .text_color(if clear_armed {
-                                                palette.status_err
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if order_expanded {
+                                                palette.text_primary
                                             } else {
-                                                palette.text_muted
+                                                palette.text_secondary
                                             })
                                             .on_click(move |_, _, cx| {
-                                                let _ = this_pick_clear.update(cx, |w, cx| {
-                                                    if w.arm_or_confirm(
-                                                        "mcp-clear-whitelist",
-                                                        "5 秒内再次点击确认清空 MCP 暴露白名单",
-                                                        cx,
-                                                    ) {
-                                                        w.settings.mcp_expose_mode =
-                                                            "selected".into();
-                                                        w.settings.mcp_allowed_accounts.clear();
-                                                        w.send_cmd(BackendCmd::SaveSettings(
-                                                            w.settings.clone(),
-                                                        ));
-                                                        cx.notify();
-                                                    }
+                                                let _ = this_toggle_order.update(cx, |w, cx| {
+                                                    w.mcp_order_expanded = !w.mcp_order_expanded;
+                                                    cx.notify();
                                                 });
                                             })
-                                            .child(if clear_armed { "确认清空?" } else { "清空" }),
+                                            .child(if order_expanded {
+                                                "收起顺序 ▴"
+                                            } else {
+                                                "完整顺序 ▾"
+                                            }),
                                     )
-                                }),
+                                })
+                                .child(
+                                    div()
+                                        .id("mcp-go-accounts")
+                                        .px(px(9.))
+                                        .py(px(4.))
+                                        .rounded_lg()
+                                        .bg(palette.subtle_bg)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(palette.border_strong))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_secondary)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_go_accounts.update(cx, |w, cx| {
+                                                w.switch_tab(NavTab::Accounts, window, cx);
+                                                w.open_relay_order_modal(window, cx);
+                                            });
+                                        })
+                                        .child("跳转编排 →"),
+                                ),
+                        ),
+                )
+                .when(order_expanded && !exposed_accounts.is_empty(), |el| {
+                    el.child(full_order_list)
+                })
+                .when(is_legacy_whitelist, |el| {
+                    el.child(
+                        h_flex()
+                            .w_full()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(palette.divider)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.status_warn)
+                                    .child(format!(
+                                        "当前沿用旧版白名单（仅暴露 {exposed_count} 个号）"
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("mcp-reset-follow-accounts")
+                                    .px(px(9.))
+                                    .py(px(4.))
+                                    .rounded_lg()
+                                    .bg(palette.indigo_tint)
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.accent_indigo)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_reset_all.update(cx, |w, cx| {
+                                            let mut next = w.settings.clone();
+                                            next.mcp_expose_mode = "all".into();
+                                            w.settings = next.clone();
+                                            w.send_cmd(BackendCmd::SaveSettings(next));
+                                            w.set_toast(ToastKind::Ok, "已切换为跟随账号页编排");
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child("切回跟随账号编排"),
+                            ),
+                    )
+                }),
+        )
+        // 卡片 2：安全护栏（极简 2 行平铺，无套娃框与废话说明）
+        .child(
+            section_card(palette)
+                .child(section_title(CatalogIcon::ShieldCheck, "安全护栏", palette))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("额度止损线"),
+                        )
+                        .child(floor_pills),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child("允许写入模式"),
+                        )
+                        .child(
+                            div()
+                                .id("mcp-write-mode-toggle")
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_write_toggle.update(cx, |w, cx| {
+                                        let mut next = w.settings.clone();
+                                        next.mcp_allow_write_mode = !next.mcp_allow_write_mode;
+                                        w.settings = next.clone();
+                                        w.send_cmd(BackendCmd::SaveSettings(next));
+                                        cx.notify();
+                                    });
+                                })
+                                .child(toggle_switch(allow_write, palette)),
+                        ),
+                ),
+        )
+        // 卡片 3：客户端接入
+        .child(
+            section_card(palette)
+                .child(section_title(CatalogIcon::Terminal, "客户端接入", palette))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(client_row(
+                            "ag",
+                            "antigravity",
+                            "Antigravity IDE / CLI",
+                            ws.mcp_config.antigravity_config_path.clone(),
+                            ws.mcp_config.antigravity_installed,
+                            ws.mcp_config.antigravity_command.clone(),
+                        ))
+                        .child(client_row(
+                            "cc",
+                            "claude",
+                            "Claude Code",
+                            ws.mcp_config.claude_config_path.clone(),
+                            ws.mcp_config.claude_installed,
+                            ws.mcp_config.claude_command.clone(),
+                        ))
+                        .child(client_row(
+                            "codex",
+                            "codex",
+                            "OpenAI Codex CLI",
+                            ws.mcp_config.codex_config_path.clone(),
+                            ws.mcp_config.codex_installed,
+                            ws.mcp_config.codex_command.clone(),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(palette.divider)
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(snip_tab_bar)
+                        .child(
+                            h_flex()
+                                .id("mcp-copy-active-snip")
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(5.))
+                                .px(px(10.))
+                                .py(px(4.5))
+                                .rounded_lg()
+                                .bg(palette.card_solid_bg)
+                                .border_1()
+                                .border_color(palette.border)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.subtle_bg))
+                                .text_size(px(11.))
+                                .text_color(palette.text_secondary)
+                                .on_click(move |_, _, cx| {
+                                    let s = active_snip_text.clone();
+                                    let _ = this_copy_snip.update(cx, |w, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(s));
+                                        w.set_toast(ToastKind::Ok, "已复制");
+                                        cx.notify();
+                                    });
+                                })
+                                .child(lucide_icon(CatalogIcon::Copy, 11.5, palette.text_muted))
+                                .child("复制"),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.text_muted)
-                        .child("点击下方任意账号卡片即可精细勾选/取消暴露给 MCP（未勾选的账号将被 MCP 引擎硬拦截，绝不被第三方 Agent 调用）。"),
-                )
-                .child(account_grid),
-        )
-        // 卡片 3：统一接入配置（内置一键写入 + 通用片段 / AI 自动配置）
-        .child(
-            card_shell()
-                .child(section_header(CatalogIcon::Cpu, "统一接入配置（支持任意 MCP 客户端）"))
-                .child(client_row(
-                    "ag",
-                    "antigravity",
-                    "Antigravity IDE / CLI",
-                    ws.mcp_config.antigravity_config_path.clone(),
-                    ws.mcp_config.antigravity_installed,
-                ))
-                .child(client_row(
-                    "cc",
-                    "claude",
-                    "Claude Code",
-                    ws.mcp_config.claude_config_path.clone(),
-                    ws.mcp_config.claude_installed,
-                ))
-                .child(client_row(
-                    "codex",
-                    "codex",
-                    "OpenAI Codex CLI",
-                    ws.mcp_config.codex_config_path.clone(),
-                    ws.mcp_config.codex_installed,
-                ))
-                .child(
-                    v_flex()
                         .w_full()
-                        .pt(px(6.))
-                        .gap(px(8.))
-                        .border_t_1()
-                        .border_color(palette.divider)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(preview_pills)
-                                .child(
-                                    h_flex()
-                                        .id("mcp-copy-active-snippet")
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .px(px(10.))
-                                        .py(px(5.))
-                                        .rounded_lg()
-                                        .bg(palette.indigo_tint)
-                                        .border_1()
-                                        .border_color(palette.accent_indigo.opacity(0.38))
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.88))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.accent_indigo)
-                                        .on_click(move |_, _, cx| {
-                                            let txt = active_preview_copy.clone();
-                                            let _ = this_copy_active.update(cx, |w, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    txt,
-                                                ));
-                                                w.set_toast(
-                                                    ToastKind::Ok,
-                                                    format!("已{active_preview_copy_label}"),
-                                                );
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(lucide_icon(
-                                            CatalogIcon::Copy,
-                                            12.,
-                                            palette.accent_indigo,
-                                        ))
-                                        .child(active_preview_copy_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .p(px(12.))
-                                .rounded_xl()
-                                .bg(palette.muted_surface_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .text_size(px(11.))
-                                .text_color(palette.text_secondary)
-                                .child(active_preview_text),
-                        ),
+                        .p(px(11.))
+                        .rounded_xl()
+                        .bg(palette.subtle_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(11.))
+                        .text_color(palette.text_primary)
+                        .child(snippet_tabs[active_snip_idx].1.clone()),
                 ),
         )
 }

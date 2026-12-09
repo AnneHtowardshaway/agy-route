@@ -52,8 +52,8 @@ pub fn try_run_cli(args: &[String]) -> Option<i32> {
         return Some(crate::core::cli_statusline::run_statusline_from_stdin());
     }
 
-    // 对 stdio 协议子命令（mcp / statusline）跳过 AttachConsole，避免绑定父终端控制台组后被 Ctrl+C 误杀
-    if sub != "mcp" && sub != "statusline" {
+    // 对 stdio 协议子命令（mcp / acp / statusline）跳过 AttachConsole，避免绑定父终端控制台组后被 Ctrl+C 误杀或污染协议流
+    if sub != "mcp" && sub != "acp" && sub != "statusline" {
         attach_parent_console_if_windows();
     }
 
@@ -120,6 +120,9 @@ async fn dispatch_cli(sub: &str, rest: &[String]) -> Result<i32> {
             Ok(0)
         }
         "mcp-config" => cmd_mcp_config(rest),
+        "acp" => cmd_acp(rest).await,
+        "acp-test" => cmd_acp_test(rest).await,
+        "acp-config" => cmd_acp_config(rest),
         "launch-ide" => cmd_launch_ide(rest),
         "ide" => cmd_ide(rest).await,
         "bind" => cmd_bind(rest),
@@ -192,6 +195,9 @@ fn print_help() {
                 ("run-agy [--alias <别名>] [agy参数...]", "供 agyr / agyr-<别名> 调用：自动选路并原地运行 agy"),
                 ("mcp", "启动标准 MCP stdio Server（供多账号并发编排 agy CLI）"),
                 ("mcp-config <status|install|uninstall>", "检测或一键写入/移除 Antigravity / Claude / Codex 配置"),
+                ("acp [--account <auto|active|别名>] [--strategy <sequential|spread>]", "启动标准 2ACP 多账号独立代理聚合路由器（顺位吃满+无缝热切）"),
+                ("acp-test [--account <...>] [--json]", "一键 0 额度端到端握手自检（验证 agy/代理/令牌/模型）"),
+                ("acp-config <status|install|uninstall> [t3code|orca|acpx|zed|all]", "检测或一键接入/移除热门 ACP 客户端配置"),
             ],
         ),
         (
@@ -764,12 +770,46 @@ async fn cmd_run_agy(rest: &[String]) -> Result<i32> {
 
     let store = Store::open_default()?;
     let settings = store.load_settings()?;
+
+    // 当开启 2ACP 且外部客户端（如 Orca）直接经 `agy` shim 调用 `agy acp ...` 时，
+    // 自动将 Google 账号会话转发给 2ACP 多账号聚合路由（透传 `--dangerously-skip-permissions` 等参数）。
+    if !pick_next
+        && settings.acp_enabled
+        && pass_args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("acp"))
+        && !pass_args.iter().skip(1).any(|a| {
+            a == "--help"
+                || a == "-h"
+                || a == "--gemini-dir"
+                || a.starts_with("--gemini-dir=")
+        })
+    {
+        let mut acp_args: Vec<String> = Vec::new();
+        if let Some(ref alias) = requested_alias {
+            acp_args.push("--account".to_string());
+            acp_args.push(alias.clone());
+        }
+        acp_args.extend(pass_args.iter().skip(1).cloned());
+        return cmd_acp(&acp_args).await;
+    }
+
     ensure_daemon_running(settings.control_port)?;
 
     let (active_email, active_inst) =
         crate::core::switcher::detect_active_system_state_with_store(Some(&store), &settings);
 
     let account = if pick_next {
+        // 防跨号串流护栏：`agyr next` 会改写系统全局 Keyring；若此时旧号 Antigravity IDE 仍在运行，
+        // 强行热切会导致旧号 IDE 与新号凭据/出口串流，因此 Fail-Closed 拦截并指引使用安全冷切或独立 2ACP/别名会话。
+        let running_ide = crate::core::process::list_running_desktop_pids(SwitchTarget::Classic);
+        if !running_ide.is_empty() {
+            bail!(
+                "检测到运行中的 Antigravity IDE 进程 (PID {:?})，为防止运行中 IDE 发生跨号串 IP 或 Keyring 冲突，已阻断 `agyr next` 热切。\n\
+                 请先关闭 Antigravity IDE 再执行 `agyr next`，或使用 `agy-route-cli switch <账号> --target classic` 执行受控冷切（独立并发终端请用 `agyr-<别名>` 或 2ACP）",
+                running_ide
+            );
+        }
         let accounts = store.list_accounts()?;
         let proxies = store.list_proxies()?;
         let candidates = crate::core::autoswitch::rank_auto_switch_candidates_with_order(
@@ -2692,5 +2732,232 @@ async fn cmd_browser(args: &[String]) -> Result<i32> {
         other => bail!(
             "未知 browser 子命令: {other}（支持 status / sync-profiles / open / verify / appeal / bind）"
         ),
+    }
+}
+
+async fn cmd_acp(args: &[String]) -> Result<i32> {
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+    let mut opts = crate::core::acp_router::AcpRouterOptions::from_settings(&settings);
+    if let Ok(env_order) = std::env::var("AGY_ACP_ORDER") {
+        let items: Vec<String> = env_order
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if !items.is_empty() {
+            opts.order_override = items;
+        }
+    }
+    if let Ok(env_floor) = std::env::var("AGY_ACP_QUOTA_FLOOR") {
+        if let Ok(v) = env_floor.trim().parse::<i32>() {
+            opts.quota_floor_override = Some(v.clamp(0, 80));
+        }
+    }
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => {
+                opts.extra_agy_args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--account" | "-a" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("--account 缺少参数（支持 auto | active | 别名 | 邮箱）"))?;
+                opts.account_selector = val.clone();
+                i += 2;
+            }
+            "--strategy" | "-s" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("--strategy 缺少参数（支持 sequential | spread）"))?;
+                opts.strategy = val.replace('-', "_");
+                i += 2;
+            }
+            "--order" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("--order 缺少参数（逗号分隔的邮箱/别名/ID，如 a@gmail.com,b@gmail.com）"))?;
+                opts.order_override = val
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                i += 2;
+            }
+            "--quota-floor" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("--quota-floor 缺少参数（0-80 整数百分比）"))?;
+                let pct: i32 = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| anyhow!("--quota-floor 需要 0-80 的整数百分比，收到: {val}"))?;
+                opts.quota_floor_override = Some(pct.clamp(0, 80));
+                i += 2;
+            }
+            "--no-failover" => {
+                opts.auto_failover = false;
+                i += 1;
+            }
+            "--dangerously-skip-permissions" => {
+                opts.dangerously_skip_permissions = true;
+                i += 1;
+            }
+            "--stdio" => {
+                i += 1;
+            }
+            other => {
+                opts.extra_agy_args.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    crate::core::acp_router::run_stdio_acp_router(opts).await?;
+    Ok(0)
+}
+
+async fn cmd_acp_test(args: &[String]) -> Result<i32> {
+    let json_mode = has_flag(args, "--json");
+    let mut account_query: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if (args[i] == "--account" || args[i] == "-a") && i + 1 < args.len() {
+            account_query = Some(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+
+    let store = Store::open_default()?;
+    let report =
+        crate::core::acp_router::run_acp_self_test(&store, account_query.as_deref()).await;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(if report.ok { 0 } else { 1 });
+    }
+
+    let theme = Theme::stdout();
+    if report.ok {
+        let alias = if report.account_alias.is_empty() {
+            report.account_email.as_str()
+        } else {
+            report.account_alias.as_str()
+        };
+        println!(
+            "{}",
+            theme.ok_line(&format!(
+                "ACP 自检通过 ({}ms) · agy v{} · 账号 {} · 代理 {}:{} · {} 个模型 [{}] · 模式 [{}]",
+                report.latency_ms,
+                report.agy_version,
+                alias,
+                report.proxy_name,
+                report.proxy_port,
+                report.models_count,
+                report.sample_models.join(", "),
+                report.modes.join(", ")
+            ))
+        );
+        Ok(0)
+    } else {
+        eprintln!(
+            "{}",
+            Theme::stderr().err_line(&format!(
+                "ACP 自检失败 ({}ms): {}",
+                report.latency_ms,
+                report.error.as_deref().unwrap_or("未知错误")
+            ))
+        );
+        Ok(1)
+    }
+}
+
+fn cmd_acp_config(args: &[String]) -> Result<i32> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    let target = args.get(1).map(String::as_str).unwrap_or("all");
+    let json_mode = has_flag(args, "--json");
+    let store = Store::open_default()?;
+    let settings = store.load_settings()?;
+
+    match sub {
+        "status" | "show" => {
+            let st = crate::core::acp_config::inspect_acp_config_status(&settings);
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+                return Ok(0);
+            }
+            let theme = Theme::stdout();
+            theme.print_section("2ACP 聚合路由接入状态");
+            println!("  统一命令: {}", theme.cyan(&st.command_line_preview));
+            println!(
+                "  T3 Code:   {} ({})",
+                if st.t3code_installed {
+                    theme.green("已配置")
+                } else {
+                    theme.dim("未配置")
+                },
+                st.t3code_config_path
+            );
+            println!(
+                "  Orca:      {} ({})",
+                if st.orca_installed {
+                    theme.green("已接入")
+                } else if st.orca_shim_ready {
+                    theme.dim("未安装 (托管已就绪)")
+                } else {
+                    theme.dim("未配置")
+                },
+                st.orca_hint_path
+            );
+            println!(
+                "  OpenClaw:  {} ({})",
+                if st.acpx_installed {
+                    theme.green("已配置")
+                } else {
+                    theme.dim("未配置")
+                },
+                st.acpx_config_path
+            );
+            println!(
+                "  Zed:       {} ({})",
+                if st.zed_installed {
+                    theme.green("已配置")
+                } else {
+                    theme.dim("未配置")
+                },
+                st.zed_config_path
+            );
+            Ok(0)
+        }
+        "install" => {
+            let updated = crate::core::acp_config::install_acp_to_client_with_store(
+                target, &store, &settings,
+            )?;
+            notify_gui_reload(&store);
+            for item in updated {
+                println!("[agy-route] 已写入 ACP 配置: {item}");
+            }
+            Ok(0)
+        }
+        "uninstall" | "remove" => {
+            let removed =
+                crate::core::acp_config::uninstall_acp_from_client_with_store(target, &store)?;
+            notify_gui_reload(&store);
+            if removed.is_empty() {
+                println!("[agy-route] 目标客户端未发现 agy-route ACP 配置");
+            } else {
+                for item in removed {
+                    println!("[agy-route] 已移除 ACP 配置: {item}");
+                }
+            }
+            Ok(0)
+        }
+        other => bail!("未知 acp-config 子命令: {other}（支持 status | install | uninstall）"),
     }
 }

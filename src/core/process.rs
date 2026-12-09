@@ -14,7 +14,6 @@ use crate::core::models::{AppSettings, SwitchTarget};
 const SCRUB_ENV_EXACT: &[&str] = &[
     "ELECTRON_RUN_AS_NODE",
     "NODE_OPTIONS",
-    "NODE_USE_ENV_PROXY",
     "ANTIGRAVITY_LS_ADDRESS",
     "ANTIGRAVITY_CSRF_TOKEN",
     "ANTIGRAVITY_AGENTAPI_EXE",
@@ -30,7 +29,7 @@ const SCRUB_ENV_PREFIXES: &[&str] = &[
     "AGY_ONBOARDING_",
 ];
 
-/// 返回所有待注入的 8 项进程级代理环境变量（大小写全覆，防 Go / Node / Chromium 读取差异）。
+/// 返回所有待注入的 9 项进程级代理环境变量（大小写全覆 + `NODE_USE_ENV_PROXY=1`，防 Go / Node undici / Chromium 读取差异）。
 pub fn proxy_env_pairs(local_port: u16) -> Vec<(&'static str, String)> {
     let url = format!("http://127.0.0.1:{local_port}");
     let no_proxy = "localhost,127.0.0.1,::1".to_string();
@@ -43,6 +42,7 @@ pub fn proxy_env_pairs(local_port: u16) -> Vec<(&'static str, String)> {
         ("all_proxy", url),
         ("NO_PROXY", no_proxy.clone()),
         ("no_proxy", no_proxy),
+        ("NODE_USE_ENV_PROXY", "1".to_string()),
     ]
 }
 
@@ -543,6 +543,7 @@ pub fn launch_desktop_with_proxy_args(
     cmd.arg("--disable-quic");
     cmd.arg(format!("--proxy-server=http://127.0.0.1:{local_port}"));
     cmd.arg("--proxy-bypass-list=localhost;127.0.0.1;[::1]");
+    cmd.arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1");
     let safe_extra = sanitize_ide_launch_args(extra_args)?;
     for arg in safe_extra {
         cmd.arg(arg);
@@ -813,6 +814,7 @@ pub fn launch_agy_terminal_window(
          $env:all_proxy = '{proxy_url}'\n\
          $env:NO_PROXY = '127.0.0.1,localhost,::1'\n\
          $env:no_proxy = '127.0.0.1,localhost,::1'\n\
+         $env:NODE_USE_ENV_PROXY = '1'\n\
          Write-Host '[agy-route] Account: {email_ps} | Proxy: {proxy_url}' -ForegroundColor Cyan\n\
          & '{agy_str}'{agy_args}"
     );
@@ -953,6 +955,139 @@ pub fn open_url_in_browser(url: &str) -> Result<()> {
         bail!("安全拦截：仅允许打开 http:// 或 https:// 链接");
     }
     shell_open_target(trimmed).context("打开系统浏览器失败")
+}
+
+/// Windows Job Object 子进程树守卫：将子进程纳入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的作业对象，
+/// 确保显式终止、超时或父进程异常退出时 OS 级瞬间回收整棵进程树（含 `language_server.exe` 与孙子进程），
+/// 杜绝孤儿进程或管道挂死。
+pub struct ProcessTreeGuard {
+    #[cfg(windows)]
+    handle: isize,
+}
+
+impl ProcessTreeGuard {
+    #[cfg(windows)]
+    pub fn attach(child: &tokio::process::Child) -> Option<Self> {
+        use std::ffi::c_void;
+        use std::ptr;
+
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectBasicLimitInformation {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectExtendedLimitInformation {
+            basic_limit_information: JobObjectBasicLimitInformation,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(
+                lp_job_attributes: *const c_void,
+                lp_name: *const u16,
+            ) -> isize;
+            fn SetInformationJobObject(
+                h_job: isize,
+                job_object_info_class: u32,
+                lp_job_object_info: *const c_void,
+                cb_job_object_info_length: u32,
+            ) -> i32;
+            fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        let proc_handle = child.raw_handle()? as isize;
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job == 0 {
+            return None;
+        }
+        let mut info = JobObjectExtendedLimitInformation::default();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok_set = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&info as *const JobObjectExtendedLimitInformation) as *const c_void,
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            )
+        };
+        if ok_set == 0 {
+            unsafe {
+                CloseHandle(job);
+            }
+            return None;
+        }
+        let ok_assign = unsafe { AssignProcessToJobObject(job, proc_handle) };
+        if ok_assign == 0 {
+            unsafe {
+                CloseHandle(job);
+            }
+            return None;
+        }
+        Some(Self { handle: job })
+    }
+
+    #[cfg(not(windows))]
+    pub fn attach(_child: &tokio::process::Child) -> Option<Self> {
+        None
+    }
+
+    #[cfg(windows)]
+    pub fn terminate(&self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn TerminateJobObject(h_job: isize, u_exit_code: u32) -> i32;
+        }
+        unsafe {
+            let _ = TerminateJobObject(self.handle, 1);
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn terminate(&self) {}
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
 }
 
 #[cfg(test)]

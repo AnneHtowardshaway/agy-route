@@ -20,6 +20,10 @@ pub const DEFAULT_AUTO_SWITCH_MODE: &str = "auto";
 pub const DEFAULT_AUTO_SWITCH_IDLE_GRACE_SECS: u64 = 5;
 pub const DEFAULT_MCP_EXPOSE_MODE: &str = "all";
 pub const DEFAULT_MCP_QUOTA_FLOOR_PCT: i32 = 20;
+pub const DEFAULT_ACP_EXPOSE_MODE: &str = "all";
+pub const DEFAULT_ACP_QUOTA_FLOOR_PCT: i32 = 20;
+pub const DEFAULT_ACP_STRATEGY: &str = "sequential";
+pub const DEFAULT_ACP_DEFAULT_ACCOUNT: &str = "auto";
 pub const DEFAULT_QUOTA_AUTO_REFRESH_INTERVAL_MINS: u64 = 120;
 pub const DEFAULT_QUOTA_AUTO_REFRESH_SCOPE: &str = "non_banned";
 pub const DEFAULT_IDE_ROUTE_MODE: &str = "split";
@@ -583,6 +587,22 @@ fn default_mcp_quota_floor_pct() -> i32 {
     DEFAULT_MCP_QUOTA_FLOOR_PCT
 }
 
+fn default_acp_expose_mode() -> String {
+    DEFAULT_ACP_EXPOSE_MODE.to_string()
+}
+
+fn default_acp_quota_floor_pct() -> i32 {
+    DEFAULT_ACP_QUOTA_FLOOR_PCT
+}
+
+fn default_acp_strategy() -> String {
+    DEFAULT_ACP_STRATEGY.to_string()
+}
+
+fn default_acp_default_account() -> String {
+    DEFAULT_ACP_DEFAULT_ACCOUNT.to_string()
+}
+
 fn default_quota_auto_refresh_interval_mins() -> u64 {
     DEFAULT_QUOTA_AUTO_REFRESH_INTERVAL_MINS
 }
@@ -684,6 +704,30 @@ pub struct AppSettings {
     /// 是否允许 MCP 调用方申请写入/自动执行模式（关闭则全局锁死只读 plan 模式）
     #[serde(default = "default_true")]
     pub mcp_allow_write_mode: bool,
+    /// ACP 聚合服务总开关（关闭后 agy-route-cli acp 拒绝新会话）
+    #[serde(default = "default_true")]
+    pub acp_enabled: bool,
+    /// ACP 聚合路由账号暴露范围（历史兼容字段，已统一跟随全局账号编排）
+    #[serde(default = "default_acp_expose_mode")]
+    pub acp_expose_mode: String,
+    /// 允许暴露给 ACP 聚合路由的账号 ID 白名单（仅在 acp_expose_mode == "selected" 时生效）
+    #[serde(default)]
+    pub acp_allowed_accounts: Vec<String>,
+    /// ACP 额度保护止损线（0~80%，0 表示关闭；账号有效配额低于等于此阈值时自动避开）
+    #[serde(default = "default_acp_quota_floor_pct")]
+    pub acp_quota_floor_pct: i32,
+    /// ACP 多会话调度策略："sequential"（顺位吃满主力号，耗尽自动无缝切下一个，省周限省内存）| "spread"（优先空闲号并发分摊）
+    #[serde(default = "default_acp_strategy")]
+    pub acp_strategy: String,
+    /// 同会话内遇到 429 / 额度耗尽时，是否自动静默热切到顺位下一个满血号并接力上下文（默认 true）
+    #[serde(default = "default_true")]
+    pub acp_auto_failover: bool,
+    /// ACP 默认选号目标："auto"（自动选号池）| "active"（跟随当前激活号）| 指定账号短别名/邮箱
+    #[serde(default = "default_acp_default_account")]
+    pub acp_default_account: String,
+    /// 是否默认向底层 `agy acp` 透传 `--dangerously-skip-permissions`（默认 false，交由客户端审批）
+    #[serde(default)]
+    pub acp_dangerously_skip_permissions: bool,
     /// 是否启用原生 IDE 悬浮条（纯 Rust CDP 直注，零 Node 依赖）
     #[serde(default = "default_true")]
     pub ide_enhance_enabled: bool,
@@ -761,6 +805,14 @@ impl Default for AppSettings {
             mcp_allowed_accounts: Vec::new(),
             mcp_quota_floor_pct: DEFAULT_MCP_QUOTA_FLOOR_PCT,
             mcp_allow_write_mode: true,
+            acp_enabled: true,
+            acp_expose_mode: default_acp_expose_mode(),
+            acp_allowed_accounts: Vec::new(),
+            acp_quota_floor_pct: DEFAULT_ACP_QUOTA_FLOOR_PCT,
+            acp_strategy: default_acp_strategy(),
+            acp_auto_failover: true,
+            acp_default_account: default_acp_default_account(),
+            acp_dangerously_skip_permissions: false,
             ide_enhance_enabled: true,
             ide_i18n_enabled: true,
             ide_compact_enabled: true,
@@ -780,7 +832,8 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// 与 Antigravity Tools (`lbjlaq/Antigravity-Manager/src-tauri/src/constants.rs`) 保持一字不差的控制面 User-Agent，
+    /// 与 Antigravity 2.38+ / CPA 对齐的控制面 User-Agent（含 `aidev_client` 客户端标识，
+    /// 确保 `v1internal:retrieveUserQuotaSummary` 对满血 Pro 正常返回完整 Gemini 4 + 5H + 周限额双组），
     /// 并对低于 4.3.0 的历史版本配置自动保底升级至 4.3.0。
     pub fn hub_user_agent(&self) -> String {
         let configured = self.hub_version.trim();
@@ -789,15 +842,18 @@ impl AppSettings {
         } else {
             configured
         };
-        let platform_info = match std::env::consts::OS {
-            "macos" => "Macintosh; Intel Mac OS X 10_15_7",
-            "windows" => "Windows NT 10.0; Win64; x64",
-            "linux" => "X11; Linux x86_64",
-            _ => "X11; Linux x86_64",
+        let os_type = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "windows",
+            "linux" => "linux",
+            other => other,
         };
-        format!(
-            "Antigravity/{ver} ({platform_info}) Chrome/{KNOWN_STABLE_CHROME} Electron/{KNOWN_STABLE_ELECTRON}"
-        )
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        format!("antigravity/hub/{ver} (aidev_client; os_type={os_type}; arch={arch})")
     }
 }
 
@@ -809,21 +865,86 @@ fn version_lt_4_3_0(v: &str) -> bool {
     (maj, min, pat) < (4, 3, 0)
 }
 
+/// 单个正在运行的 `agy-route-cli acp` 路由实例实时状态快照（经 `<data_dir>/acp-sessions/` 跨进程观测）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AcpLiveSessionSnapshot {
+    pub pid: u32,
+    pub client_name: String,
+    pub client_version: String,
+    pub strategy: String,
+    pub account_selector: String,
+    pub started_at: i64,
+    pub last_active_at: i64,
+    pub total_sessions: usize,
+    pub active_backends: Vec<AcpLiveBackendEntry>,
+}
+
+/// 单个 ACP 路由进程内已拉起的隔离账号后端摘要。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AcpLiveBackendEntry {
+    pub account_id: String,
+    pub account_email: String,
+    pub account_alias: String,
+    pub proxy_name: String,
+    pub proxy_port: u16,
+    pub session_count: usize,
+    pub rate_limited: bool,
+}
+
+/// 一键 ACP 握手自检结果（零额度消耗：`initialize` + `session/new` + `session/close`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AcpSelfTestReport {
+    pub ok: bool,
+    pub agy_executable: String,
+    pub agy_version: String,
+    pub account_email: String,
+    pub account_alias: String,
+    pub proxy_name: String,
+    pub proxy_port: u16,
+    pub models_count: usize,
+    pub sample_models: Vec<String>,
+    pub modes: Vec<String>,
+    pub latency_ms: u64,
+    pub checked_at: i64,
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_settings_legacy_json_deserializes_with_acp_defaults() {
+        let legacy = serde_json::json!({
+            "default_local_hop": "",
+            "hub_version": "4.3.0",
+            "hub_cl": "1023160026",
+            "close_action": "tray",
+            "theme": "light",
+            "switch_cooldown_minutes": 30,
+            "control_port": 18920
+        });
+        let s: AppSettings = serde_json::from_value(legacy).expect("legacy AppSettings should deserialize");
+        assert!(s.acp_enabled);
+        assert_eq!(s.acp_expose_mode, "all");
+        assert_eq!(s.acp_quota_floor_pct, 20);
+        assert_eq!(s.acp_strategy, "sequential");
+        assert!(s.acp_auto_failover);
+        assert_eq!(s.acp_default_account, "auto");
+        assert!(!s.acp_dangerously_skip_permissions);
+        assert!(s.acp_allowed_accounts.is_empty());
+    }
 
     #[test]
     fn hub_user_agent_matches_antigravity_tools_4_3_0_floor() {
         let mut s = AppSettings::default();
         s.hub_version = "2.33.0".into();
         let ua = s.hub_user_agent();
-        assert!(ua.starts_with("Antigravity/4.3.0 ("));
-        assert!(ua.ends_with("Chrome/132.0.6834.160 Electron/39.2.3"));
-        #[cfg(target_os = "windows")]
+        assert!(ua.starts_with("antigravity/hub/4.3.0 (aidev_client; "));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         assert_eq!(
             ua,
-            "Antigravity/4.3.0 (Windows NT 10.0; Win64; x64) Chrome/132.0.6834.160 Electron/39.2.3"
+            "antigravity/hub/4.3.0 (aidev_client; os_type=windows; arch=amd64)"
         );
     }
 }

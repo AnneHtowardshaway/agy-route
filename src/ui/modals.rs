@@ -89,14 +89,45 @@ pub fn render_account_manage_modal(
 
     let mut proxy_choices = v_flex().w_full().gap(px(5.));
     if total_free_proxies == 0 {
+        let this_local_px = this.clone();
         proxy_choices = proxy_choices.child(
-            div()
+            h_flex()
+                .w_full()
                 .p(px(10.))
                 .rounded_xl()
                 .bg(palette.warn_tint)
-                .text_size(px(11.5))
-                .text_color(palette.status_warn)
-                .child("暂无可用代理节点，请先在「代理桥」中添加。"),
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.status_warn)
+                        .child("暂无可用代理节点，可直接复用本机代理或前往「代理桥」添加。"),
+                )
+                .child(
+                    div()
+                        .id("manage-create-local-proxy")
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded_lg()
+                        .bg(palette.primary_bg)
+                        .text_color(palette.primary_fg)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .on_click(move |_, _, cx| {
+                            let _ = this_local_px.update(cx, |w, _| {
+                                w.send_cmd(BackendCmd::CreateLocalProxyNode {
+                                    addr: None,
+                                    bind_unbound_accounts: false,
+                                });
+                            });
+                        })
+                        .child("一键使用本机代理"),
+                ),
         );
     } else if filtered_manage_proxies.is_empty() {
         proxy_choices = proxy_choices.child(
@@ -1186,42 +1217,74 @@ pub fn render_oauth_modal(
     let mut proxy_list = v_flex().w_full().gap(px(5.));
     if total_free == 0 {
         let this_go_px = this.clone();
+        let this_local_px = this.clone();
         proxy_list = proxy_list.child(
             h_flex()
                 .w_full()
                 .p(px(12.))
                 .rounded_xl()
-                .bg(palette.err_tint)
+                .bg(palette.warn_tint)
+                .border_1()
+                .border_color(palette.status_warn.opacity(0.3))
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(12.))
-                        .text_color(palette.status_err)
-                        .child("暂无可用代理节点，请先在「代理桥」中添加并启用节点。"),
+                        .text_color(palette.text_primary)
+                        .child("还没有代理节点：可直接一键复用本机代理（Clash/v2rayN）快速上手，或前往代理桥导入独立 IP。"),
                 )
                 .child(
-                    div()
-                        .id("oauth-go-proxies")
+                    h_flex()
                         .flex_shrink_0()
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded_lg()
-                        .bg(palette.card_solid_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.accent_indigo)
-                        .on_click(move |_, window, cx| {
-                            let _ = this_go_px.update(cx, |w, cx| {
-                                w.close_oauth_modal(cx);
-                                w.switch_tab(crate::ui::workspace::NavTab::Proxies, window, cx);
-                            });
-                        })
-                        .child("前往代理桥 →"),
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .id("oauth-create-local-proxy")
+                                .px(px(10.))
+                                .py(px(5.5))
+                                .rounded_lg()
+                                .bg(palette.primary_bg)
+                                .text_color(palette.primary_fg)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_local_px.update(cx, |w, _| {
+                                        w.send_cmd(BackendCmd::CreateLocalProxyNode {
+                                            addr: None,
+                                            bind_unbound_accounts: false,
+                                        });
+                                    });
+                                })
+                                .child("一键使用本机代理"),
+                        )
+                        .child(
+                            div()
+                                .id("oauth-go-proxies")
+                                .px(px(10.))
+                                .py(px(5.5))
+                                .rounded_lg()
+                                .bg(palette.card_solid_bg)
+                                .border_1()
+                                .border_color(palette.border)
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.accent_indigo)
+                                .on_click(move |_, window, cx| {
+                                    let _ = this_go_px.update(cx, |w, cx| {
+                                        w.close_oauth_modal(cx);
+                                        w.switch_tab(crate::ui::workspace::NavTab::Proxies, window, cx);
+                                    });
+                                })
+                                .child("前往代理桥 →"),
+                        ),
                 ),
         );
     } else if filtered_free.is_empty() {
@@ -1481,7 +1544,30 @@ pub fn render_oauth_modal(
                                 },
                             ))
                             .child("凭证直录（Refresh Token）"),
-                    ),
+                    )
+                    .child({
+                        let this_to_import = this.clone();
+                        h_flex()
+                            .id("add-mode-batch-import")
+                            .px(px(10.))
+                            .py(px(6.5))
+                            .gap(px(4.))
+                            .rounded_lg()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.card_solid_bg))
+                            .text_size(px(12.))
+                            .text_color(palette.text_muted)
+                            .on_click(move |_, window, cx| {
+                                let _ = this_to_import.update(cx, |w, cx| {
+                                    w.close_oauth_modal(cx);
+                                    w.open_import_modal(window, cx);
+                                });
+                            })
+                            .child(lucide_icon(CatalogIcon::Upload, 12.5, palette.text_muted))
+                            .child("目录导入")
+                    }),
             )
             .child(
                 h_flex()
@@ -2128,7 +2214,7 @@ pub fn render_proxy_modal(
                     ),
             )
             .child(field_row("节点名称", Input::new(&m.name), palette))
-            .child(
+            .child(if m.bridge_mode == BridgeMode::Managed {
                 h_flex()
                     .w_full()
                     .gap(px(10.))
@@ -2141,44 +2227,42 @@ pub fn render_proxy_modal(
                         "关联外部 108XX 端口（可选）",
                         Input::new(&m.external_port),
                         palette,
-                    ))),
-            )
-            .child(field_row("上游代理 URL", Input::new(&m.upstream_url), palette))
-            .child(field_row("本机前置跳板 hop", Input::new(&m.local_hop), palette))
+                    )))
+                    .into_any_element()
+            } else {
+                field_row("本机已有代理端口 (如 7890 / 10808)", Input::new(&m.external_port), palette)
+                    .into_any_element()
+            })
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(field_row("上游代理 URL", Input::new(&m.upstream_url), palette))
+                    .child(field_row("本机前置跳板 hop", Input::new(&m.local_hop), palette))
+            })
             .child(field_row("地区 / 性质备注", Input::new(&m.nature), palette))
-            .child(
-                h_flex()
-                    .id("proxy-v6-toggle")
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        let _ = this_v6.update(cx, |w, cx| {
-                            if let Some(ref mut pm) = w.proxy_modal {
-                                pm.prefer_ipv6_local_dns = !pm.prefer_ipv6_local_dns;
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(palette.border_strong)
-                            .bg(if m.prefer_ipv6_local_dns {
-                                palette.accent_indigo
-                            } else {
-                                palette.card_solid_bg
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.text_secondary)
-                            .child("纯 IPv6 模式（本地解析 AAAA 后直连 IPv6 字面量）"),
-                    ),
-            );
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(
+                    h_flex()
+                        .id("proxy-v6-toggle")
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            let _ = this_v6.update(cx, |w, cx| {
+                                if let Some(ref mut pm) = w.proxy_modal {
+                                    pm.prefer_ipv6_local_dns = !pm.prefer_ipv6_local_dns;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.text_secondary)
+                                .child("纯 IPv6 模式（本地解析 AAAA 后直连）"),
+                        )
+                        .child(toggle_switch(m.prefer_ipv6_local_dns, palette)),
+                )
+            });
     }
 
     let this_dismiss_proxy = this.clone();
@@ -2266,6 +2350,9 @@ pub fn render_relay_order_modal(
     this: &Entity<Workspace>,
     palette: &Palette,
 ) -> AnyElement {
+    use crate::ui::widgets::{account_model_caps, analyze_relay_ip_collisions};
+    use crate::ui::workspace::AccountModelFilter;
+
     let Some(ref m) = ws.relay_order_modal else {
         return div().into_any_element();
     };
@@ -2276,13 +2363,23 @@ pub fn render_relay_order_modal(
     let this_save = this.clone();
     let this_clear = this.clone();
     let this_fallback = this.clone();
+    let this_smart = this.clone();
+    let this_deconflict = this.clone();
+    let this_close_menu = this.clone();
 
     let draft_len = m.draft_order.len();
     let fallback_pool = m.fallback_pool;
     let active_email = ws.active_keyring_email.as_deref();
+    let ip_report = analyze_relay_ip_collisions(&m.draft_order, &ws.accounts, &ws.proxies);
+    let ip_collisions = ip_report.total_collisions();
 
-    // 1. 上层：已编排顺位横向轨道
-    let mut track = h_flex().w_full().flex_wrap().items_center().gap(px(6.));
+    // 1. 上层：已编排顺位横向轨道（标注相邻同 IP 与首尾回环同 IP）
+    let mut track = h_flex()
+        .w_full()
+        .py(px(2.))
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.));
     if m.draft_order.is_empty() {
         track = track.child(
             div()
@@ -2296,19 +2393,38 @@ pub fn render_relay_order_modal(
                 .border_color(palette.border)
                 .text_size(px(11.5))
                 .text_color(palette.text_muted)
-                .child("尚未选择编排顺位：依次点击下方账号即可自动编号 1 → 2 → 3（留空保存则恢复智能评分接力）。"),
+                .child("尚未选择编排顺位：可直接点上方「智能编排」一键筛选高配号并错开同 IP，或依次点选下方账号。"),
         );
     } else {
         for (pos, acc_id) in m.draft_order.iter().enumerate() {
             let Some(acc) = ws.accounts.iter().find(|a| &a.id == acc_id) else {
                 continue;
             };
+            let is_same_ip_edge = ip_report.colliding_indices.contains(&pos);
             if pos > 0 {
-                track = track.child(lucide_icon(
-                    CatalogIcon::ArrowRight,
-                    12.,
-                    palette.accent_indigo.opacity(0.65),
-                ));
+                if is_same_ip_edge {
+                    track = track.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .px(px(5.))
+                            .py(px(1.5))
+                            .rounded_full()
+                            .bg(palette.warn_tint)
+                            .border_1()
+                            .border_color(palette.status_warn.opacity(0.45))
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.status_warn)
+                            .child("同IP"),
+                    );
+                } else {
+                    track = track.child(lucide_icon(
+                        CatalogIcon::ArrowRight,
+                        12.,
+                        palette.text_faint,
+                    ));
+                }
             }
             let short = acc.short_label();
             let aid_left = acc.id.clone();
@@ -2318,6 +2434,10 @@ pub fn render_relay_order_modal(
             let this_r = this.clone();
             let this_rm = this.clone();
 
+            let chip_warn = is_same_ip_edge
+                || (pos + 1 < draft_len && ip_report.colliding_indices.contains(&(pos + 1)))
+                || (ip_report.wrap_collision && (pos == 0 || pos + 1 == draft_len));
+
             track = track.child(
                 h_flex()
                     .id(("relay-track-chip", pos))
@@ -2325,17 +2445,29 @@ pub fn render_relay_order_modal(
                     .gap(px(5.))
                     .pl(px(5.))
                     .pr(px(6.))
-                    .py(px(4.))
+                    .py(px(3.5))
                     .rounded_full()
-                    .bg(palette.indigo_tint)
+                    .bg(if chip_warn {
+                        palette.warn_tint
+                    } else {
+                        palette.card_solid_bg
+                    })
                     .border_1()
-                    .border_color(palette.accent_indigo.opacity(0.38))
+                    .border_color(if chip_warn {
+                        palette.status_warn.opacity(0.45)
+                    } else {
+                        palette.border_strong
+                    })
                     .child(
                         h_flex()
                             .w(px(18.))
                             .h(px(18.))
                             .rounded_full()
-                            .bg(palette.accent_indigo)
+                            .bg(if chip_warn {
+                                palette.status_warn
+                            } else {
+                                palette.primary_bg
+                            })
                             .items_center()
                             .justify_center()
                             .text_size(px(10.5))
@@ -2359,7 +2491,7 @@ pub fn render_relay_order_modal(
                                 .px(px(3.))
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(palette.card_solid_bg))
+                                .hover(|s| s.bg(palette.subtle_bg))
                                 .text_size(px(10.5))
                                 .text_color(palette.text_muted)
                                 .on_click(move |_, _, cx| {
@@ -2378,7 +2510,7 @@ pub fn render_relay_order_modal(
                                 .px(px(3.))
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(palette.card_solid_bg))
+                                .hover(|s| s.bg(palette.subtle_bg))
                                 .text_size(px(10.5))
                                 .text_color(palette.text_muted)
                                 .on_click(move |_, _, cx| {
@@ -2396,7 +2528,7 @@ pub fn render_relay_order_modal(
                             .px(px(3.))
                             .rounded_sm()
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.card_solid_bg))
+                            .hover(|s| s.bg(palette.subtle_bg))
                             .text_size(px(11.))
                             .text_color(palette.text_muted)
                             .on_click(move |_, _, cx| {
@@ -2409,11 +2541,275 @@ pub fn render_relay_order_modal(
                     ),
             );
         }
+        if ip_report.wrap_collision {
+            track = track.child(
+                h_flex()
+                    .items_center()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(palette.warn_tint)
+                    .border_1()
+                    .border_color(palette.status_warn.opacity(0.45))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.status_warn)
+                    .child("首尾同IP"),
+            );
+        }
     }
 
-    // 2. 下层：过滤并排序可选账号池
-    let tier_opts = [("all", "全部可用"), ("ULTRA", "ULTRA"), ("PRO", "PRO")];
+    // 2. 下层：模型筛选下拉 + 等级切换 + 搜索过滤可选账号池
+    let cur_model = m.model_filter;
+    let cur_tier = m.tier_filter.as_str();
+    let q = m.search_query.as_str();
+    let matches_relay_filters = |acc: &crate::core::models::AccountRecord,
+                                 model_f: AccountModelFilter,
+                                 tier_f: &str|
+     -> bool {
+        let in_draft = m.draft_order.iter().any(|id| id == &acc.id);
+        let eligible = ws.is_account_healthy(acc);
+        if !in_draft && !eligible {
+            return false;
+        }
+        if tier_f != "all" && !acc.tier_label().eq_ignore_ascii_case(tier_f) {
+            return false;
+        }
+        if model_f != AccountModelFilter::All {
+            let caps = account_model_caps(acc);
+            if !model_f.matches(caps) {
+                return false;
+            }
+        }
+        if !q.is_empty() {
+            let proxy = ws.proxy_for(acc.bound_proxy_id.as_deref());
+            let p_name = proxy
+                .map(|p| p.name.to_ascii_lowercase())
+                .unwrap_or_default();
+            let p_ip = proxy
+                .and_then(|p| p.last_egress_ip.as_deref())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let hit = acc.email.to_ascii_lowercase().contains(q)
+                || acc.cli_alias.to_ascii_lowercase().contains(q)
+                || acc.notes.to_ascii_lowercase().contains(q)
+                || p_name.contains(q)
+                || p_ip.contains(q);
+            if !hit {
+                return false;
+            }
+        }
+        true
+    };
+
+    // 模型下拉触发器
+    let is_model_open = m.model_menu_open;
+    let model_filtered = cur_model != AccountModelFilter::All;
+    let this_model_toggle = this.clone();
+    let relay_model_item = |id: &'static str, mf: AccountModelFilter, label: &'static str| {
+        let selected = cur_model == mf;
+        let cnt = ws
+            .accounts
+            .iter()
+            .filter(|a| matches_relay_filters(a, mf, cur_tier))
+            .count();
+        let this_pick = this.clone();
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(29.))
+            .px(px(8.))
+            .rounded_lg()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .cursor_pointer()
+            .bg(if selected {
+                palette.subtle_bg
+            } else {
+                Hsla::transparent_black()
+            })
+            .hover(|s| s.bg(palette.subtle_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                let _ = this_pick.update(cx, |w, cx| {
+                    if let Some(ref mut modal) = w.relay_order_modal {
+                        modal.model_filter = mf;
+                        modal.model_menu_open = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(if selected {
+                        lucide_icon(CatalogIcon::Check, 12., palette.text_primary)
+                            .into_any_element()
+                    } else {
+                        div().w(px(12.)).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .truncate()
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if cnt == 0 {
+                        palette.text_faint
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(cnt.to_string()),
+            )
+    };
+
+    let model_dropdown = div()
+        .relative()
+        .flex_shrink_0()
+        .child(
+            h_flex()
+                .id("relay-model-filter-trigger")
+                .h(px(30.))
+                .px(px(9.))
+                .gap(px(5.))
+                .items_center()
+                .rounded_lg()
+                .border_1()
+                .border_color(if model_filtered || is_model_open {
+                    palette.border_strong
+                } else {
+                    palette.border
+                })
+                .bg(if model_filtered || is_model_open {
+                    palette.subtle_bg
+                } else {
+                    palette.card_solid_bg
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.subtle_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_model_toggle.update(cx, |w, cx| {
+                        if let Some(ref mut modal) = w.relay_order_modal {
+                            modal.model_menu_open = !modal.model_menu_open;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(palette.text_muted)
+                        .child("模型"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(if model_filtered {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(palette.text_primary)
+                        .child(cur_model.short_label()),
+                )
+                .child(lucide_icon(
+                    if is_model_open {
+                        CatalogIcon::ChevronUp
+                    } else {
+                        CatalogIcon::ChevronDown
+                    },
+                    11.5,
+                    palette.text_muted,
+                )),
+        )
+        .when(is_model_open, |el| {
+            let panel = v_flex()
+                .w(px(236.))
+                .p(px(5.))
+                .gap(px(2.))
+                .rounded_xl()
+                .bg(palette.card_solid_bg)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow(palette.card_shadow(true))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(relay_model_item(
+                    "relay-m-adv",
+                    AccountModelFilter::Advanced,
+                    "含高级模型（G4 旗舰 / Claude）",
+                ))
+                .child(relay_model_item(
+                    "relay-m-g4",
+                    AccountModelFilter::G4Flagship,
+                    "G4 旗舰（Carbon / Neon / Argon）",
+                ))
+                .child(div().w_full().h(px(1.)).my(px(2.)).bg(palette.border))
+                .child(relay_model_item(
+                    "relay-m-carbon",
+                    AccountModelFilter::G4Carbon,
+                    "G4 Carbon",
+                ))
+                .child(relay_model_item(
+                    "relay-m-neon",
+                    AccountModelFilter::G4Neon,
+                    "G4 Neon",
+                ))
+                .child(relay_model_item(
+                    "relay-m-argon",
+                    AccountModelFilter::G4Argon,
+                    "G4 Argon",
+                ))
+                .child(relay_model_item(
+                    "relay-m-claude",
+                    AccountModelFilter::Claude,
+                    "Claude（Opus / Sonnet）",
+                ))
+                .child(div().w_full().h(px(1.)).my(px(2.)).bg(palette.border))
+                .child(relay_model_item(
+                    "relay-m-all",
+                    AccountModelFilter::All,
+                    "全部可用（含仅基础模型）",
+                ));
+            el.child(
+                div()
+                    .absolute()
+                    .top_full()
+                    .left_0()
+                    .mt(px(5.))
+                    .child(deferred(panel).with_priority(20)),
+            )
+        });
+
+    let tier_opts = [("all", "全部"), ("ULTRA", "ULTRA"), ("PRO", "PRO")];
     let mut tier_pills = h_flex()
+        .flex_shrink_0()
         .p(px(2.5))
         .rounded_lg()
         .bg(palette.subtle_bg)
@@ -2453,6 +2849,7 @@ pub fn render_relay_order_modal(
                     let _ = this_t.update(cx, |w, cx| {
                         if let Some(ref mut modal) = w.relay_order_modal {
                             modal.tier_filter = t;
+                            modal.model_menu_open = false;
                             cx.notify();
                         }
                     });
@@ -2461,38 +2858,13 @@ pub fn render_relay_order_modal(
         );
     }
 
-    let q = m.search_query.as_str();
-    let tier_f = m.tier_filter.as_str();
     let mut pool: Vec<&crate::core::models::AccountRecord> = ws
         .accounts
         .iter()
-        .filter(|acc| {
-            let in_draft = m.draft_order.iter().any(|id| id == &acc.id);
-            let eligible = ws.is_account_healthy(acc);
-            if !in_draft && !eligible {
-                return false;
-            }
-            if tier_f != "all" && !acc.tier_label().eq_ignore_ascii_case(tier_f) {
-                return false;
-            }
-            if !q.is_empty() {
-                let p_name = ws
-                    .proxy_for(acc.bound_proxy_id.as_deref())
-                    .map(|p| p.name.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let hit = acc.email.to_ascii_lowercase().contains(q)
-                    || acc.cli_alias.to_ascii_lowercase().contains(q)
-                    || acc.notes.to_ascii_lowercase().contains(q)
-                    || p_name.contains(q);
-                if !hit {
-                    return false;
-                }
-            }
-            true
-        })
+        .filter(|acc| matches_relay_filters(acc, cur_model, cur_tier))
         .collect();
 
-    // 排序：已编排号按顺位靠前 -> 当前生效号 -> ULTRA > PRO > FREE -> 邮箱字母序
+    // 排序：已编排号按顺位靠前 -> 当前生效号 -> 满血(G4+Claude) > 单高配 > 基础 -> ULTRA > PRO > FREE -> 邮箱
     pool.sort_by(|a, b| {
         let key = |acc: &crate::core::models::AccountRecord| {
             let ord = m
@@ -2501,13 +2873,21 @@ pub fn render_relay_order_modal(
                 .position(|id| id == &acc.id)
                 .unwrap_or(usize::MAX);
             let is_cur = active_email.is_some_and(|e| e.eq_ignore_ascii_case(&acc.email));
+            let caps = account_model_caps(acc);
+            let model_r: u8 = if caps.is_full_flagship() {
+                0
+            } else if caps.has_advanced() {
+                1
+            } else {
+                2
+            };
             let tier_r: u8 = match acc.tier_label() {
                 "ULTRA" => 0,
                 "PRO" => 1,
                 "FREE" => 2,
                 _ => 3,
             };
-            (ord, !is_cur, tier_r, acc.email.to_ascii_lowercase())
+            (ord, !is_cur, model_r, tier_r, acc.email.to_ascii_lowercase())
         };
         key(a).cmp(&key(b))
     });
@@ -2522,7 +2902,7 @@ pub fn render_relay_order_modal(
                 .text_center()
                 .text_size(px(12.))
                 .text_color(palette.text_muted)
-                .child("没有匹配的健康可用账号（需已启用、绑定健康出口且非封禁/待验证）"),
+                .child("当前筛选下没有匹配的可用健康账号（可切换模型筛选或先刷新配额）"),
         );
     } else {
         for chunk in pool.chunks(2) {
@@ -2535,10 +2915,29 @@ pub fn render_relay_order_modal(
                     .map(|i| i + 1);
                 let is_selected = selected_pos.is_some();
                 let is_cur = active_email.is_some_and(|e| e.eq_ignore_ascii_case(&acc.email));
-                let proxy_name = ws
-                    .proxy_for(acc.bound_proxy_id.as_deref())
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("未绑出口");
+                let proxy = ws.proxy_for(acc.bound_proxy_id.as_deref());
+                let proxy_label = match proxy {
+                    Some(p) => match p
+                        .last_egress_ip
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(ip) => format!("{} · {ip}", p.name),
+                        None => p.name.clone(),
+                    },
+                    None => "未绑出口".into(),
+                };
+                let caps = account_model_caps(acc);
+                let (cap_label, cap_is_adv) = if caps.is_full_flagship() {
+                    ("G4+Claude", true)
+                } else if caps.has_g4_flagship() {
+                    ("G4 旗舰", true)
+                } else if caps.claude {
+                    ("Claude", true)
+                } else {
+                    ("无高配", false)
+                };
                 let (w_pct, h5_pct) = crate::ui::widgets::extract_w_5h_summary(acc);
                 let quota_label = match (h5_pct, w_pct) {
                     (Some(h), Some(w)) => format!("5H {h:.0}% · 周 {w:.0}%"),
@@ -2561,24 +2960,20 @@ pub fn render_relay_order_modal(
                         .gap(px(10.))
                         .rounded_xl()
                         .bg(if is_selected {
-                            palette.indigo_tint
+                            palette.subtle_bg
                         } else {
                             palette.card_solid_bg
                         })
                         .border_1()
                         .border_color(if is_selected {
-                            palette.accent_indigo
+                            palette.border_strong
                         } else {
                             palette.border
                         })
                         .items_center()
                         .cursor_pointer()
                         .hover(|s| {
-                            s.border_color(palette.accent_indigo).bg(if is_selected {
-                                palette.indigo_tint
-                            } else {
-                                palette.muted_surface_bg
-                            })
+                            s.border_color(palette.border_strong).bg(palette.subtle_bg)
                         })
                         .on_click(move |_, _, cx| {
                             let id = aid_click.clone();
@@ -2586,7 +2981,6 @@ pub fn render_relay_order_modal(
                                 w.toggle_relay_order_account(id, cx);
                             });
                         })
-                        // 左侧编号圆圈：已选亮靛蓝 1 / 2 / 3，未选为空心圆环
                         .child(
                             h_flex()
                                 .flex_shrink_0()
@@ -2594,13 +2988,13 @@ pub fn render_relay_order_modal(
                                 .h(px(26.))
                                 .rounded_full()
                                 .bg(if is_selected {
-                                    palette.accent_indigo
+                                    palette.primary_bg
                                 } else {
                                     palette.subtle_bg
                                 })
                                 .border_1()
                                 .border_color(if is_selected {
-                                    palette.accent_indigo
+                                    palette.primary_bg
                                 } else {
                                     palette.border_strong
                                 })
@@ -2618,7 +3012,6 @@ pub fn render_relay_order_modal(
                                     None => "+".to_string(),
                                 }),
                         )
-                        // 右侧账号信息
                         .child(
                             v_flex()
                                 .min_w_0()
@@ -2628,7 +3021,7 @@ pub fn render_relay_order_modal(
                                     h_flex()
                                         .w_full()
                                         .items_center()
-                                        .gap(px(5.))
+                                        .gap(px(4.))
                                         .min_w_0()
                                         .child(
                                             div()
@@ -2654,6 +3047,26 @@ pub fn render_relay_order_modal(
                                                     .child(alias_clean.clone()),
                                             )
                                         })
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if cap_is_adv {
+                                                    palette.ok_tint
+                                                } else {
+                                                    palette.subtle_bg
+                                                })
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if cap_is_adv {
+                                                    palette.status_ok
+                                                } else {
+                                                    palette.text_faint
+                                                })
+                                                .child(cap_label),
+                                        )
                                         .child(tier_badge(acc.tier_label(), palette))
                                         .when(is_cur, |el| {
                                             el.child(
@@ -2682,7 +3095,7 @@ pub fn render_relay_order_modal(
                                                 .truncate()
                                                 .text_size(px(11.))
                                                 .text_color(palette.text_muted)
-                                                .child(proxy_name.to_string()),
+                                                .child(proxy_label),
                                         )
                                         .child(
                                             div()
@@ -2706,15 +3119,25 @@ pub fn render_relay_order_modal(
     modal_backdrop(
         "relay-order-modal-backdrop",
         v_flex()
-            .w(px(780.))
+            .w(px(820.))
             .max_w_full()
-            .max_h(px(640.))
+            .max_h(px(660.))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
             .border_color(palette.border)
             .shadow(palette.card_shadow(true))
             .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = this_close_menu.update(cx, |w, cx| {
+                    if let Some(ref mut modal) = w.relay_order_modal {
+                        if modal.model_menu_open {
+                            modal.model_menu_open = false;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
             // 顶部标题栏
             .child(
                 h_flex()
@@ -2735,13 +3158,15 @@ pub fn render_relay_order_modal(
                                     .w(px(30.))
                                     .h(px(30.))
                                     .rounded_xl()
-                                    .bg(palette.indigo_tint)
+                                    .bg(palette.subtle_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
                                     .items_center()
                                     .justify_center()
                                     .child(lucide_icon(
                                         CatalogIcon::ListOrdered,
                                         16.,
-                                        palette.accent_indigo,
+                                        palette.text_primary,
                                     )),
                             )
                             .child(
@@ -2758,7 +3183,7 @@ pub fn render_relay_order_modal(
                                         div()
                                             .text_size(px(11.))
                                             .text_color(palette.text_muted)
-                                            .child("依次点击下方账号自动编号 1 → 2 → 3，再次点击取消选中"),
+                                            .child("默认仅展示含高级模型账号；支持一键智能编排自动错开同出口 IP"),
                                     ),
                             ),
                     )
@@ -2780,7 +3205,7 @@ pub fn render_relay_order_modal(
                             .child(lucide_icon(CatalogIcon::X, 15., palette.text_muted)),
                     ),
             )
-            // 上层：已编排顺位轨道区（限高可滚，防止选多号挤掉底部保存栏）
+            // 上层：已编排顺位轨道区（限高可滚 + 顶部留白防裁切）
             .child(
                 v_flex()
                     .flex_shrink_0()
@@ -2800,7 +3225,8 @@ pub fn render_relay_order_modal(
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(7.))
+                                    .flex_wrap()
                                     .child(
                                         div()
                                             .text_size(px(12.))
@@ -2808,12 +3234,95 @@ pub fn render_relay_order_modal(
                                             .text_color(palette.text_primary)
                                             .child(format!("已编排顺位（{draft_len}）")),
                                     )
+                                    .when(draft_len >= 2, |el| {
+                                        if ip_collisions == 0 {
+                                            el.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(3.))
+                                                    .px(px(7.))
+                                                    .py(px(2.))
+                                                    .rounded_full()
+                                                    .bg(palette.ok_tint)
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.status_ok)
+                                                    .child(lucide_icon(
+                                                        CatalogIcon::Check,
+                                                        10.5,
+                                                        palette.status_ok,
+                                                    ))
+                                                    .child("无相邻同 IP"),
+                                            )
+                                        } else {
+                                            el.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .px(px(7.))
+                                                    .py(px(2.))
+                                                    .rounded_full()
+                                                    .bg(palette.warn_tint)
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(palette.status_warn)
+                                                    .child(format!("{ip_collisions} 处相邻同 IP")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("relay-modal-deconflict-ip")
+                                                    .px(px(7.))
+                                                    .py(px(2.5))
+                                                    .rounded_md()
+                                                    .bg(palette.card_solid_bg)
+                                                    .border_1()
+                                                    .border_color(palette.status_warn.opacity(0.45))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(palette.warn_tint))
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.status_warn)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = this_deconflict.update(cx, |w, cx| {
+                                                            w.deconflict_relay_draft_ips(cx);
+                                                        });
+                                                    })
+                                                    .child("防同IP重排"),
+                                            )
+                                        }
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .id("relay-modal-smart-arrange")
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .px(px(9.))
+                                            .py(px(3.))
+                                            .rounded_md()
+                                            .bg(palette.primary_bg)
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.primary_fg)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = this_smart.update(cx, |w, cx| {
+                                                    w.smart_arrange_relay_draft(cx);
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                CatalogIcon::Sparkles,
+                                                11.,
+                                                palette.primary_fg,
+                                            ))
+                                            .child("智能编排"),
+                                    )
                                     .when(draft_len > 0, |el| {
                                         el.child(
                                             div()
                                                 .id("relay-modal-clear")
                                                 .px(px(7.))
-                                                .py(px(2.))
+                                                .py(px(2.5))
                                                 .rounded_md()
                                                 .bg(palette.card_solid_bg)
                                                 .border_1()
@@ -2839,6 +3348,7 @@ pub fn render_relay_order_modal(
                             .child(
                                 h_flex()
                                     .id("relay-modal-fallback-toggle")
+                                    .flex_shrink_0()
                                     .items_center()
                                     .gap(px(7.))
                                     .cursor_pointer()
@@ -2863,9 +3373,10 @@ pub fn render_relay_order_modal(
                         div()
                             .id("relay-modal-track-scroll")
                             .w_full()
-                            .max_h(px(118.))
+                            .max_h(px(124.))
                             .overflow_y_scroll()
-                            .child(track),
+                            .pr(px(4.))
+                            .child(div().w_full().py(px(2.)).child(track)),
                     ),
             )
             // 下层：点击即编号账号池
@@ -2882,8 +3393,9 @@ pub fn render_relay_order_modal(
                             .flex_shrink_0()
                             .w_full()
                             .items_center()
-                            .gap(px(10.))
-                            .child(div().flex_1().child(Input::new(&m.search_input)))
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w_0().child(Input::new(&m.search_input)))
+                            .child(model_dropdown)
                             .child(tier_pills)
                             .child(
                                 div()
@@ -3239,6 +3751,28 @@ pub fn render_onboarding_modal(
                 }
             }),
         ));
+
+    if ws.proxies.is_empty() {
+        let hop_hint = if m.default_local_hop.trim().is_empty() {
+            "请先在上方选中或填写本机代理端口（Clash / FlClash / v2rayN）".to_string()
+        } else {
+            format!(
+                "直接复用 {} 作为默认出口，无需额外购买独立 IP 即可立即切号与刷额度",
+                m.default_local_hop.trim()
+            )
+        };
+        setup_rows = setup_rows.child(toggle_row(
+            "onboarding-toggle-local-proxy",
+            "自动创建本机代理节点（免买独立 IP，立即上手）".into(),
+            hop_hint,
+            m.create_local_proxy,
+            Box::new(|w| {
+                if let Some(ref mut om) = w.onboarding_modal {
+                    om.create_local_proxy = !om.create_local_proxy;
+                }
+            }),
+        ));
+    }
 
     if let Some(ref em) = unimported_keyring {
         setup_rows = setup_rows.child(toggle_row(

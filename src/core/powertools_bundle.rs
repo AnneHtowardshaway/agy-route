@@ -91,7 +91,8 @@ pub fn native_bundle_hash() -> &'static str {
     &bundle().bundle_hash
 }
 
-/// 等价于 `/(?:\b(?:var|const|let)\s+|[,;])([A-Za-z_$][\w$]*)\s*=/g`，零正则依赖高速提取 `main.js` 顶层声明名。
+/// 等价于 `/(?:\b(?:var|const|let)\s+|[,;])([A-Za-z_$][\w$]*)\s*=|\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(/g`，
+/// 零正则依赖高速提取 `main.js` 顶层声明名与 `function` / `function*` 声明名（适配 Antigravity 2.39.0+ Closure IIFE）。
 pub fn declared_native_names(source: &str) -> Vec<String> {
     let bytes = source.as_bytes();
     let len = bytes.len();
@@ -104,6 +105,47 @@ pub fn declared_native_names(source: &str) -> Vec<String> {
     let mut i = 0usize;
     while i < len {
         let b = bytes[i];
+        // 分支 1: `function [*] <ident>(`
+        if b == b'f'
+            && (i == 0 || !is_ident_cont(bytes[i - 1]))
+            && bytes[i..].starts_with(b"function")
+        {
+            let mut p = i + 8;
+            let mut had_ws = false;
+            while p < len && bytes[p].is_ascii_whitespace() {
+                had_ws = true;
+                p += 1;
+            }
+            let mut had_star = false;
+            if p < len && bytes[p] == b'*' {
+                had_star = true;
+                p += 1;
+                while p < len && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+            }
+            if (had_ws || had_star) && p < len && is_ident_start(bytes[p]) {
+                let start = p;
+                let mut end = start + 1;
+                while end < len && is_ident_cont(bytes[end]) {
+                    end += 1;
+                }
+                let mut lp = end;
+                while lp < len && bytes[lp].is_ascii_whitespace() {
+                    lp += 1;
+                }
+                if lp < len && bytes[lp] == b'(' {
+                    let ident = &source[start..end];
+                    if seen.insert(ident.to_string()) {
+                        out.push(ident.to_string());
+                    }
+                    i = lp + 1;
+                    continue;
+                }
+            }
+        }
+
+        // 分支 2: `(var|const|let) <ident> =` 或 `[,;] <ident> =`
         let trigger_pos = if b == b',' || b == b';' {
             Some(i + 1)
         } else if (i == 0 || !is_ident_cont(bytes[i - 1]))
@@ -365,6 +407,19 @@ fn enforce_core_boundaries(map: &mut Map<String, Value>) {
     map.insert("contextLimit".into(), Value::from(0));
     map.insert("pricingMode".into(), Value::String("standard".into()));
     map.insert("multiAccount".into(), Value::Bool(true));
+    // 历史旧值 "auto"（取较低项）会导致输入框底栏时而显示 5h 时而显示周限，统一迁移为 "both"（5h / 周双显）
+    if matches!(
+        map.get("composerQuotaWindow").and_then(|v| v.as_str()),
+        None | Some("") | Some("auto")
+    ) {
+        map.insert("composerQuotaWindow".into(), Value::String("both".into()));
+    }
+    if matches!(
+        map.get("composerQuotaHaloWindow").and_then(|v| v.as_str()),
+        None | Some("") | Some("auto")
+    ) {
+        map.insert("composerQuotaHaloWindow".into(), Value::String("5h".into()));
+    }
 }
 
 /// 读取 `<data_dir>/powertools-data/settings.json`，并与默认配置及 `agy-route` 精简保护边界合并。
@@ -577,9 +632,9 @@ globalThis.__agyDashboard={{modelIdentity,timestampToMs,resolveWeeklyQuotaWindow
 globalThis.__agyAccounts={{resolveCurrentAccount,quotaGroupMeta,resolveModelQuotaGroup,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate}};}})();
 {bindings}
 globalThis.__agyNativeBootPending=true;
-(function boot(){{if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){{setTimeout(boot,100);return;}}try{{try{{globalThis.__agySwitchOverlay?.dispose?.();}}catch{{}}globalThis.__agyPowertools?.dispose();const resolved=globalThis.__agyResolveNativeBindings({names_js});globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;(function({{{aliases}}}){{
+(function boot(){{if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){{setTimeout(boot,100);return;}}const finish=resolved=>{{globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;try{{delete globalThis.__agyScopeExports;}}catch{{}}(function({{{aliases}}}){{
 {scripts}
-}})(resolved.bindings);}}catch(error){{globalThis.__agyCompatibilityError=error.message;console.error(error);}}finally{{delete globalThis.__agyNativeBootPending;}}}})();
+}})(resolved.bindings);}};const tryResolve=()=>{{try{{globalThis.__agySwitchOverlay?.dispose?.();}}catch{{}}globalThis.__agyPowertools?.dispose();return globalThis.__agyResolveNativeBindings({names_js});}};const callBootHost=(method,extra={{}})=>new Promise((resolve,reject)=>{{if(typeof globalThis.__agyPowertoolsHost!=='function'){{reject(new Error('host unavailable'));return;}}const reqId=-Math.floor(Math.random()*1e9+1);const prevRecv=globalThis.__agyPowertoolsReceive;let done=false;const cleanup=()=>{{clearTimeout(timer);if(globalThis.__agyPowertoolsReceive===bootRecv)globalThis.__agyPowertoolsReceive=prevRecv;}};const bootRecv=(id,payload)=>{{if(id===reqId){{if(done)return;done=true;cleanup();if(payload?.error)reject(new Error(payload.error));else resolve(payload);return;}}if(typeof prevRecv==='function')return prevRecv(id,payload);}};const timer=setTimeout(()=>{{if(!done){{done=true;cleanup();reject(new Error(method+' timeout'));}}}},15000);globalThis.__agyPowertoolsReceive=bootRecv;try{{globalThis.__agyPowertoolsHost(JSON.stringify({{id:reqId,method,...extra}}));}}catch(err){{if(!done){{done=true;cleanup();reject(err);}}}}}});try{{finish(tryResolve());delete globalThis.__agyNativeBootPending;}}catch(firstError){{if(typeof globalThis.__agyPowertoolsHost!=='function'){{globalThis.__agyCompatibilityError=firstError.message;console.error(firstError);delete globalThis.__agyNativeBootPending;return;}}callBootHost('native.bridgeScope').then(async()=>{{const resolved=tryResolve();const hookVars=[resolved.names.resolve,resolved.names.segment,resolved.names.menu,resolved.names.sidebarItems].filter(Boolean);if(hookVars.length){{try{{await callBootHost('native.installScopeHooks',{{names:hookVars}});}}catch(hookErr){{console.warn('[agy-powertools] scope hook install skipped:',hookErr?.message||hookErr);}}}}finish(resolved);}}).catch(err=>{{try{{delete globalThis.__agyScopeExports;}}catch{{}}globalThis.__agyCompatibilityError=(err&&String(err.message||'').startsWith('Antigravity compatibility:'))?err.message:firstError.message;console.error(firstError,err);}}).finally(()=>{{delete globalThis.__agyNativeBootPending;}});}}}})();
 }}"#,
         dashboard = b.dashboard,
         cache = b.cache,
@@ -596,13 +651,16 @@ mod tests {
 
     #[test]
     fn declared_native_names_extracts_top_level_bindings() {
-        let src = "var HC=fn1,IC=fn2;const XP=a=>a;let Wz=3;if(a==b){const inner=1;}";
+        let src = "var HC=fn1,IC=fn2;const XP=a=>a;let Wz=3;if(a==b){const inner=1;}function kS(a){return a;}async function hid(a){return a;}function* genFn(){yield 1;}function(){}";
         let names = declared_native_names(src);
         assert!(names.contains(&"HC".to_string()));
         assert!(names.contains(&"IC".to_string()));
         assert!(names.contains(&"XP".to_string()));
         assert!(names.contains(&"Wz".to_string()));
         assert!(names.contains(&"inner".to_string()));
+        assert!(names.contains(&"kS".to_string()));
+        assert!(names.contains(&"hid".to_string()));
+        assert!(names.contains(&"genFn".to_string()));
     }
 
     #[test]
@@ -617,6 +675,8 @@ mod tests {
             0,
         );
         assert!(src.contains("__agyResolveNativeBindings"));
+        assert!(src.contains("callBootHost('native.bridgeScope')"));
+        assert!(src.contains("callBootHost('native.installScopeHooks'"));
         assert!(src.contains("__agyDashboard"));
         assert!(src.contains("__agyAccounts"));
         assert!(src.contains(PLUGIN_VERSION));

@@ -13,7 +13,7 @@ use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::status_dot;
-use crate::ui::workspace::{EventsViewTab, NavTab, SettingsSection, Workspace};
+use crate::ui::workspace::{EventsViewTab, NavTab, Workspace};
 
 pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> impl IntoElement {
     let policy = IdeSplitPolicy::from_settings(&ws.settings);
@@ -141,8 +141,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         );
     }
 
-    let this_go_hop = this.clone();
+    let this_toggle_builtin = this.clone();
     let this_go_logs = this.clone();
+    let show_builtin = ws.routing_show_builtin;
     let active_proxy_label = ws
         .ide_router
         .proxy_name
@@ -193,74 +194,41 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .items_center()
                 .gap(px(7.))
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(5.))
+                    div()
+                        .id("routing-toggle-builtin")
                         .px(px(9.))
                         .py(px(4.5))
                         .rounded_lg()
-                        .bg(palette.muted_surface_bg)
+                        .bg(if show_builtin {
+                            palette.indigo_tint
+                        } else {
+                            palette.subtle_bg
+                        })
                         .border_1()
-                        .border_color(palette.border)
-                        .child(status_dot(
-                            if ws.ide_router.listening {
-                                palette.status_ok
-                            } else {
-                                palette.status_warn
-                            },
-                            ws.ide_router.listening,
-                            6.5,
-                        ))
-                        .child(
-                            div()
-                                .max_w(px(190.))
-                                .truncate()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_secondary)
-                                .child(format!(":{} · {}", ws.ide_router.port, active_proxy_label)),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .id("routing-hop-status-btn")
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(9.))
-                        .py(px(4.5))
-                        .rounded_lg()
-                        .bg(palette.muted_surface_bg)
-                        .border_1()
-                        .border_color(palette.border)
+                        .border_color(if show_builtin {
+                            palette.accent_indigo.opacity(0.35)
+                        } else {
+                            palette.border
+                        })
                         .cursor_pointer()
-                        .hover(|s| s.bg(palette.subtle_bg))
-                        .on_click(move |_, window, cx| {
-                            let _ = this_go_hop.update(cx, |w, cx| {
-                                w.settings_section = SettingsSection::Proxy;
-                                w.switch_tab(NavTab::Settings, window, cx);
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if show_builtin {
+                            palette.accent_indigo
+                        } else {
+                            palette.text_secondary
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = this_toggle_builtin.update(cx, |w, cx| {
+                                w.routing_show_builtin = !w.routing_show_builtin;
+                                cx.notify();
                             });
                         })
-                        .child(status_dot(
-                            if !has_hop {
-                                palette.status_idle
-                            } else if ws.hop_status.online {
-                                palette.status_ok
-                            } else {
-                                palette.status_err
-                            },
-                            has_hop && ws.hop_status.online,
-                            6.5,
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(palette.text_secondary)
-                                .child(if has_hop {
-                                    format!("跳板 {hop_addr}")
-                                } else {
-                                    "未配前置跳板 · 去配置".to_string()
-                                }),
-                        ),
+                        .child(if show_builtin {
+                            "隐藏内置规则 ▴"
+                        } else {
+                            "查看内置规则 ▾"
+                        }),
                 )
                 .child(
                     h_flex()
@@ -690,28 +658,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 .w_full()
                                 .gap(px(6.))
                                 .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child(format!(
-                                                    "自定义规则 ({})",
-                                                    extra_account_list.len()
-                                                )),
-                                        )
-                                        .when(!extra_account_list.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(palette.text_faint)
-                                                    .child("点击删除"),
-                                            )
-                                        }),
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(format!(
+                                            "自定义规则 ({})",
+                                            extra_account_list.len()
+                                        )),
                                 )
                                 .child(if extra_account_list.is_empty() {
                                     div()
@@ -731,23 +685,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                     col1_custom.into_any_element()
                                 }),
                         )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .pt(px(8.))
-                                .border_t_1()
-                                .border_color(palette.divider)
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.text_secondary)
-                                        .child("Google / Antigravity 核心（锁定）"),
-                                )
-                                .child(core_chips),
-                        )
-                        .when(adj_visible > 0, |el| {
+                        .when(show_builtin, |el| {
                             el.child(
                                 v_flex()
                                     .w_full()
@@ -758,12 +696,30 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                     .child(
                                         div()
                                             .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.text_muted)
-                                            .child("Google 遥测与周边（默认）"),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_secondary)
+                                            .child("Google / Antigravity 核心（锁定）"),
                                     )
-                                    .child(adj_chips),
+                                    .child(core_chips),
                             )
+                            .when(adj_visible > 0, |el2| {
+                                el2.child(
+                                    v_flex()
+                                        .w_full()
+                                        .pt(px(8.))
+                                        .border_t_1()
+                                        .border_color(palette.divider)
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(palette.text_muted)
+                                                .child("Google 遥测与周边（默认）"),
+                                        )
+                                        .child(adj_chips),
+                                )
+                            })
                         }),
                 ),
         );
@@ -812,7 +768,6 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         ("仅以下规则生效", palette.subtle_bg, palette.text_muted)
     };
 
-    let this_cfg_hop = this.clone();
     let col2 = v_flex()
         .flex_1()
         .min_w_0()
@@ -899,92 +854,16 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     v_flex()
                         .w_full()
                         .gap(px(12.))
-                        .when(effective_default_hop, |el| {
-                            el.child(
-                                v_flex()
-                                    .w_full()
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .gap(px(3.))
-                                    .rounded_xl()
-                                    .bg(palette.ok_tint)
-                                    .border_1()
-                                    .border_color(palette.status_ok.opacity(0.35))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.status_ok)
-                                            .child("其余未匹配域名 (*)"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.text_secondary)
-                                            .child("未命中规则的流量默认走此前置"),
-                                    ),
-                            )
-                        })
-                        .when(!has_hop, |el| {
-                            el.child(
-                                h_flex()
-                                    .id("routing-col2-goto-hop")
-                                    .w_full()
-                                    .px(px(10.))
-                                    .py(px(7.))
-                                    .rounded_xl()
-                                    .bg(palette.warn_tint)
-                                    .border_1()
-                                    .border_color(palette.status_warn.opacity(0.35))
-                                    .items_center()
-                                    .justify_between()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.88))
-                                    .on_click(move |_, window, cx| {
-                                        let _ = this_cfg_hop.update(cx, |w, cx| {
-                                            w.settings_section = SettingsSection::Proxy;
-                                            w.switch_tab(NavTab::Settings, window, cx);
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.status_warn)
-                                            .child("未配前置跳板，命中此栏暂回落直连"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.status_warn)
-                                            .child("去配置 →"),
-                                    ),
-                            )
-                        })
                         .child(
                             v_flex()
                                 .w_full()
                                 .gap(px(6.))
                                 .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child(format!("自定义规则 ({col2_count})")),
-                                        )
-                                        .when(col2_count > 0, |el| {
-                                            el.child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(palette.text_faint)
-                                                    .child("点击删除"),
-                                            )
-                                        }),
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(format!("自定义规则 ({col2_count})")),
                                 )
                                 .child(if col2_count == 0 {
                                     div()
@@ -999,9 +878,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                         .text_size(px(11.))
                                         .text_color(palette.text_faint)
                                         .child(if effective_default_hop {
-                                            "留空 · 未命中流量已默认走前置"
+                                            "未命中流量默认走前置"
                                         } else {
-                                            "留空 · 填入域名单独走前置，如 github.com"
+                                            "留空 · 可加 github.com 等"
                                         })
                                         .into_any_element()
                                 } else {
@@ -1134,56 +1013,16 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     v_flex()
                         .w_full()
                         .gap(px(12.))
-                        .when(effective_default_direct, |el| {
-                            el.child(
-                                v_flex()
-                                    .w_full()
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .gap(px(3.))
-                                    .rounded_xl()
-                                    .bg(palette.warn_tint)
-                                    .border_1()
-                                    .border_color(palette.accent_amber.opacity(0.35))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.accent_amber)
-                                            .child("其余未匹配域名 (*)"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.text_secondary)
-                                            .child("未命中规则的流量默认本机直连"),
-                                    ),
-                            )
-                        })
                         .child(
                             v_flex()
                                 .w_full()
                                 .gap(px(6.))
                                 .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .child(format!("自定义规则 ({col3_count})")),
-                                        )
-                                        .when(col3_count > 0, |el| {
-                                            el.child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(palette.text_faint)
-                                                    .child("点击删除"),
-                                            )
-                                        }),
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(format!("自定义规则 ({col3_count})")),
                                 )
                                 .child(if col3_count == 0 {
                                     div()
@@ -1198,31 +1037,33 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                         .text_size(px(11.))
                                         .text_color(palette.text_faint)
                                         .child(if effective_default_hop {
-                                            "留空 · 填入国内/内网服务单独直连，如 aliyun.com"
+                                            "留空 · 可加 aliyun.com 等直连域名"
                                         } else {
-                                            "留空 · 未命中流量已默认直连"
+                                            "未命中流量默认直连"
                                         })
                                         .into_any_element()
                                 } else {
                                     col3_custom.into_any_element()
                                 }),
                         )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .pt(px(8.))
-                                .border_t_1()
-                                .border_color(palette.divider)
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.text_secondary)
-                                        .child("本地与局域网（内置）"),
-                                )
-                                .child(local_chips),
-                        ),
+                        .when(show_builtin, |el| {
+                            el.child(
+                                v_flex()
+                                    .w_full()
+                                    .pt(px(8.))
+                                    .border_t_1()
+                                    .border_color(palette.divider)
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_secondary)
+                                            .child("本地与局域网（内置）"),
+                                    )
+                                    .child(local_chips),
+                            )
+                        }),
                 ),
         );
 

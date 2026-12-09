@@ -2,8 +2,8 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::bridge::BridgeManager;
 use crate::core::fingerprint::{
-    clear_credential_user_scope, ensure_baseline_backup, sync_app_storage_onboarding,
-    write_agy_installation_id, write_desktop_device_profile,
+    clean_electron_tracking_state, clear_credential_user_scope, ensure_baseline_backup,
+    sync_app_storage_onboarding, write_agy_installation_id, write_desktop_device_profile,
 };
 use crate::core::keyring_win::{sync_file_credentials, write_and_verify_system_keyring};
 use crate::core::models::{AccountRecord, AppSettings, ProxyNode, SwitchTarget};
@@ -348,19 +348,20 @@ pub async fn perform_account_switch(
 
     let is_gcp_tos = is_gcp_enterprise_client(account.token.oauth_client_key.as_deref());
 
-    // 按目标端隔离写文件凭据、清理 credential-user-scope、同步 app_storage.json、vscdb 与全套设备指纹
-    let (vscdb_updated, scope_cleared, app_storage_synced) = match opts.target {
+    // 按目标端隔离写文件凭据、清理 credential-user-scope、轻隔离清理 Electron 跨号追踪态、同步 app_storage.json、vscdb 与全套设备指纹
+    let (vscdb_updated, scope_cleared, app_storage_synced, cleaned_tracking_items) = match opts.target {
         SwitchTarget::Agy => {
             if settings.sync_agy_file_fallback {
                 sync_file_credentials(&account, false, true)?;
             }
             write_agy_installation_id(&account.device_profile.agy_installation_id)?;
-            // 静默切号时，若桌面端当前未运行，顺手同步桌面端状态，避免后续直接打开桌面端串号
+            // 静默切号时，若桌面端当前未运行，顺手同步桌面端状态并轻清理跨号追踪态，避免后续直接打开桌面端串号
             if !opts.launch_after_switch
                 && list_running_desktop_pids(SwitchTarget::Classic).is_empty()
             {
                 let _ = sync_file_credentials(&account, true, false);
                 let cleared = clear_credential_user_scope(SwitchTarget::Classic).unwrap_or(false);
+                let cleaned = clean_electron_tracking_state(SwitchTarget::Classic);
                 let app_synced = sync_app_storage_onboarding(
                     SwitchTarget::Classic,
                     &account.email,
@@ -369,20 +370,21 @@ pub async fn perform_account_switch(
                 .unwrap_or(false);
                 let _ = write_desktop_device_profile(SwitchTarget::Classic, &account.device_profile);
                 let vscdb = inject_vscdb_for_target(SwitchTarget::Classic, &account).unwrap_or(false);
-                (vscdb, cleared, app_synced)
+                (vscdb, cleared, app_synced, cleaned)
             } else {
-                (false, false, false)
+                (false, false, false, 0)
             }
         }
         SwitchTarget::Classic | SwitchTarget::Ide => {
             sync_file_credentials(&account, true, false)?;
             write_agy_installation_id(&account.device_profile.agy_installation_id)?;
             let cleared = clear_credential_user_scope(opts.target)?;
+            let cleaned = clean_electron_tracking_state(opts.target);
             let app_synced =
                 sync_app_storage_onboarding(opts.target, &account.email, is_gcp_tos)?;
             write_desktop_device_profile(opts.target, &account.device_profile)?;
             let vscdb = inject_vscdb_for_target(opts.target, &account)?;
-            (vscdb, cleared, app_synced)
+            (vscdb, cleared, app_synced, cleaned)
         }
     };
     drop(cross_keyring_lock);
@@ -409,11 +411,16 @@ pub async fn perform_account_switch(
 
     let msg = if let Some(rp) = ide_router_port {
         format!(
-            "切换至 {} ({} · 动态路由 127.0.0.1:{rp} -> :{}){}{}",
+            "切换至 {} ({} · 动态路由 127.0.0.1:{rp} -> :{}){}{}{}",
             opts.target.as_str(),
             proxy.name,
             local_port,
             if scope_cleared { " · 已清 scope" } else { "" },
+            if cleaned_tracking_items > 0 {
+                format!(" · 已清追踪态 {cleaned_tracking_items} 项")
+            } else {
+                String::new()
+            },
             if launched { " · 已独立路由重启" } else { "" }
         )
     } else {
@@ -449,6 +456,109 @@ pub async fn perform_account_switch(
         launched,
         warning,
     })
+}
+
+/// 运行中热重载对齐 `:18921` 时的护栏结果。
+#[derive(Clone, Debug)]
+pub enum HotReloadIdeRouteOutcome {
+    /// 已正常同步至目标活跃账号与出口（IDE 未运行，或账号/出口未发生跳变）。
+    Synced(Option<(AccountRecord, ProxyNode, u16)>),
+    /// 检测到 Antigravity IDE 正在运行，且此次变更会导致运行中 IDE 切换账号或跳变出口 IP，已延迟生效并保持原出口不断流。
+    DeferredWhileIdeRunning {
+        current_email: String,
+        current_proxy: String,
+        pending_email: String,
+        pending_proxy: String,
+    },
+}
+
+/// 带运行中 IDE 防跳 IP 护栏的 `:18921` 对齐函数（供 `/api/reload` 与 `BindAccountProxy` 等热更新入口调用）。
+///
+/// 策略：
+/// - 若 Antigravity 桌面端当前未运行，直接执行完整对齐；
+/// - 若 Antigravity 正在运行且 `:18921` 已有活跃路由：
+///   - 若原出口节点已被删除/禁用/标记送中，仍立即 Fail-Closed 清空路由；
+///   - 若只是切换到了其他账号或为当前号换绑了不同代理节点，则拒绝静默热切（避免运行中会话瞬间跳 IP），
+///     留待用户执行受控冷切（切 IDE / 托管重启）后生效。
+pub async fn sync_ide_route_guarded_for_hot_reload(
+    store: &Store,
+    bridge: &BridgeManager,
+) -> Result<HotReloadIdeRouteOutcome> {
+    let settings = store.load_settings()?;
+    let router_port = bridge
+        .ensure_ide_router_running(settings.ide_router_port)
+        .await?;
+    let ide_running = !list_running_desktop_pids(SwitchTarget::Classic).is_empty();
+    if !ide_running {
+        return Ok(HotReloadIdeRouteOutcome::Synced(
+            sync_ide_route_to_active_account(store, bridge).await?,
+        ));
+    }
+
+    let snap = bridge.ide_router_snapshot(router_port).await;
+    let (Some(cur_acc_id), Some(cur_proxy_id)) = (snap.account_id.clone(), snap.proxy_id.clone())
+    else {
+        return Ok(HotReloadIdeRouteOutcome::Synced(
+            sync_ide_route_to_active_account(store, bridge).await?,
+        ));
+    };
+
+    // 若当前运行中 IDE 使用的出口节点本身已不可用（禁用 / 送中 / 删除），立即 Fail-Closed 熔断，绝不继续放行。
+    let cur_proxy_ok = store
+        .get_proxy(&cur_proxy_id)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.enabled && p.hk_redirected != Some(true));
+    if !cur_proxy_ok {
+        bridge.clear_ide_route().await;
+        return Ok(HotReloadIdeRouteOutcome::Synced(None));
+    }
+
+    // 检查即将对齐的目标账号与出口是否会导致运行中 IDE 串号或瞬跳 IP
+    let (active_email, _) = detect_active_system_state_with_store(Some(store), &settings);
+    let target_pair = match active_email {
+        Some(ref em) => match store.find_account_by_email(em)? {
+            Some(acc) if !acc.disabled => match resolve_bound_proxy(store, &acc) {
+                Ok(proxy) => Some((acc, proxy)),
+                Err(_) => None,
+            },
+            _ => None,
+        },
+        None => None,
+    };
+
+    match target_pair {
+        Some((acc, proxy)) if acc.id == cur_acc_id && proxy.id == cur_proxy_id => {
+            // 同号同出口节点（仅元数据更新或无变化），安全同步
+            Ok(HotReloadIdeRouteOutcome::Synced(
+                sync_ide_route_to_active_account(store, bridge).await?,
+            ))
+        }
+        Some((acc, proxy)) => Ok(HotReloadIdeRouteOutcome::DeferredWhileIdeRunning {
+            current_email: snap.account_email.unwrap_or(cur_acc_id),
+            current_proxy: snap.proxy_name.unwrap_or(cur_proxy_id),
+            pending_email: acc.email,
+            pending_proxy: proxy.name,
+        }),
+        None => {
+            // 目标账号被停用/解绑/删除且与当前运行中 IDE 属于同一账号时，必须 Fail-Closed 清空
+            let cur_acc_still_valid = store
+                .get_account(&cur_acc_id)
+                .ok()
+                .flatten()
+                .is_some_and(|a| !a.disabled && a.bound_proxy_id.is_some());
+            if !cur_acc_still_valid {
+                bridge.clear_ide_route().await;
+                return Ok(HotReloadIdeRouteOutcome::Synced(None));
+            }
+            Ok(HotReloadIdeRouteOutcome::DeferredWhileIdeRunning {
+                current_email: snap.account_email.unwrap_or(cur_acc_id),
+                current_proxy: snap.proxy_name.unwrap_or(cur_proxy_id),
+                pending_email: active_email.unwrap_or_else(|| "未登录".into()),
+                pending_proxy: "未绑定".into(),
+            })
+        }
+    }
 }
 
 /// 根据当前 Windows Keyring 中的激活账号自动对齐 `18921` IDE 动态路由口（启动守护与直启 IDE 时调用）。

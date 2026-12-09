@@ -17,11 +17,12 @@ use crate::bridge::split::{
 use crate::core::autoswitch::{AutoSwitchCandidate, AutoSwitchStatus};
 use crate::core::browser::{CamoufoxInstallProgress, normalize_profile_dir_key};
 use crate::core::discovery::DetectedInstall;
+use crate::core::acp_config::AcpConfigStatus;
 use crate::core::mcp_config::McpConfigStatus;
 use crate::core::models::{
-    AccountRecord, AppSettings, BRIDGE_PORT_MAX, BRIDGE_PORT_MIN, BridgeMode,
-    BrowserRegistrySummary, CamoufoxStatus, CliShimStatus, HopStatus, ProxyNode, SwitchEvent,
-    SwitchTarget,
+    AccountRecord, AcpLiveSessionSnapshot, AcpSelfTestReport, AppSettings, BRIDGE_PORT_MAX,
+    BRIDGE_PORT_MIN, BridgeMode, BrowserRegistrySummary, CamoufoxStatus, CliShimStatus, HopStatus,
+    ProxyNode, SwitchEvent, SwitchTarget,
 };
 use crate::core::process::{IdeRuntimeStatus, open_url_in_browser};
 use crate::core::switcher::SwitchOptions;
@@ -30,11 +31,11 @@ use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::tray::{self, TrayAction};
 use crate::ui::widgets::{
-    brand_logo, pill_btn_base, raised_nav_btn, round_icon_btn_base, status_dot,
+    brand_logo, pill_btn_base, pill_track, raised_nav_btn, round_icon_btn_base, status_dot,
 };
 use crate::ui::{
-    accounts_view, dashboard_view, events_settings_view, ide_enhance_view, mcp_view, modals,
-    proxies_view, routing_view, theme,
+    accounts_view, acp_view, dashboard_view, events_settings_view, ide_enhance_view, mcp_view,
+    modals, proxies_view, routing_view, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +45,9 @@ pub enum NavTab {
     Proxies,
     Routing,
     Mcp,
+    Acp,
     IdeEnhance,
+    Cli,
     Settings,
     Events,
 }
@@ -73,21 +76,137 @@ pub enum ProxyLogFilter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountFilter {
+pub enum AccountStatusFilter {
     All,
     Healthy,
-    Ultra,
-    Pro,
-    Free,
     Unbound,
     Issue,
     Disabled,
+}
+
+impl AccountStatusFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部状态",
+            Self::Healthy => "可用健康",
+            Self::Unbound => "待绑桥接",
+            Self::Issue => "异常 / 受限",
+            Self::Disabled => "已停用",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Healthy => "可用健康",
+            Self::Unbound => "待绑桥接",
+            Self::Issue => "异常 / 受限",
+            Self::Disabled => "已停用",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountModelFilter {
+    All,
+    /// 任意高级模型（Gemini 4 旗舰或 Claude）—— 一键排除 Free 与残血 Pro
+    Advanced,
+    /// Gemini 4 旗舰（Argon / Carbon / Neon，排除仅 Hydrogen）
+    G4Flagship,
+    G4Carbon,
+    G4Neon,
+    G4Argon,
+    Claude,
+    /// 无高级模型（仅 G4 Hydrogen / Flash / Free / 未开放）
+    NoAdvanced,
+}
+
+impl AccountModelFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部模型",
+            Self::Advanced => "含高级模型（G4 旗舰 / Claude）",
+            Self::G4Flagship => "G4 旗舰（Carbon / Neon / Argon）",
+            Self::G4Carbon => "G4 Carbon",
+            Self::G4Neon => "G4 Neon",
+            Self::G4Argon => "G4 Argon",
+            Self::Claude => "Claude（Opus / Sonnet）",
+            Self::NoAdvanced => "无高级模型（仅基础 / Free）",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Advanced => "高级模型",
+            Self::G4Flagship => "G4 旗舰",
+            Self::G4Carbon => "G4 Carbon",
+            Self::G4Neon => "G4 Neon",
+            Self::G4Argon => "G4 Argon",
+            Self::Claude => "Claude",
+            Self::NoAdvanced => "无高级模型",
+        }
+    }
+
+    pub fn matches(self, caps: crate::ui::widgets::AccountModelCaps) -> bool {
+        match self {
+            Self::All => true,
+            Self::Advanced => caps.has_advanced(),
+            Self::G4Flagship => caps.has_g4_flagship(),
+            Self::G4Carbon => caps.g4_carbon,
+            Self::G4Neon => caps.g4_neon,
+            Self::G4Argon => caps.g4_argon,
+            Self::Claude => caps.claude,
+            Self::NoAdvanced => !caps.has_advanced(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountTierFilter {
+    All,
+    Ultra,
+    Pro,
+    Free,
+}
+
+impl AccountTierFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部等级",
+            Self::Ultra => "Ultra",
+            Self::Pro => "Pro",
+            Self::Free => "Free",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Ultra => "Ultra",
+            Self::Pro => "Pro",
+            Self::Free => "Free",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountFilterMenu {
+    Model,
+    Status,
+    Tier,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountViewMode {
     Grid,
     Table,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountsSubTab {
+    List,
+    AutoRelay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +274,8 @@ pub struct RelayOrderModalState {
     pub search_input: Entity<InputState>,
     pub search_query: String,
     pub tier_filter: String,
+    pub model_filter: AccountModelFilter,
+    pub model_menu_open: bool,
     pub _search_sub: Subscription,
 }
 
@@ -192,6 +313,7 @@ pub struct SettingsFormState {
 pub struct OnboardingModalState {
     pub default_local_hop: String,
     pub hop_input_synced: bool,
+    pub create_local_proxy: bool,
     pub install_shortcut: bool,
     pub enable_autostart: bool,
     pub install_cli_shims: bool,
@@ -202,13 +324,23 @@ pub struct OnboardingModalState {
 pub struct Workspace {
     pub backend: Option<BackendHandle>,
     pub tab: NavTab,
+    pub last_main_tab: NavTab,
+    pub last_network_tab: NavTab,
+    pub last_client_tab: NavTab,
+    pub last_protocol_tab: NavTab,
     pub settings_section: SettingsSection,
     pub events_tab: EventsViewTab,
     pub proxy_log_filter: ProxyLogFilter,
-    pub filter: AccountFilter,
+    pub account_status_filter: AccountStatusFilter,
+    pub account_model_filter: AccountModelFilter,
+    pub account_tier_filter: AccountTierFilter,
+    pub account_filter_menu: Option<AccountFilterMenu>,
     pub account_view_mode: AccountViewMode,
+    pub accounts_sub_tab: AccountsSubTab,
     pub proxy_filter: ProxyFilter,
+    pub proxy_filter_menu_open: bool,
     pub proxy_view_mode: AccountViewMode,
+    pub routing_show_builtin: bool,
     pub expanded_proxy_bindings: HashSet<String>,
     pub search_input: Entity<InputState>,
     pub search_query: String,
@@ -228,6 +360,13 @@ pub struct Workspace {
     pub cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus,
     pub mcp_config: McpConfigStatus,
     pub mcp_snippet_tab: usize,
+    pub mcp_order_expanded: bool,
+    pub acp_config: AcpConfigStatus,
+    pub acp_live_sessions: Vec<AcpLiveSessionSnapshot>,
+    pub acp_self_test: Option<AcpSelfTestReport>,
+    pub acp_self_testing: bool,
+    pub acp_snippet_tab: usize,
+    pub acp_order_expanded: bool,
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
@@ -312,13 +451,23 @@ impl Workspace {
         let mut ws = Self {
             backend: backend.clone(),
             tab: NavTab::Dashboard,
+            last_main_tab: NavTab::Dashboard,
+            last_network_tab: NavTab::Proxies,
+            last_client_tab: NavTab::IdeEnhance,
+            last_protocol_tab: NavTab::Acp,
             settings_section: SettingsSection::General,
             events_tab: EventsViewTab::Account,
             proxy_log_filter: ProxyLogFilter::All,
-            filter: AccountFilter::All,
+            account_status_filter: AccountStatusFilter::All,
+            account_model_filter: AccountModelFilter::All,
+            account_tier_filter: AccountTierFilter::All,
+            account_filter_menu: None,
             account_view_mode: AccountViewMode::Grid,
+            accounts_sub_tab: AccountsSubTab::List,
             proxy_filter: ProxyFilter::All,
+            proxy_filter_menu_open: false,
             proxy_view_mode: AccountViewMode::Grid,
+            routing_show_builtin: false,
             expanded_proxy_bindings: HashSet::new(),
             search_input,
             search_query: String::new(),
@@ -340,6 +489,13 @@ impl Workspace {
             cli_statusline: crate::core::cli_statusline::StatuslineConfigStatus::default(),
             mcp_config: McpConfigStatus::default(),
             mcp_snippet_tab: 0,
+            mcp_order_expanded: false,
+            acp_config: AcpConfigStatus::default(),
+            acp_live_sessions: Vec::new(),
+            acp_self_test: None,
+            acp_self_testing: false,
+            acp_snippet_tab: 0,
+            acp_order_expanded: false,
             hop_status: HopStatus {
                 addr: settings.default_local_hop.clone(),
                 online: false,
@@ -518,9 +674,12 @@ impl Workspace {
                             cx.notify();
                         }
                     }
-                    // 每 ~2.5s 做一次纯本机桥接遥测刷新（0 外网请求，实时显示连接数/字节/最近命中域名与 hop 状态）
+                    // 每 ~2.5s 做一次纯本机桥接遥测刷新（0 外网请求，实时显示连接数/字节/最近命中域名与 hop/ACP 状态）
                     if ticks % 16 == 0
-                        && matches!(ws.tab, NavTab::Dashboard | NavTab::Proxies | NavTab::Events)
+                        && matches!(
+                            ws.tab,
+                            NavTab::Dashboard | NavTab::Proxies | NavTab::Acp | NavTab::Events
+                        )
                         && ws.backend.is_some()
                     {
                         ws.send_cmd(BackendCmd::RefreshLiveTelemetry);
@@ -566,6 +725,7 @@ impl Workspace {
                 browser_registry,
                 ide_runtime,
                 running_browser_profiles,
+                acp_live_sessions,
             } => {
                 self.bridges = bridges;
                 self.ide_router = ide_router;
@@ -574,6 +734,11 @@ impl Workspace {
                 self.browser_registry = browser_registry;
                 self.ide_runtime = ide_runtime;
                 self.running_browser_profiles = running_browser_profiles;
+                self.acp_live_sessions = acp_live_sessions;
+            }
+            BackendEvent::AcpSelfTestDone(report) => {
+                self.acp_self_testing = false;
+                self.acp_self_test = Some(report);
             }
             BackendEvent::CamoufoxInstallProgress(prog) => {
                 if prog.active {
@@ -680,6 +845,18 @@ impl Workspace {
             || self.settings.default_local_hop != snap.settings.default_local_hop;
         self.accounts = snap.accounts;
         self.proxies = snap.proxies;
+        // 若“添加账号”弹窗正处于无代理空态，在用户点击「一键使用本机代理」后自动帮选首个可用节点
+        if let Some(ref mut om) = self.oauth_modal {
+            if om.selected_proxy_id.is_none() {
+                if let Some(first_ok) = self
+                    .proxies
+                    .iter()
+                    .find(|p| p.enabled && p.hk_redirected != Some(true))
+                {
+                    om.selected_proxy_id = Some(first_ok.id.clone());
+                }
+            }
+        }
         self.bridges = snap.bridges;
         self.ide_router = snap.ide_router;
         self.auto_switch = snap.auto_switch;
@@ -689,6 +866,8 @@ impl Workspace {
         self.cli_shims = snap.cli_shims;
         self.cli_statusline = snap.cli_statusline;
         self.mcp_config = snap.mcp_config;
+        self.acp_config = snap.acp_config;
+        self.acp_live_sessions = snap.acp_live_sessions;
         self.hop_status = snap.hop_status;
         self.browser_registry = snap.browser_registry;
         self.camoufox = snap.camoufox;
@@ -734,7 +913,7 @@ impl Workspace {
         self.active_agy_installation_id = snap.active_agy_installation_id;
         self.settings = snap.settings;
         if !self.settings_form_initialized
-            || !matches!(self.tab, NavTab::Settings | NavTab::IdeEnhance)
+            || !matches!(self.tab, NavTab::Settings | NavTab::IdeEnhance | NavTab::Cli)
             || path_or_hop_changed
         {
             self.settings_form = Self::build_settings_form(&self.settings, window, cx);
@@ -880,55 +1059,105 @@ impl Workspace {
             .count()
     }
 
+    pub fn has_active_account_filters(&self) -> bool {
+        self.account_status_filter != AccountStatusFilter::All
+            || self.account_model_filter != AccountModelFilter::All
+            || self.account_tier_filter != AccountTierFilter::All
+            || !self.search_query.is_empty()
+    }
+
+    pub fn is_flagship_preset_active(&self) -> bool {
+        self.account_status_filter == AccountStatusFilter::Healthy
+            && self.account_model_filter == AccountModelFilter::Advanced
+            && self.account_tier_filter == AccountTierFilter::All
+    }
+
+    pub fn account_matches_filters(
+        &self,
+        a: &AccountRecord,
+        status: AccountStatusFilter,
+        model: AccountModelFilter,
+        tier: AccountTierFilter,
+    ) -> bool {
+        let status_ok = match status {
+            AccountStatusFilter::All => true,
+            AccountStatusFilter::Healthy => self.is_account_healthy(a),
+            AccountStatusFilter::Unbound => a.bound_proxy_id.is_none(),
+            AccountStatusFilter::Issue => {
+                !a.disabled && a.quota.as_ref().is_some_and(|q| q.has_ide_issue())
+            }
+            AccountStatusFilter::Disabled => a.disabled,
+        };
+        if !status_ok {
+            return false;
+        }
+        let tier_ok = match tier {
+            AccountTierFilter::All => true,
+            AccountTierFilter::Ultra => a.tier_label() == "ULTRA",
+            AccountTierFilter::Pro => a.tier_label() == "PRO",
+            AccountTierFilter::Free => a.tier_label() == "FREE",
+        };
+        if !tier_ok {
+            return false;
+        }
+        if model != AccountModelFilter::All {
+            let caps = crate::ui::widgets::account_model_caps(a);
+            if !model.matches(caps) {
+                return false;
+            }
+        }
+        if self.search_query.is_empty() {
+            return true;
+        }
+        let q = &self.search_query;
+        if a.email.to_ascii_lowercase().contains(q) || a.notes.to_ascii_lowercase().contains(q) {
+            return true;
+        }
+        if let Some(p) = self.proxy_for(a.bound_proxy_id.as_deref()) {
+            if p.name.to_ascii_lowercase().contains(q)
+                || p.effective_port().to_string().contains(q)
+                || p.last_egress_ip
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(q)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn count_accounts_for(
+        &self,
+        status: AccountStatusFilter,
+        model: AccountModelFilter,
+        tier: AccountTierFilter,
+    ) -> usize {
+        self.accounts
+            .iter()
+            .filter(|a| self.account_matches_filters(a, status, model, tier))
+            .count()
+    }
+
     pub fn filtered_accounts(&self) -> Vec<&AccountRecord> {
         let mut list: Vec<&AccountRecord> = self
             .accounts
             .iter()
             .filter(|a| {
-                let tier_ok = match self.filter {
-                    AccountFilter::All => true,
-                    AccountFilter::Healthy => self.is_account_healthy(a),
-                    AccountFilter::Ultra => a.tier_label() == "ULTRA",
-                    AccountFilter::Pro => a.tier_label() == "PRO",
-                    AccountFilter::Free => a.tier_label() == "FREE",
-                    AccountFilter::Unbound => a.bound_proxy_id.is_none(),
-                    AccountFilter::Issue => {
-                        !a.disabled && a.quota.as_ref().is_some_and(|q| q.has_ide_issue())
-                    }
-                    AccountFilter::Disabled => a.disabled,
-                };
-                if !tier_ok {
-                    return false;
-                }
-                if self.search_query.is_empty() {
-                    return true;
-                }
-                let q = &self.search_query;
-                if a.email.to_ascii_lowercase().contains(q)
-                    || a.notes.to_ascii_lowercase().contains(q)
-                {
-                    return true;
-                }
-                if let Some(p) = self.proxy_for(a.bound_proxy_id.as_deref()) {
-                    if p.name.to_ascii_lowercase().contains(q)
-                        || p.effective_port().to_string().contains(q)
-                        || p.last_egress_ip
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(q)
-                    {
-                        return true;
-                    }
-                }
-                false
+                self.account_matches_filters(
+                    a,
+                    self.account_status_filter,
+                    self.account_model_filter,
+                    self.account_tier_filter,
+                )
             })
             .collect();
 
-        // 智能排序：生效中置顶 -> 可用健康(ULTRA > PRO > FREE) -> 待验证/受限 -> TOS封禁 -> 已禁用
+        // 智能排序：生效中置顶 -> 可用健康(满血G4+Claude > 单高级模型 > 无高级模型; ULTRA > PRO > FREE) -> 待验证/受限 -> TOS封禁 -> 已禁用
         let active_email = self.active_keyring_email.as_deref();
         list.sort_by(|a, b| {
-            let rank = |acc: &AccountRecord| -> (u8, u8, String) {
+            let rank = |acc: &AccountRecord| -> (u8, u8, u8, String) {
                 let is_active = active_email
                     .map(|e| e.eq_ignore_ascii_case(&acc.email))
                     .unwrap_or(false);
@@ -945,13 +1174,26 @@ impl Workspace {
                 } else {
                     2 // 无异常但未绑/出口离线
                 };
+                let caps = crate::ui::widgets::account_model_caps(acc);
+                let model_rank = if caps.is_full_flagship() {
+                    0
+                } else if caps.has_advanced() {
+                    1
+                } else {
+                    2
+                };
                 let tier_rank = match acc.tier_label() {
                     "ULTRA" => 0,
                     "PRO" => 1,
                     "FREE" => 2,
                     _ => 3,
                 };
-                (health_bucket, tier_rank, acc.email.to_ascii_lowercase())
+                (
+                    health_bucket,
+                    model_rank,
+                    tier_rank,
+                    acc.email.to_ascii_lowercase(),
+                )
             };
             rank(a).cmp(&rank(b))
         });
@@ -1167,7 +1409,7 @@ impl Workspace {
             .collect();
         let fallback_pool = self.settings.auto_switch_fallback_pool;
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("按邮箱 / 别名 / 节点名快速筛选")
+            InputState::new(window, cx).placeholder("按邮箱 / 别名 / 节点 / IP 筛选")
         });
         let sub = cx.subscribe(&search_input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -1184,6 +1426,8 @@ impl Workspace {
             search_input,
             search_query: String::new(),
             tier_filter: "all".into(),
+            model_filter: AccountModelFilter::Advanced,
+            model_menu_open: false,
             _search_sub: sub,
         });
         cx.notify();
@@ -1205,9 +1449,12 @@ impl Workspace {
                 .iter()
                 .any(|a| a.email.eq_ignore_ascii_case(em))
         });
+        let should_create_local_proxy =
+            self.proxies.is_empty() && !default_local_hop.trim().is_empty();
         self.onboarding_modal = Some(OnboardingModalState {
             default_local_hop,
             hop_input_synced: false,
+            create_local_proxy: should_create_local_proxy,
             install_shortcut: true,
             enable_autostart: true,
             install_cli_shims: has_agy_cli,
@@ -1238,6 +1485,7 @@ impl Workspace {
         self.send_cmd(BackendCmd::CompleteOnboarding(
             crate::daemon::OnboardingOptions {
                 default_local_hop: normalized_hop,
+                create_local_proxy: m.create_local_proxy,
                 install_shortcut: m.install_shortcut,
                 enable_autostart: m.enable_autostart,
                 install_cli_shims: m.install_cli_shims,
@@ -1281,6 +1529,108 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// 一键智能编排：自动精选当前筛选范围内健康、拥有高级模型（G4 旗舰 / Claude）的 Pro / Ultra 账号，
+    /// 并按出口 IP 最大冷却间距交错排布，避免相邻（含首尾回环）同 IP 快速切号。
+    pub fn smart_arrange_relay_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((tier_f, model_f)) = self
+            .relay_order_modal
+            .as_ref()
+            .map(|m| (m.tier_filter.clone(), m.model_filter))
+        else {
+            return;
+        };
+        let effective_model = if model_f == AccountModelFilter::All {
+            AccountModelFilter::Advanced
+        } else {
+            model_f
+        };
+        let eligible: Vec<&AccountRecord> = self
+            .accounts
+            .iter()
+            .filter(|acc| {
+                if !self.is_account_healthy(acc) {
+                    return false;
+                }
+                if tier_f == "all" {
+                    if !matches!(acc.tier_label(), "ULTRA" | "PRO") {
+                        return false;
+                    }
+                } else if !acc.tier_label().eq_ignore_ascii_case(&tier_f) {
+                    return false;
+                }
+                let caps = crate::ui::widgets::account_model_caps(acc);
+                effective_model.matches(caps)
+            })
+            .collect();
+
+        if eligible.is_empty() {
+            self.set_toast(
+                ToastKind::Err,
+                "当前筛选下没有健康且含高级模型的 Pro / Ultra 账号可智能编排",
+            );
+            cx.notify();
+            return;
+        }
+
+        let arranged =
+            crate::ui::widgets::smart_arrange_relay_order(&eligible, &self.proxies);
+        let report =
+            crate::ui::widgets::analyze_relay_ip_collisions(&arranged, &self.accounts, &self.proxies);
+        let total = arranged.len();
+        if let Some(ref mut m) = self.relay_order_modal {
+            m.draft_order = arranged;
+            m.model_menu_open = false;
+        }
+        let collisions = report.total_collisions();
+        self.set_toast(
+            ToastKind::Ok,
+            if collisions == 0 {
+                format!("已智能编排 {total} 个高配账号，相邻同 IP 冲突 0 处")
+            } else {
+                format!(
+                    "已智能编排 {total} 个高配账号（受限于单 IP 绑定集中度，剩余 {collisions} 处相邻同 IP）"
+                )
+            },
+        );
+        cx.notify();
+    }
+
+    /// 仅对当前已选顺位执行防同 IP 交错重排（不增删已选账号）。
+    pub fn deconflict_relay_draft_ips(&mut self, cx: &mut Context<Self>) {
+        let Some(current_ids) = self
+            .relay_order_modal
+            .as_ref()
+            .map(|m| m.draft_order.clone())
+        else {
+            return;
+        };
+        if current_ids.len() < 2 {
+            return;
+        }
+        let selected: Vec<&AccountRecord> = current_ids
+            .iter()
+            .filter_map(|id| self.accounts.iter().find(|a| &a.id == id))
+            .collect();
+        let arranged =
+            crate::ui::widgets::smart_arrange_relay_order(&selected, &self.proxies);
+        let report =
+            crate::ui::widgets::analyze_relay_ip_collisions(&arranged, &self.accounts, &self.proxies);
+        if let Some(ref mut m) = self.relay_order_modal {
+            m.draft_order = arranged;
+            m.model_menu_open = false;
+        }
+        let collisions = report.total_collisions();
+        self.set_toast(
+            ToastKind::Ok,
+            if collisions == 0 {
+                "已按出口 IP 交错重排当前队列，相邻同 IP 冲突已清零".into()
+            } else {
+                format!("已尽量错开出口 IP（当前单 IP 占比过高，剩余 {collisions} 处相邻同 IP）")
+            },
+        );
+        cx.notify();
     }
 
     pub fn save_relay_order_modal(&mut self, cx: &mut Context<Self>) {
@@ -1327,14 +1677,28 @@ impl Workspace {
     }
 
     pub fn switch_tab(&mut self, tab: NavTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(tab, NavTab::Events | NavTab::Settings) {
+            self.last_main_tab = tab;
+        }
+        if matches!(tab, NavTab::Proxies | NavTab::Routing) {
+            self.last_network_tab = tab;
+        }
+        if matches!(tab, NavTab::IdeEnhance | NavTab::Cli) {
+            self.last_client_tab = tab;
+        }
+        if matches!(tab, NavTab::Acp | NavTab::Mcp) {
+            self.last_protocol_tab = tab;
+        }
         if self.tab != tab {
             self.tab = tab;
+            self.account_filter_menu = None;
+            self.proxy_filter_menu_open = false;
             if !self.search_query.is_empty() {
                 self.search_query.clear();
                 self.search_input
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
-            if matches!(tab, NavTab::Settings | NavTab::IdeEnhance) {
+            if matches!(tab, NavTab::Settings | NavTab::IdeEnhance | NavTab::Cli) {
                 self.settings_form = Self::build_settings_form(&self.settings, window, cx);
                 self.settings_form_initialized = true;
             }
@@ -1350,7 +1714,12 @@ impl Workspace {
             self.close_onboarding_modal(true, cx);
             return true;
         }
-        if self.relay_order_modal.is_some() {
+        if let Some(ref mut m) = self.relay_order_modal {
+            if m.model_menu_open {
+                m.model_menu_open = false;
+                cx.notify();
+                return true;
+            }
             self.close_relay_order_modal(cx);
             return true;
         }
@@ -1370,6 +1739,12 @@ impl Workspace {
         }
         if self.account_manage_modal.is_some() {
             self.close_account_manage_modal(cx);
+            return true;
+        }
+        if self.account_filter_menu.is_some() || self.proxy_filter_menu_open {
+            self.account_filter_menu = None;
+            self.proxy_filter_menu_open = false;
+            cx.notify();
             return true;
         }
         if self.ide_switch_confirm.is_some()
@@ -1914,25 +2289,25 @@ impl Workspace {
         let router_ok = self.ide_router.listening && self.ide_router.proxy_name.is_some();
         let hop_ok = self.settings.default_local_hop.trim().is_empty() || self.hop_status.online;
 
-        let nav_item = |id: &'static str,
-                        label: &'static str,
-                        icon: CatalogIcon,
-                        tab: NavTab| {
-            let active = self.tab == tab;
+        let nav_group_item = |id: &'static str,
+                              label: &'static str,
+                              icon: CatalogIcon,
+                              active: bool,
+                              target_tab: NavTab| {
             let this_nav = this.clone();
             raised_nav_btn(active, palette)
                 .id(id)
                 .test_support()
                 .on_click(move |_, window, cx| {
                     let _ = this_nav.update(cx, |w, cx| {
-                        w.switch_tab(tab, window, cx);
+                        w.switch_tab(target_tab, window, cx);
                     });
                 })
                 .child(lucide_icon(
                     icon,
-                    13.5,
+                    14.,
                     if active {
-                        Hsla::from(rgb(0xffffff))
+                        palette.text_primary
                     } else {
                         palette.text_muted
                     },
@@ -1941,75 +2316,68 @@ impl Workspace {
         };
 
         let this_brand = this.clone();
-        let this_launch = this.clone();
+        let this_route_pill = this.clone();
+        let this_events_btn = this.clone();
+        let this_settings_btn = this.clone();
         let this_theme = this.clone();
-        let this_add = this.clone();
-        let is_proxies_tab = self.tab == NavTab::Proxies;
 
+        let in_network = matches!(self.tab, NavTab::Proxies | NavTab::Routing);
+        let in_client = matches!(self.tab, NavTab::IdeEnhance | NavTab::Cli);
+        let in_protocols = matches!(self.tab, NavTab::Acp | NavTab::Mcp);
+        let in_settings = self.tab == NavTab::Settings;
+        let in_events = self.tab == NavTab::Events;
+
+        // 居中 5 主导航轨道
         let nav_track = h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(2.5))
-            .p(px(3.5))
+            .gap(px(4.))
+            .p(px(4.))
             .rounded_xl()
             .bg(palette.nav_track_bg)
             .border_1()
             .border_color(palette.border)
-            .child(nav_item(
+            .child(nav_group_item(
                 "nav-dashboard",
                 "总览",
                 CatalogIcon::LayoutDashboard,
+                self.tab == NavTab::Dashboard,
                 NavTab::Dashboard,
             ))
-            .child(nav_item(
+            .child(nav_group_item(
                 "nav-accounts",
                 "账号",
                 CatalogIcon::Users,
+                self.tab == NavTab::Accounts,
                 NavTab::Accounts,
             ))
-            .child(nav_item(
-                "nav-proxies",
-                "代理桥",
+            .child(nav_group_item(
+                "nav-network",
+                "网络",
                 CatalogIcon::Waypoints,
-                NavTab::Proxies,
+                in_network,
+                self.last_network_tab,
             ))
-            .child(nav_item(
-                "nav-routing",
-                "出站路由",
-                CatalogIcon::GitBranch,
-                NavTab::Routing,
+            .child(nav_group_item(
+                "nav-client",
+                "客户端",
+                CatalogIcon::Monitor,
+                in_client,
+                self.last_client_tab,
             ))
-            .child(nav_item(
-                "nav-mcp",
-                "MCP",
-                CatalogIcon::Cpu,
-                NavTab::Mcp,
-            ))
-            .child(nav_item(
-                "nav-ide-enhance",
-                "前端注入",
-                CatalogIcon::Sparkles,
-                NavTab::IdeEnhance,
-            ))
-            .child(nav_item(
-                "nav-settings",
-                "设置",
-                CatalogIcon::Settings,
-                NavTab::Settings,
-            ))
-            .child(nav_item(
-                "nav-events",
-                "日志",
-                CatalogIcon::FileText,
-                NavTab::Events,
+            .child(nav_group_item(
+                "nav-protocols",
+                "协议接入",
+                CatalogIcon::Plug,
+                in_protocols,
+                self.last_protocol_tab,
             ));
 
-        let mut left = h_flex()
-            .min_w_0()
+        // 三段式左区（flex_1 靠左，保证中间 nav_track 绝对视觉居中）
+        let left = h_flex()
             .flex_1()
-            .overflow_hidden()
+            .min_w(px(130.))
             .items_center()
-            .gap(px(14.))
             .child(
                 h_flex()
                     .id("nav-brand")
@@ -2030,19 +2398,24 @@ impl Workspace {
                             .text_color(palette.text_primary)
                             .child("agy-route"),
                     ),
-            )
-            .child(nav_track);
+            );
 
-        let mut right = h_flex().flex_shrink_0().items_center().gap(px(8.));
+        // 三段式右区（flex_1 靠右，保底最小宽度确保日志/设置/主题图标绝不裁切）
+        let mut right = h_flex()
+            .flex_1()
+            .min_w(px(210.))
+            .justify_end()
+            .items_center()
+            .gap(px(7.));
 
-        // 免 TUN 启动 IDE + 实时路由状态灯（收口为一处轻盈白玻璃胶囊）
+        // 实时路由端口状态灯（点击跳转「网络 → 出站分流」）
         right = right.child(
-            pill_btn_base(false, palette)
-                .id("top-launch-ide")
+            pill_btn_base(in_network && self.tab == NavTab::Routing, palette)
+                .id("top-route-status")
                 .test_support()
-                .on_click(move |_, _, cx| {
-                    let _ = this_launch.update(cx, |w, _| {
-                        w.send_cmd(BackendCmd::LaunchIdeWithActiveRoute);
+                .on_click(move |_, window, cx| {
+                    let _ = this_route_pill.update(cx, |w, cx| {
+                        w.switch_tab(NavTab::Routing, window, cx);
                     });
                 })
                 .child(status_dot(
@@ -2052,12 +2425,64 @@ impl Workspace {
                         palette.status_warn
                     },
                     true,
-                    7.5,
+                    7.,
                 ))
-                .child(format!("独立路由 :{}", self.ide_router.port)),
+                .child(format!(":{}", self.ide_router.port)),
         );
 
-        // 昼夜主题切换圆钮
+        // 右置图标 1：日志（再次点击关闭并返回原主页）
+        right = right.child(
+            round_icon_btn_base(in_events, palette)
+                .id("nav-events")
+                .test_support()
+                .on_click(move |_, window, cx| {
+                    let _ = this_events_btn.update(cx, |w, cx| {
+                        let next = if w.tab == NavTab::Events {
+                            w.last_main_tab
+                        } else {
+                            NavTab::Events
+                        };
+                        w.switch_tab(next, window, cx);
+                    });
+                })
+                .child(lucide_icon(
+                    CatalogIcon::FileText,
+                    15.,
+                    if in_events {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    },
+                )),
+        );
+
+        // 右置图标 2：设置（再次点击关闭并返回原主页）
+        right = right.child(
+            round_icon_btn_base(in_settings, palette)
+                .id("nav-settings")
+                .test_support()
+                .on_click(move |_, window, cx| {
+                    let _ = this_settings_btn.update(cx, |w, cx| {
+                        let next = if w.tab == NavTab::Settings {
+                            w.last_main_tab
+                        } else {
+                            NavTab::Settings
+                        };
+                        w.switch_tab(next, window, cx);
+                    });
+                })
+                .child(lucide_icon(
+                    CatalogIcon::Settings,
+                    15.,
+                    if in_settings {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    },
+                )),
+        );
+
+        // 右置图标 3：昼夜主题切换
         right = right.child(
             round_icon_btn_base(false, palette)
                 .id("btn-toggle-theme")
@@ -2081,45 +2506,15 @@ impl Workspace {
                         CatalogIcon::Moon
                     },
                     15.,
-                    palette.text_secondary,
+                    palette.text_muted,
                 )),
         );
 
-        // 右上角唯一高饱和强调：橙色圆形加号（对齐 vps-switch）
-        right = right.child(
-            div()
-                .id("btn-top-oauth")
-                .test_support()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(32.))
-                .rounded_full()
-                .bg(palette.accent_orange)
-                .text_color(rgb(0xffffff))
-                .shadow(palette.button_shadow())
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xea580c)))
-                .on_click(move |_, window, cx| {
-                    let _ = this_add.update(cx, |w, cx| {
-                        if is_proxies_tab {
-                            w.open_proxy_modal(None, false, window, cx);
-                        } else {
-                            w.open_oauth_modal(window, cx);
-                        }
-                    });
-                })
-                .child(lucide_icon(CatalogIcon::Plus, 16., Hsla::from(rgb(0xffffff)))),
-        );
-
-        left = left.min_w_0();
-
         h_flex()
             .w_full()
-            .h(px(52.))
+            .h(px(56.))
             .flex_shrink_0()
-            .px(px(16.))
+            .px(px(18.))
             .py(px(8.))
             .items_center()
             .justify_between()
@@ -2128,6 +2523,7 @@ impl Workspace {
             .border_b_1()
             .border_color(palette.topbar_border)
             .child(left)
+            .child(nav_track)
             .child(right)
     }
 }
@@ -2145,15 +2541,301 @@ impl Render for Workspace {
         let palette = Palette::for_mode(self.is_dark());
         let this = cx.entity();
 
+        let sub_tab_bar = |items: &[(&'static str, &'static str, NavTab)]| {
+            let mut bar = pill_track(&palette);
+            for (id, label, target) in items {
+                let active = self.tab == *target;
+                let this_st = this.clone();
+                let t = *target;
+                bar = bar.child(
+                    div()
+                        .id(*id)
+                        .test_support()
+                        .px(px(12.))
+                        .py(px(4.5))
+                        .rounded_md()
+                        .bg(if active {
+                            palette.card_solid_bg
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            palette.accent_indigo
+                        } else {
+                            palette.text_secondary
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = this_st.update(cx, |w, cx| {
+                                w.switch_tab(t, window, cx);
+                            });
+                        })
+                        .child(*label),
+                );
+            }
+            h_flex().w_full().flex_shrink_0().items_center().child(bar)
+        };
+
+        let network_header_bar = || {
+            let hop_raw = self.settings.default_local_hop.trim().to_string();
+            let hop_direct = hop_raw.is_empty();
+            let hop_ok = hop_direct || self.hop_status.online;
+
+            let this_hop_direct = this.clone();
+            let this_hop_recheck = this.clone();
+            let this_hop_cfg = this.clone();
+
+            let mut hop_quick_pills = h_flex().items_center().gap(px(4.));
+            hop_quick_pills = hop_quick_pills.child(
+                div()
+                    .id("net-hop-direct")
+                    .px(px(7.))
+                    .py(px(2.5))
+                    .rounded_md()
+                    .bg(if hop_direct {
+                        palette.indigo_tint
+                    } else {
+                        palette.subtle_bg
+                    })
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .font_weight(if hop_direct {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if hop_direct {
+                        palette.accent_indigo
+                    } else {
+                        palette.text_muted
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = this_hop_direct.update(cx, |w, cx| {
+                            if !w.settings.default_local_hop.trim().is_empty() {
+                                w.settings.default_local_hop.clear();
+                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                                w.set_toast(ToastKind::Ok, "前置跳板已切为直连");
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child("直连"),
+            );
+
+            for (idx, cand) in self.detected_local_hops.iter().take(3).enumerate() {
+                let target_addr = cand.addr.clone();
+                let active = hop_raw.eq_ignore_ascii_case(&target_addr);
+                let this_pick = this.clone();
+                hop_quick_pills = hop_quick_pills.child(
+                    div()
+                        .id(("net-hop-cand", idx))
+                        .px(px(7.))
+                        .py(px(2.5))
+                        .rounded_md()
+                        .bg(if active {
+                            palette.indigo_tint
+                        } else {
+                            palette.subtle_bg
+                        })
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active {
+                            palette.accent_indigo
+                        } else {
+                            palette.text_muted
+                        })
+                        .on_click(move |_, _, cx| {
+                            let addr = target_addr.clone();
+                            let _ = this_pick.update(cx, |w, cx| {
+                                w.settings.default_local_hop = addr.clone();
+                                w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
+                                w.set_toast(ToastKind::Ok, format!("前置跳板已切至 {addr}"));
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            cand.addr
+                                .rsplit_once(':')
+                                .map(|(_, p)| format!(":{p}"))
+                                .unwrap_or_else(|| cand.addr.clone()),
+                        ),
+                );
+            }
+
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(sub_tab_bar(&[
+                    ("sub-net-proxies", "代理节点", NavTab::Proxies),
+                    ("sub-net-routing", "出站分流", NavTab::Routing),
+                ]))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_xl()
+                        .bg(palette.card_bg)
+                        .border_1()
+                        .border_color(if hop_ok {
+                            palette.border
+                        } else {
+                            palette.status_err.opacity(0.45)
+                        })
+                        .child(status_dot(
+                            if hop_ok {
+                                palette.status_ok
+                            } else {
+                                palette.status_err
+                            },
+                            true,
+                            6.5,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if hop_ok {
+                                    palette.text_secondary
+                                } else {
+                                    palette.status_err
+                                })
+                                .child(if hop_direct {
+                                    "前置跳板: 直连".to_string()
+                                } else if self.hop_status.online {
+                                    format!(
+                                        "跳板 {} ({}ms)",
+                                        self.hop_status.addr,
+                                        self.hop_status.latency_ms.unwrap_or(0)
+                                    )
+                                } else {
+                                    format!("跳板 {} (离线)", self.hop_status.addr)
+                                }),
+                        )
+                        .child(hop_quick_pills)
+                        .child(
+                            div()
+                                .id("net-hop-recheck")
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.subtle_bg))
+                                .text_size(px(10.5))
+                                .text_color(palette.text_muted)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_hop_recheck.update(cx, |w, _| {
+                                        w.send_cmd(BackendCmd::RefreshLiveTelemetry);
+                                    });
+                                })
+                                .child("检测"),
+                        )
+                        .child(
+                            div()
+                                .id("net-hop-cfg")
+                                .px(px(5.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.subtle_bg))
+                                .on_click(move |_, window, cx| {
+                                    let _ = this_hop_cfg.update(cx, |w, cx| {
+                                        w.settings_section = SettingsSection::Proxy;
+                                        w.switch_tab(NavTab::Settings, window, cx);
+                                    });
+                                })
+                                .child(lucide_icon(
+                                    CatalogIcon::Settings,
+                                    12.,
+                                    palette.text_muted,
+                                )),
+                        ),
+                )
+        };
+
         let main_content: AnyElement = match self.tab {
             NavTab::Dashboard => dashboard_view::render(self, &this, &palette).into_any_element(),
             NavTab::Accounts => accounts_view::render(self, &this, &palette).into_any_element(),
-            NavTab::Proxies => proxies_view::render(self, &this, &palette).into_any_element(),
-            NavTab::Routing => routing_view::render(self, &this, &palette).into_any_element(),
-            NavTab::Mcp => mcp_view::render(self, &this, &palette).into_any_element(),
-            NavTab::IdeEnhance => {
-                ide_enhance_view::render(self, &this, &palette).into_any_element()
-            }
+            NavTab::Proxies => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(10.))
+                .child(network_header_bar())
+                .child(div().flex_1().min_h_0().child(proxies_view::render(self, &this, &palette)))
+                .into_any_element(),
+            NavTab::Routing => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(10.))
+                .child(network_header_bar())
+                .child(div().flex_1().min_h_0().child(routing_view::render(self, &this, &palette)))
+                .into_any_element(),
+            NavTab::Acp => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(12.))
+                .child(sub_tab_bar(&[
+                    ("sub-proto-acp", "ACP", NavTab::Acp),
+                    ("sub-proto-mcp", "MCP", NavTab::Mcp),
+                ]))
+                .child(div().flex_1().min_h_0().child(acp_view::render(self, &this, &palette)))
+                .into_any_element(),
+            NavTab::Mcp => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(12.))
+                .child(sub_tab_bar(&[
+                    ("sub-proto-acp", "ACP", NavTab::Acp),
+                    ("sub-proto-mcp", "MCP", NavTab::Mcp),
+                ]))
+                .child(div().flex_1().min_h_0().child(mcp_view::render(self, &this, &palette)))
+                .into_any_element(),
+            NavTab::IdeEnhance => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(12.))
+                .child(sub_tab_bar(&[
+                    ("sub-client-ide", "IDE", NavTab::IdeEnhance),
+                    ("sub-client-cli", "CLI", NavTab::Cli),
+                ]))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(ide_enhance_view::render_ide(self, &this, &palette)),
+                )
+                .into_any_element(),
+            NavTab::Cli => v_flex()
+                .size_full()
+                .min_h_0()
+                .gap(px(12.))
+                .child(sub_tab_bar(&[
+                    ("sub-client-ide", "IDE", NavTab::IdeEnhance),
+                    ("sub-client-cli", "CLI", NavTab::Cli),
+                ]))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(ide_enhance_view::render_cli(self, &this, &palette)),
+                )
+                .into_any_element(),
             NavTab::Settings => {
                 events_settings_view::render_settings(self, &this, &palette).into_any_element()
             }
@@ -2223,6 +2905,13 @@ impl Render for Workspace {
             .flex_col()
             .bg(palette.page_background())
             .text_color(palette.text_primary)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.account_filter_menu.is_some() || this.proxy_filter_menu_open {
+                    this.account_filter_menu = None;
+                    this.proxy_filter_menu_open = false;
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape")
                     && this.dismiss_top_overlay(cx)

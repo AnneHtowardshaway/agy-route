@@ -89,23 +89,19 @@ pub fn render(
         format!("跳板 {} 离线", ws.hop_status.addr)
     };
 
-    // 1. 顶部 4 格精炼指标（口径严谨、零截断、和谐四色图标层次）
+    // 1. 顶部 3 格精炼指标（合并重复的「可用 Pro」与「健康可用」为单一健康账号卡）
+    let health_sub = if val_pro > 0 || ban_pro > 0 {
+        format!("Pro {healthy_pro}/{total_pro} · Free {healthy_free} · 异常 {}", val_pro + ban_pro)
+    } else {
+        format!("Pro {healthy_pro}/{total_pro} · Free {healthy_free}")
+    };
     let kpi_row = h_flex()
         .w_full()
         .gap(px(12.))
         .child(kpi_card(
-            "可用 Pro",
-            format!("{healthy_pro} / {total_pro}"),
-            format!("待验证 {val_pro} · 封禁 {ban_pro}"),
-            CatalogIcon::Sparkles,
-            palette.accent_purple,
-            palette.purple_tint,
-            palette,
-        ))
-        .child(kpi_card(
-            "健康可用",
+            "健康账号",
             format!("{healthy_cnt} / {total_accounts}"),
-            format!("Pro {healthy_pro} · Free {healthy_free}"),
+            health_sub,
             CatalogIcon::Users,
             palette.accent_blue,
             palette.blue_tint,
@@ -647,7 +643,7 @@ fn render_current_session_card(
                             .text_color(palette.status_warn)
                             .truncate()
                             .child(format!(
-                                "余量已达阈值 · 检测到 {cnt} 个 Agent 正在工作，已挂起等待本轮结束后接力"
+                                "余量达阈值 · {cnt} 个 Agent 运行中，结束后自动接力"
                             )),
                     ),
             );
@@ -983,8 +979,6 @@ fn render_live_route_card(
     agg_hits.sort_by(|a, b| b.latest_ts.cmp(&a.latest_ts));
     agg_hits.truncate(6);
 
-    let hop_ok = ws.hop_status.online;
-
     let mut feed = v_flex().w_full().gap(px(5.));
     if agg_hits.is_empty() {
         feed = feed.child(
@@ -1160,62 +1154,6 @@ fn render_live_route_card(
                         .child("管理节点 →"),
                 ),
         )
-        // 克制的中性白玻璃前置跳板状态条
-        .child({
-            let direct = ws.settings.default_local_hop.trim().is_empty();
-            let effective_ok = direct || hop_ok;
-            h_flex()
-                .w_full()
-                .px(px(11.))
-                .py(px(8.))
-                .rounded_xl()
-                .bg(palette.muted_surface_bg)
-                .border_1()
-                .border_color(palette.border)
-                .items_center()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(status_dot(
-                            if effective_ok {
-                                palette.status_ok
-                            } else {
-                                palette.status_err
-                            },
-                            true,
-                            7.,
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_primary)
-                                .child(if direct {
-                                    "前置跳板".to_string()
-                                } else {
-                                    format!("前置跳板 {}", ws.hop_status.addr)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(if effective_ok {
-                            palette.text_muted
-                        } else {
-                            palette.status_err
-                        })
-                        .child(if direct {
-                            "直连模式".into()
-                        } else if hop_ok {
-                            format!("{}ms", ws.hop_status.latency_ms.unwrap_or(0))
-                        } else {
-                            "离线".into()
-                        }),
-                )
-        })
         .child(
             v_flex()
                 .w_full()
@@ -1894,9 +1832,9 @@ fn render_quick_switch_or_onboarding(
                         });
                     })
                     .child(if sw_armed {
-                        "确认切换到 IDE?"
+                        "确认切 IDE?"
                     } else {
-                        "立即切到此号"
+                        "切 IDE"
                     }),
             )
             .into_any_element()
@@ -1909,7 +1847,7 @@ fn render_quick_switch_or_onboarding(
             render_empty_slot(
                 "relay-slot-next1-empty",
                 "暂无下一顺位",
-                "点击编排添加常用号或开启池内回退",
+                "点击编排常用号或开启自动候补",
             )
         });
 
@@ -1920,7 +1858,7 @@ fn render_quick_switch_or_onboarding(
             render_empty_slot(
                 "relay-slot-next2-empty",
                 "可继续编排后备号",
-                "点击打开双层点选编排弹窗",
+                "点击编排接力顺位",
             )
         });
 

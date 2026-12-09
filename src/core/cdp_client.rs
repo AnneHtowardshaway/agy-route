@@ -11,7 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 use url::Url;
 
@@ -31,6 +31,7 @@ enum OutboundFrame {
 pub struct CdpClient {
     next_id: Arc<AtomicU64>,
     tx: mpsc::UnboundedSender<OutboundFrame>,
+    evt_broadcast_tx: broadcast::Sender<CdpEvent>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     closed: Arc<AtomicBool>,
@@ -109,6 +110,7 @@ impl CdpClient {
         let (read_half, mut write_half) = stream.into_split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutboundFrame>();
         let (evt_tx, evt_rx) = mpsc::unbounded_channel::<CdpEvent>();
+        let (evt_broadcast_tx, _) = broadcast::channel::<CdpEvent>(256);
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -143,6 +145,7 @@ impl CdpClient {
         // 读协程（监听关闭通知防止对端不回 Close/FIN 导致协程与 out_tx 永久泄漏；限制分片总长 64MB）
         let pending_r = pending.clone();
         let out_tx_r = out_tx.clone();
+        let evt_bcast_r = evt_broadcast_tx.clone();
         let closed_r = closed.clone();
         let shutdown_tx_r = shutdown_tx.clone();
         tokio::spawn(async move {
@@ -173,7 +176,8 @@ impl CdpClient {
                             in_text_msg = true;
                             if fin {
                                 in_text_msg = false;
-                                handle_text_message(&assembled, &pending_r, &evt_tx).await;
+                                handle_text_message(&assembled, &pending_r, &evt_tx, &evt_bcast_r)
+                                    .await;
                                 assembled.clear();
                             }
                         }
@@ -187,7 +191,13 @@ impl CdpClient {
                                 assembled.extend_from_slice(&payload);
                                 if fin {
                                     in_text_msg = false;
-                                    handle_text_message(&assembled, &pending_r, &evt_tx).await;
+                                    handle_text_message(
+                                        &assembled,
+                                        &pending_r,
+                                        &evt_tx,
+                                        &evt_bcast_r,
+                                    )
+                                    .await;
                                     assembled.clear();
                                 }
                             }
@@ -215,12 +225,18 @@ impl CdpClient {
             Self {
                 next_id: Arc::new(AtomicU64::new(1)),
                 tx: out_tx,
+                evt_broadcast_tx,
                 shutdown_tx,
                 pending,
                 closed,
             },
             evt_rx,
         ))
+    }
+
+    /// 订阅并发 CDP 事件广播（用于 `Debugger.paused` 等按需一次性事件监听，不影响主 `evt_rx` 循环）。
+    pub fn subscribe_events(&self) -> broadcast::Receiver<CdpEvent> {
+        self.evt_broadcast_tx.subscribe()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -281,6 +297,7 @@ async fn handle_text_message(
     bytes: &[u8],
     pending: &Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     evt_tx: &mpsc::UnboundedSender<CdpEvent>,
+    evt_broadcast_tx: &broadcast::Sender<CdpEvent>,
 ) {
     let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
         return;
@@ -298,10 +315,12 @@ async fn handle_text_message(
             }
         }
     } else if let Some(method) = val.get("method").and_then(|v| v.as_str()) {
-        let _ = evt_tx.send(CdpEvent {
+        let evt = CdpEvent {
             method: method.to_string(),
             params: val.get("params").cloned().unwrap_or(Value::Null),
-        });
+        };
+        let _ = evt_broadcast_tx.send(evt.clone());
+        let _ = evt_tx.send(evt);
     }
 }
 

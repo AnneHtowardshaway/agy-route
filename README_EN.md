@@ -291,6 +291,7 @@ A: Moving the portable folder on the same machine is seamless — startup self-h
 
 - Embedded pure-browser IDE enhancement modules (`assets/native_ui/`) are adapted from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) under the MIT License (see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)).
 - Isolated browser workflows are powered by [Camoufox](https://github.com/daijro/camoufox); desktop UI is built with [GPUI](https://www.gpui.rs/).
+- Community & Discussions: [LINUX DO](https://linux.do) — thanks to the community for early testing and feedback.
 
 > **Disclaimer**: `agy-route` is an independent open-source routing and multi-environment utility and is not affiliated with or endorsed by Google or Antigravity. Please comply with Google's Terms of Service and applicable laws.
 

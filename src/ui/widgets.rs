@@ -21,26 +21,36 @@ pub fn brand_logo(size_px: f32, _palette: &Palette) -> impl IntoElement {
         )
 }
 
-/// 顶栏统一磨砂轨道内的导航按钮：未激活通透安静、悬停浮白，激活呈现宝石靛蓝渐变与柔光层次。
+/// 顶栏居中磨砂轨道内的主导航按钮：加宽舒展，激活采用高级中性浮白（暗色浮炭）+ 轻投影，告别廉价蓝紫渐变。
 pub fn raised_nav_btn(active: bool, palette: &Palette) -> Div {
     let base = h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(5.))
-        .h(px(29.))
-        .px(px(9.))
+        .justify_center()
+        .gap(px(6.))
+        .h(px(32.))
+        .px(px(16.))
         .rounded_lg()
-        .text_size(px(12.))
+        .text_size(px(12.5))
         .cursor_pointer();
     if active {
-        base.bg(palette.nav_active_gradient())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(Hsla::from(rgb(0xffffff)))
-            .shadow(palette.nav_active_shadow())
+        base.bg(if palette.is_dark {
+            Hsla::from(rgb(0x2c3242))
+        } else {
+            palette.card_solid_bg
+        })
+        .border_1()
+        .border_color(palette.border)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.text_primary)
+        .shadow(palette.nav_active_shadow())
     } else {
         base.font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_secondary)
-            .hover(|s| s.bg(palette.card_solid_bg).text_color(palette.text_primary))
+            .text_color(palette.text_muted)
+            .hover(|s| {
+                s.bg(palette.card_solid_bg.opacity(0.6))
+                    .text_color(palette.text_primary)
+            })
     }
 }
 
@@ -160,34 +170,22 @@ pub fn account_avatar_styled(
         match tier {
             "ULTRA" => {
                 box_el = box_el
-                    .bg(palette.ultra_gradient())
-                    .text_color(Hsla::from(rgb(0xffffff)))
-                    .shadow(vec![BoxShadow {
-                        color: palette.accent_purple.opacity(0.28),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(8.),
-                        spread_radius: px(-1.),
-                        inset: false,
-                    }]);
+                    .bg(palette.primary_bg)
+                    .text_color(palette.primary_fg);
             }
             "PRO" => {
                 box_el = box_el
-                    .bg(palette.pro_gradient())
-                    .text_color(Hsla::from(rgb(0xffffff)))
-                    .shadow(vec![BoxShadow {
-                        color: palette.accent_blue.opacity(0.24),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(8.),
-                        spread_radius: px(-1.),
-                        inset: false,
-                    }]);
+                    .bg(palette.subtle_bg)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .text_color(palette.text_primary);
             }
             _ => {
                 box_el = box_el
-                    .bg(palette.subtle_bg)
+                    .bg(palette.muted_surface_bg)
                     .border_1()
                     .border_color(palette.border)
-                    .text_color(palette.text_secondary);
+                    .text_color(palette.text_muted);
             }
         }
     }
@@ -195,7 +193,7 @@ pub fn account_avatar_styled(
     box_el.child(initials)
 }
 
-/// 订阅等级徽章（ULTRA 紫靛渐变 / PRO 青蓝柔底 / FREE 中性胶囊）。
+/// 订阅等级徽章（极简中性灰黑分层，告别亮蓝/艳紫杂色）。
 pub fn tier_badge(tier: &str, palette: &Palette) -> impl IntoElement {
     match tier {
         "ULTRA" => h_flex()
@@ -203,27 +201,27 @@ pub fn tier_badge(tier: &str, palette: &Palette) -> impl IntoElement {
             .items_center()
             .gap(px(3.))
             .px(px(7.))
-            .py(px(2.))
+            .py(px(1.5))
             .rounded_full()
-            .bg(palette.ultra_gradient())
+            .bg(palette.primary_bg)
             .text_size(px(10.))
             .font_weight(FontWeight::BOLD)
-            .text_color(Hsla::from(rgb(0xffffff)))
-            .child(lucide_icon(CatalogIcon::Sparkles, 10., Hsla::from(rgb(0xffffff))))
+            .text_color(palette.primary_fg)
+            .child(lucide_icon(CatalogIcon::Sparkles, 10., palette.primary_fg))
             .child("ULTRA"),
         "PRO" => h_flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(3.))
             .px(px(7.))
-            .py(px(2.))
+            .py(px(1.5))
             .rounded_full()
-            .bg(palette.blue_tint)
+            .bg(palette.subtle_bg)
             .border_1()
-            .border_color(palette.accent_blue.opacity(0.24))
+            .border_color(palette.border)
             .text_size(px(10.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(palette.accent_blue)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.text_primary)
             .child("PRO"),
         "FREE" => h_flex()
             .flex_shrink_0()
@@ -294,7 +292,7 @@ pub fn quota_summary_badge(weekly: Option<i32>, five_h: Option<i32>, palette: &P
         .into_any_element()
 }
 
-/// 顶栏胶囊按钮基座（对齐 vps-switch `pill_button`：白玻璃细边，激活炭黑反白）。
+/// 顶栏胶囊按钮基座：中性白玻璃细边，激活态为柔和白/浅灰高对比细框（不再变纯黑块）。
 pub fn pill_btn_base(active: bool, palette: &Palette) -> Div {
     let mut el = h_flex()
         .flex_shrink_0()
@@ -309,10 +307,10 @@ pub fn pill_btn_base(active: bool, palette: &Palette) -> Div {
         .font_weight(FontWeight::MEDIUM);
     if active {
         el = el
-            .bg(palette.primary_bg)
-            .border_color(palette.primary_bg)
-            .text_color(palette.primary_fg)
-            .shadow(palette.button_shadow());
+            .bg(palette.subtle_bg)
+            .border_color(palette.border_strong)
+            .text_color(palette.text_primary)
+            .shadow(palette.nav_active_shadow());
     } else {
         el = el
             .bg(palette.card_bg)
@@ -323,7 +321,7 @@ pub fn pill_btn_base(active: bool, palette: &Palette) -> Div {
     el
 }
 
-/// 圆形图标按钮（对齐 vps-switch `round_button`：白玻璃细边，激活炭黑反白）。
+/// 圆形图标按钮：中性白玻璃细边，激活态为克制浅灰高对比描边（告别纯黑圆坨）。
 pub fn round_icon_btn_base(active: bool, palette: &Palette) -> Div {
     let mut el = div()
         .flex()
@@ -336,10 +334,10 @@ pub fn round_icon_btn_base(active: bool, palette: &Palette) -> Div {
         .cursor_pointer();
     if active {
         el = el
-            .bg(palette.primary_bg)
-            .border_color(palette.primary_bg)
-            .text_color(palette.primary_fg)
-            .shadow(palette.button_shadow());
+            .bg(palette.subtle_bg)
+            .border_color(palette.border_strong)
+            .text_color(palette.text_primary)
+            .shadow(palette.nav_active_shadow());
     } else {
         el = el
             .bg(palette.card_bg)
@@ -494,37 +492,71 @@ pub fn extract_w_5h_summary(acc: &AccountRecord) -> (Option<i32>, Option<i32>) {
     let Some(ref q) = acc.quota else {
         return (None, None);
     };
-    if q.quota_groups.is_empty() {
+    if q.quota_groups.is_empty() && q.models.is_empty() {
         return (None, None);
     }
 
-    // 优先匹配 Gemini 分组，若不存在则退回第一个非空分组
-    let primary = q
+    // 严格优先匹配 Gemini 主分组（绝不在缺失 Gemini 组时拿 Claude 组冒充 Gemini 的 5H / 周限额）
+    let gemini_group = q
         .quota_groups
         .iter()
-        .find(|g| g.display_name.to_ascii_lowercase().contains("gemini"))
-        .or_else(|| q.quota_groups.first());
+        .find(|g| crate::core::quota::is_gemini_primary_group(g) && !g.buckets.is_empty());
 
-    let Some(group) = primary else {
-        return (None, None);
+    let extract_from_group = |group: &crate::core::models::QuotaGroup| -> (Option<i32>, Option<i32>) {
+        let mut weekly: Option<i32> = None;
+        let mut five_h: Option<i32> = None;
+        for b in &group.buckets {
+            if !b.remaining_fraction.is_finite() {
+                continue;
+            }
+            let pct = (b.remaining_fraction * 100.0).round().clamp(0.0, 100.0) as i32;
+            let w = b.window.to_ascii_lowercase();
+            let bid = b.bucket_id.to_ascii_lowercase();
+            if w.contains("week") || bid.contains("week") || w.contains("7d") || bid.contains("7d") {
+                weekly = Some(weekly.map(|old| old.min(pct)).unwrap_or(pct));
+            } else if w.contains("5h") || w.contains("hour") || bid.contains("5h") {
+                five_h = Some(five_h.map(|old| old.min(pct)).unwrap_or(pct));
+            }
+        }
+        (weekly, five_h)
     };
 
-    let mut weekly: Option<i32> = None;
-    let mut five_h: Option<i32> = None;
-    for b in &group.buckets {
-        if !b.remaining_fraction.is_finite() {
-            continue;
+    if let Some(group) = gemini_group {
+        let (weekly, mut five_h) = extract_from_group(group);
+        if five_h.is_none() {
+            five_h = q
+                .models
+                .iter()
+                .filter(|m| {
+                    let n = m.name.to_ascii_lowercase();
+                    !n.starts_with("claude") && !n.starts_with("gpt")
+                })
+                .map(|m| m.percentage.clamp(0, 100))
+                .min();
         }
-        let pct = (b.remaining_fraction * 100.0).round().clamp(0.0, 100.0) as i32;
-        let w = b.window.to_ascii_lowercase();
-        let bid = b.bucket_id.to_ascii_lowercase();
-        if w.contains("week") || bid.contains("week") {
-            weekly = Some(weekly.map(|old| old.min(pct)).unwrap_or(pct));
-        } else if w.contains("5h") || w.contains("hour") || bid.contains("5h") {
-            five_h = Some(five_h.map(|old| old.min(pct)).unwrap_or(pct));
-        }
+        return (weekly, five_h);
     }
-    (weekly, five_h)
+
+    // 若 quota_groups 暂缺 Gemini 组（如满血 Pro 仅走纯 HTTP 尚未经过 agy usage / IDE 校准）：
+    // 从 models 提取 Gemini 真实 5H 余量，周限额返回 None（宁可不显示 W，也不拿 Claude 100% 误报）。
+    let gemini_5h_from_models = q
+        .models
+        .iter()
+        .filter(|m| {
+            let n = m.name.to_ascii_lowercase();
+            !n.starts_with("claude") && !n.starts_with("gpt")
+        })
+        .map(|m| m.percentage.clamp(0, 100))
+        .min();
+    if gemini_5h_from_models.is_some() {
+        return (None, gemini_5h_from_models);
+    }
+
+    // 仅当账号连 Gemini 模型也没有时，才回退首个非空分组
+    match q.quota_groups.first() {
+        Some(group) => extract_from_group(group),
+        None => (None, None),
+    }
 }
 
 /// 将模型 ID / displayName 归一化为 Antigravity Tools 风格短名 + 家族去重键 + 展示优先级。
@@ -837,6 +869,282 @@ pub fn parse_group_description_tags(desc: &str) -> Vec<String> {
     ranked.into_iter().take(3).map(|(_, l)| l).collect()
 }
 
+/// 账号实际具备的模型能力摘要（综合 `quota_groups` 描述与 `models` 清单，与卡片展示 100% 一致）。
+/// 用于区分“含 Gemini 4 旗舰 / Claude 的满血有效号”与“仅 G4 Hydrogen / Flash 的残血 Pro 或 Free 号”。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountModelCaps {
+    pub g4_argon: bool,
+    pub g4_carbon: bool,
+    pub g4_neon: bool,
+    pub g4_hydrogen: bool,
+    pub claude: bool,
+}
+
+impl AccountModelCaps {
+    /// 是否具备 Gemini 4 旗舰模型（Argon / Carbon / Neon；仅 Hydrogen 不算旗舰）。
+    pub fn has_g4_flagship(&self) -> bool {
+        self.g4_argon || self.g4_carbon || self.g4_neon
+    }
+
+    /// 是否具备任意高级模型（Gemini 4 旗舰或 Claude Opus / Sonnet）。
+    pub fn has_advanced(&self) -> bool {
+        self.has_g4_flagship() || self.claude
+    }
+
+    /// 是否同时具备 Gemini 4 旗舰与 Claude（满血主力号）。
+    pub fn is_full_flagship(&self) -> bool {
+        self.has_g4_flagship() && self.claude
+    }
+}
+
+pub fn account_model_caps(acc: &AccountRecord) -> AccountModelCaps {
+    let mut caps = AccountModelCaps::default();
+    let Some(ref q) = acc.quota else {
+        return caps;
+    };
+
+    fn mark_text(caps: &mut AccountModelCaps, text: &str) {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("argon") {
+            caps.g4_argon = true;
+        }
+        if lower.contains("carbon") {
+            caps.g4_carbon = true;
+        }
+        if lower.contains("neon") {
+            caps.g4_neon = true;
+        }
+        if lower.contains("hydrogen") {
+            caps.g4_hydrogen = true;
+        }
+        if lower.contains("claude") || lower.contains("opus") || lower.contains("sonnet") {
+            caps.claude = true;
+        }
+    }
+
+    for g in &q.quota_groups {
+        let gn = g.display_name.to_ascii_lowercase();
+        if gn.contains("argon") {
+            caps.g4_argon = true;
+        }
+        if gn.contains("carbon") {
+            caps.g4_carbon = true;
+        }
+        if gn.contains("neon") {
+            caps.g4_neon = true;
+        }
+        if !g.buckets.is_empty()
+            && (gn.contains("claude")
+                || gn.contains("3p")
+                || g.buckets
+                    .iter()
+                    .any(|b| b.bucket_id.to_ascii_lowercase().starts_with("3p")))
+        {
+            caps.claude = true;
+        }
+        if let Some(desc) = g.description.as_deref() {
+            // 跳过 Orchestrator (...) 冗余别名，仅按真实模型名判定
+            let body = desc.split_once(':').map(|(_, rhs)| rhs).unwrap_or(desc);
+            for raw in body.split(',') {
+                let item = raw.trim();
+                if !item.is_empty() && !item.to_ascii_lowercase().starts_with("orchestrator") {
+                    mark_text(&mut caps, item);
+                }
+            }
+        }
+    }
+
+    for m in &q.models {
+        mark_text(&mut caps, &m.name);
+        if let Some(disp) = m.display_name.as_deref() {
+            mark_text(&mut caps, disp);
+        }
+    }
+
+    caps
+}
+
+/// 生成账号的出口 IP 归属键（优先按实测公网 IP 归并，即使不同节点名指向同一公网 IP 也能防撞；未测 IP 时回退 proxy_id）。
+pub fn account_ip_group_key(acc: &AccountRecord, proxy: Option<&crate::core::models::ProxyNode>) -> String {
+    if let Some(p) = proxy {
+        if let Some(ip) = p
+            .last_egress_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("ip:{}", ip.to_ascii_lowercase());
+        }
+        return format!("proxy:{}", p.id);
+    }
+    format!("acc:{}", acc.id)
+}
+
+/// 编排队列的相邻同 IP 冲突诊断结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayIpCollisionReport {
+    /// 相邻位置 `(i-1, i)` 同 IP 的索引集合（存后一项索引 `i`，用于高亮对应 `→` 箭头）。
+    pub colliding_indices: std::collections::HashSet<usize>,
+    /// 队列首尾回环（最后一位 → 第一位）是否同 IP。
+    pub wrap_collision: bool,
+}
+
+impl RelayIpCollisionReport {
+    pub fn total_collisions(&self) -> usize {
+        self.colliding_indices.len() + usize::from(self.wrap_collision)
+    }
+}
+
+pub fn analyze_relay_ip_collisions(
+    order: &[String],
+    accounts: &[AccountRecord],
+    proxies: &[crate::core::models::ProxyNode],
+) -> RelayIpCollisionReport {
+    let mut report = RelayIpCollisionReport::default();
+    if order.len() < 2 {
+        return report;
+    }
+    let key_of = |acc_id: &str| -> Option<String> {
+        let acc = accounts.iter().find(|a| a.id == acc_id)?;
+        let proxy = acc
+            .bound_proxy_id
+            .as_deref()
+            .and_then(|pid| proxies.iter().find(|p| p.id == pid));
+        Some(account_ip_group_key(acc, proxy))
+    };
+
+    let keys: Vec<Option<String>> = order.iter().map(|id| key_of(id)).collect();
+    for i in 1..keys.len() {
+        if let (Some(prev), Some(curr)) = (&keys[i - 1], &keys[i]) {
+            if prev == curr {
+                report.colliding_indices.insert(i);
+            }
+        }
+    }
+    if keys.len() >= 2 {
+        if let (Some(first), Some(last)) = (keys.first().and_then(|k| k.as_ref()), keys.last().and_then(|k| k.as_ref())) {
+            if first == last {
+                report.wrap_collision = true;
+            }
+        }
+    }
+    report
+}
+
+/// 智能编排算法：按出口 IP 分桶，贪心最大剩余桶优先 + 最大冷却间距交错排布，
+/// 数学保证在 `max_same_ip <= ceil(N/2)` 时相邻（含首尾回环）同 IP 冲突数为 0，
+/// 同桶内优先排布满血（G4 旗舰 + Claude）、高阶（ULTRA > PRO）及高余量账号。
+pub fn smart_arrange_relay_order(
+    candidates: &[&AccountRecord],
+    proxies: &[crate::core::models::ProxyNode],
+) -> Vec<String> {
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    #[derive(Clone)]
+    struct Item {
+        id: String,
+        quality: (u8, u8, i32, i32, String),
+    }
+
+    let mut buckets: BTreeMap<String, Vec<Item>> = BTreeMap::new();
+    for acc in candidates {
+        let proxy = acc
+            .bound_proxy_id
+            .as_deref()
+            .and_then(|pid| proxies.iter().find(|p| p.id == pid));
+        let ip_key = account_ip_group_key(acc, proxy);
+        let caps = account_model_caps(acc);
+        let model_rank: u8 = if caps.is_full_flagship() {
+            0
+        } else if caps.has_advanced() {
+            1
+        } else {
+            2
+        };
+        let tier_rank: u8 = match acc.tier_label() {
+            "ULTRA" => 0,
+            "PRO" => 1,
+            "FREE" => 2,
+            _ => 3,
+        };
+        let (w_pct, h5_pct) = extract_w_5h_summary(acc);
+        let h5_key = -h5_pct.unwrap_or(-1);
+        let w_key = -w_pct.unwrap_or(-1);
+        buckets.entry(ip_key).or_default().push(Item {
+            id: acc.id.clone(),
+            quality: (
+                model_rank,
+                tier_rank,
+                h5_key,
+                w_key,
+                acc.email.to_ascii_lowercase(),
+            ),
+        });
+    }
+
+    let mut queues: BTreeMap<String, VecDeque<Item>> = BTreeMap::new();
+    let mut total = 0usize;
+    for (k, mut items) in buckets {
+        items.sort_by(|a, b| a.quality.cmp(&b.quality));
+        total += items.len();
+        queues.insert(k, VecDeque::from(items));
+    }
+
+    let mut result = Vec::with_capacity(total);
+    let mut prev_ip: Option<String> = None;
+    let mut first_ip: Option<String> = None;
+    let mut last_used_pos: HashMap<String, usize> = HashMap::new();
+
+    for pos in 0..total {
+        let is_last = pos + 1 == total && total >= 2;
+        let chosen_key = queues
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .max_by(|(ka, qa), (kb, qb)| {
+                let score = |k: &String, q: &VecDeque<Item>| {
+                    let not_prev = prev_ip.as_deref() != Some(k.as_str());
+                    let not_wrap = !is_last || first_ip.as_deref() != Some(k.as_str());
+                    let rem = q.len();
+                    // 倒数第二位若剩余数打平，优先消耗与首位同 IP 的桶，避免被迫留到末位触发首尾回环冲突
+                    let drain_first_before_last =
+                        pos + 2 == total && first_ip.as_deref() == Some(k.as_str());
+                    let last_pos = last_used_pos.get(k).copied().unwrap_or(0);
+                    let rev_last_pos = usize::MAX - last_pos;
+                    let head = q.front().unwrap();
+                    // 优先：不撞前一位 -> 末位不撞首位 -> 剩余数量最大 -> 倒数第二位优先消化首位桶 -> 距离上次使用最远 -> 账号质量最优
+                    (
+                        not_prev,
+                        not_wrap,
+                        rem,
+                        drain_first_before_last,
+                        rev_last_pos,
+                        std::cmp::Reverse(head.quality.clone()),
+                    )
+                };
+                score(ka, qa).cmp(&score(kb, qb))
+            })
+            .map(|(k, _)| k.clone());
+
+        let Some(k) = chosen_key else {
+            break;
+        };
+        if let Some(item) = queues.get_mut(&k).and_then(|q| q.pop_front()) {
+            result.push(item.id);
+            if first_ip.is_none() {
+                first_ip = Some(k.clone());
+            }
+            prev_ip = Some(k.clone());
+            last_used_pos.insert(k, pos + 1);
+        }
+    }
+
+    result
+}
+
 /// 提取 CPA 风格分组配额视图（GEMINI 模型 + CLAUDE 和 GPT 模型，每组拆出 5 小时限额与周限额两条清晰进度条，
 /// 优先从官方 `group.description` 提取真实开放模型如 `G4 Carbon / G4 Neon / G4 Hydrogen` 与 `Opus 5.5`，
 /// 绝不拿内部底层 `gemini-3.8-flash-tiered` 冒充 Gemini 旗舰）。
@@ -1143,34 +1451,17 @@ pub fn render_cpa_quota_panel(
             if !g.model_tags.is_empty() {
                 let mut tags_row = h_flex().items_center().gap(px(4.)).flex_wrap();
                 for tag in &g.model_tags {
-                    let is_flagship = tag.starts_with("G4") || tag.starts_with("Opus");
                     tags_row = tags_row.child(
                         div()
                             .px(px(5.5))
                             .py(px(0.5))
                             .rounded_md()
-                            .bg(if is_flagship {
-                                palette.indigo_tint
-                            } else {
-                                palette.card_solid_bg
-                            })
+                            .bg(palette.card_solid_bg)
                             .border_1()
-                            .border_color(if is_flagship {
-                                palette.accent_indigo.opacity(0.28)
-                            } else {
-                                palette.border
-                            })
+                            .border_color(palette.border)
                             .text_size(px(9.5))
-                            .font_weight(if is_flagship {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_flagship {
-                                palette.accent_indigo
-                            } else {
-                                palette.text_muted
-                            })
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_muted)
                             .child(tag.clone()),
                     );
                 }
@@ -1213,6 +1504,45 @@ pub fn account_primary_quota_pct(acc: &AccountRecord) -> Option<i32> {
             }
         }
     }
+}
+
+/// 统一圆角卡片容器原语（供 ACP / MCP / 网络 / 设置等页面共用，杜绝卡片内再套边框）。
+pub fn section_card(palette: &Palette) -> Div {
+    v_flex()
+        .w_full()
+        .p(px(16.))
+        .gap(px(12.))
+        .rounded_2xl()
+        .bg(palette.card_bg)
+        .border_1()
+        .border_color(palette.border)
+        .shadow(palette.card_shadow(false))
+}
+
+/// 统一卡片区块标题行。
+pub fn section_title(icon: CatalogIcon, title: &str, palette: &Palette) -> Div {
+    h_flex()
+        .items_center()
+        .gap(px(7.))
+        .child(lucide_icon(icon, 14., palette.accent_indigo))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(palette.text_primary)
+                .child(title.to_string()),
+        )
+}
+
+/// 统一分段胶囊外轨（供全站分段切换共用）。
+pub fn pill_track(palette: &Palette) -> Div {
+    h_flex()
+        .p(px(3.))
+        .rounded_lg()
+        .bg(palette.subtle_bg)
+        .border_1()
+        .border_color(palette.border)
+        .gap(px(2.))
 }
 
 #[cfg(test)]
@@ -1396,5 +1726,159 @@ mod tests {
         assert_eq!(st_groups[1].title, "CLAUDE 和 GPT 模型");
         assert_eq!(st_groups[1].unavailable_hint.as_deref(), Some("未开放"));
         assert!(st_groups[1].five_h.is_none());
+    }
+
+    #[test]
+    fn extract_w_5h_summary_never_substitutes_claude_when_gemini_group_missing() {
+        let mut acc = make_acc_with_models(vec![
+            mq("gemini-3-flash", None, 35),
+            mq("claude-opus-5-5-high", Some("Claude Opus 5.5"), 100),
+        ]);
+        // 模拟 HTTP 仅返回 Claude 组（100% / 100%）且暂缺 Gemini 组
+        acc.quota.as_mut().unwrap().quota_groups = vec![QuotaGroup {
+            display_name: "Claude and GPT models".into(),
+            description: Some("Models within this group: Claude Opus 5.5".into()),
+            buckets: vec![
+                QuotaBucket {
+                    bucket_id: "3p-5h".into(),
+                    window: "5h".into(),
+                    remaining_fraction: 1.0,
+                    reset_time: String::new(),
+                    display_name: None,
+                },
+                QuotaBucket {
+                    bucket_id: "3p-weekly".into(),
+                    window: "weekly".into(),
+                    remaining_fraction: 1.0,
+                    reset_time: String::new(),
+                    display_name: None,
+                },
+            ],
+        }];
+
+        let (weekly, five_h) = super::extract_w_5h_summary(&acc);
+        assert_eq!(weekly, None, "绝不能把 Claude 的周限额 100% 冒充成 Gemini 周限额");
+        assert_eq!(five_h, Some(35), "应从 Gemini 模型回落真实 5H 余量而非 Claude 100%");
+    }
+
+    #[test]
+    fn account_model_caps_distinguishes_flagship_g4_vs_hydrogen_only_and_free() {
+        let mut full_pro = make_acc_with_models(vec![]);
+        full_pro.quota.as_mut().unwrap().quota_groups = vec![
+            QuotaGroup {
+                display_name: "Gemini models".into(),
+                description: Some(
+                    "Models within this group: Gemini 4 Carbon, Gemini 4 Neon, Gemini 4 Hydrogen"
+                        .into(),
+                ),
+                buckets: vec![],
+            },
+            QuotaGroup {
+                display_name: "Claude and GPT models".into(),
+                description: Some("Models within this group: Claude Opus 5.5, Claude Sonnet 5.5".into()),
+                buckets: vec![],
+            },
+        ];
+        let full_caps = super::account_model_caps(&full_pro);
+        assert!(full_caps.g4_carbon);
+        assert!(full_caps.g4_neon);
+        assert!(full_caps.g4_hydrogen);
+        assert!(full_caps.claude);
+        assert!(full_caps.has_g4_flagship());
+        assert!(full_caps.has_advanced());
+        assert!(full_caps.is_full_flagship());
+
+        // 仅 G4 Hydrogen 的残血 Pro / Free 不算高级模型
+        let mut degraded_pro = make_acc_with_models(vec![]);
+        degraded_pro.quota.as_mut().unwrap().quota_groups = vec![QuotaGroup {
+            display_name: "Gemini models".into(),
+            description: Some("Models within this group: Gemini 4 Hydrogen".into()),
+            buckets: vec![],
+        }];
+        let deg_caps = super::account_model_caps(&degraded_pro);
+        assert!(deg_caps.g4_hydrogen);
+        assert!(!deg_caps.has_g4_flagship());
+        assert!(!deg_caps.claude);
+        assert!(!deg_caps.has_advanced());
+    }
+
+    #[test]
+    fn smart_arrange_relay_order_eliminates_adjacent_and_wrap_same_ip_collisions() {
+        use crate::core::models::{BridgeMode, ProxyNode};
+
+        let make_proxy = |id: &str, ip: &str| ProxyNode {
+            id: id.into(),
+            name: id.into(),
+            local_port: 10900,
+            upstream_url: "socks5://127.0.0.1:1080".into(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "US".into(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: Some("US".into()),
+            isp: None,
+            external_relay: None,
+            source: "manual".into(),
+            last_egress_ip: Some(ip.into()),
+            last_latency_ms: Some(100),
+            hk_redirected: Some(false),
+            last_checked_at: None,
+            last_error: None,
+            notes: String::new(),
+        };
+
+        let proxies = vec![
+            make_proxy("p1", "1.1.1.1"),
+            make_proxy("p2", "1.1.1.1"), // 不同节点名但同公网 IP！
+            make_proxy("p3", "2.2.2.2"),
+            make_proxy("p4", "3.3.3.3"),
+            make_proxy("p5", "4.4.4.4"),
+        ];
+
+        let mk_acc = |id: &str, email: &str, pid: &str| {
+            let mut a = make_acc_with_models(vec![
+                mq("gemini-4-carbon", Some("Gemini 4 Carbon"), 100),
+                mq("claude-opus-5-5", Some("Claude Opus 5.5"), 100),
+            ]);
+            a.id = id.into();
+            a.email = email.into();
+            a.bound_proxy_id = Some(pid.into());
+            a
+        };
+
+        // IP 1.1.1.1 上有 3 个号（跨 p1/p2），其余 3 个不同 IP 各 1 个号 -> 共 6 个号，恰好 max = N/2
+        let accounts = vec![
+            mk_acc("a1", "a1@gmail.com", "p1"),
+            mk_acc("a2", "a2@gmail.com", "p1"),
+            mk_acc("a3", "a3@gmail.com", "p2"),
+            mk_acc("a4", "a4@gmail.com", "p3"),
+            mk_acc("a5", "a5@gmail.com", "p4"),
+            mk_acc("a6", "a6@gmail.com", "p5"),
+        ];
+        let refs: Vec<&AccountRecord> = accounts.iter().collect();
+        let arranged = super::smart_arrange_relay_order(&refs, &proxies);
+        assert_eq!(arranged.len(), 6);
+        let report = super::analyze_relay_ip_collisions(&arranged, &accounts, &proxies);
+        assert_eq!(
+            report.total_collisions(),
+            0,
+            "智能编排应在 max_same_ip <= N/2 时实现零相邻及零首尾回环同 IP 冲突: {arranged:?}"
+        );
+
+        // 再验证均匀多桶（3 个 IP 各 2 个号 -> 完美 A B C A B C 间距 3）
+        let balanced = vec![
+            mk_acc("b1", "b1@gmail.com", "p1"),
+            mk_acc("b2", "b2@gmail.com", "p1"),
+            mk_acc("b3", "b3@gmail.com", "p3"),
+            mk_acc("b4", "b4@gmail.com", "p3"),
+            mk_acc("b5", "b5@gmail.com", "p4"),
+            mk_acc("b6", "b6@gmail.com", "p4"),
+        ];
+        let b_refs: Vec<&AccountRecord> = balanced.iter().collect();
+        let b_arranged = super::smart_arrange_relay_order(&b_refs, &proxies);
+        let b_report = super::analyze_relay_ip_collisions(&b_arranged, &balanced, &proxies);
+        assert_eq!(b_report.total_collisions(), 0);
     }
 }

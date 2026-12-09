@@ -1,4 +1,5 @@
 pub mod accounts_view;
+pub mod acp_view;
 pub mod assets;
 pub mod dashboard_view;
 pub mod events_settings_view;

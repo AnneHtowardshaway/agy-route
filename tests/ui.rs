@@ -11,7 +11,8 @@ use agy_route::core::models::{
 use agy_route::daemon::FullStateSnapshot;
 use agy_route::ui::theme;
 use agy_route::ui::workspace::{
-    AccountViewMode, EventsViewTab, NavTab, SettingsSection, Workspace,
+    AccountFilterMenu, AccountModelFilter, AccountStatusFilter, AccountTierFilter,
+    AccountViewMode, AccountsSubTab, EventsViewTab, NavTab, SettingsSection, Workspace,
 };
 
 #[gpui_kit::test]
@@ -146,6 +147,8 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
         cli_shims: Default::default(),
         cli_statusline: Default::default(),
         mcp_config: Default::default(),
+        acp_config: Default::default(),
+        acp_live_sessions: vec![],
         hop_status: HopStatus {
             addr: "127.0.0.1:10808".into(),
             online: true,
@@ -184,10 +187,48 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             assert_eq!(w.available_free_proxies(None).len(), 1);
             assert_eq!(w.proxy_bind_count(&w.proxies[0].id), 1);
             w.tab = NavTab::Accounts;
+            // 验证多维组合筛选（模型 / 状态 / 等级）与下拉菜单渲染及 Esc 收起
+            w.account_model_filter = AccountModelFilter::G4Argon;
+            assert_eq!(w.filtered_accounts().len(), 1);
+            w.account_model_filter = AccountModelFilter::G4Carbon;
+            assert_eq!(w.filtered_accounts().len(), 0);
+            w.account_model_filter = AccountModelFilter::Advanced;
+            w.account_status_filter = AccountStatusFilter::Healthy;
+            w.account_tier_filter = AccountTierFilter::Ultra;
+            assert_eq!(w.filtered_accounts().len(), 1);
+            w.account_filter_menu = Some(AccountFilterMenu::Model);
+            cx.notify();
+            assert!(w.dismiss_top_overlay(cx));
+            assert_eq!(w.account_filter_menu, None);
+            w.account_model_filter = AccountModelFilter::All;
+            w.account_status_filter = AccountStatusFilter::All;
+            w.account_tier_filter = AccountTierFilter::All;
+            // 验证编排弹窗默认按高级模型筛选及一键智能编排
+            w.open_relay_order_modal(window, cx);
+            assert!(w.relay_order_modal.is_some());
+            assert_eq!(
+                w.relay_order_modal.as_ref().unwrap().model_filter,
+                AccountModelFilter::Advanced
+            );
+            w.smart_arrange_relay_draft(cx);
+            assert_eq!(w.relay_order_modal.as_ref().unwrap().draft_order, vec!["a1".to_string()]);
+            w.relay_order_modal.as_mut().unwrap().model_menu_open = true;
+            cx.notify();
+            assert!(w.dismiss_top_overlay(cx));
+            assert!(!w.relay_order_modal.as_ref().unwrap().model_menu_open);
+            assert!(w.dismiss_top_overlay(cx));
+            assert!(w.relay_order_modal.is_none());
             w.account_view_mode = AccountViewMode::Table;
             cx.notify();
-            w.tab = NavTab::Proxies;
+            w.accounts_sub_tab = AccountsSubTab::AutoRelay;
             cx.notify();
+            w.accounts_sub_tab = AccountsSubTab::List;
+            cx.notify();
+            w.tab = NavTab::Proxies;
+            w.proxy_filter_menu_open = true;
+            cx.notify();
+            assert!(w.dismiss_top_overlay(cx));
+            assert!(!w.proxy_filter_menu_open);
             w.tab = NavTab::Routing;
             // 验证独立「出站路由」页面的三栏规则自定义增删、跨栏去重与核心护栏拦截
             w.rule_domain_draft = "*.claude.ai".into();
@@ -225,8 +266,14 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             cx.notify();
 
             w.tab = NavTab::Mcp;
+            w.mcp_order_expanded = true;
+            cx.notify();
+            w.tab = NavTab::Acp;
+            w.acp_order_expanded = true;
             cx.notify();
             w.tab = NavTab::IdeEnhance;
+            cx.notify();
+            w.tab = NavTab::Cli;
             cx.notify();
             w.tab = NavTab::Settings;
             for sec in [

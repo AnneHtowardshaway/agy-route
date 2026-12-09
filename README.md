@@ -294,6 +294,7 @@ A：直接移动便携版程序目录后双击运行 `agy-route.exe`，启动自
 
 - 内置纯浏览器前端增强模块（`assets/native_ui/`）基于 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT License）裁剪适配，完整第三方版权声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与 [assets/native_ui/LICENSE](./assets/native_ui/LICENSE)。
 - 隔离指纹浏览器基于开源项目 [Camoufox](https://github.com/daijro/camoufox)；桌面端界面基于 [GPUI](https://www.gpui.rs/) 生态构建。
+- 社区交流与支持：[LINUX DO](https://linux.do) — 感谢社区佬友的真实反馈与建议。
 
 > **免责声明**：本项目为独立开源的网络路由与多环境效率工具，与 Google 或 Antigravity 官方无任何隶属或背书关系。请自觉遵守 Google 服务条款与当地法律法规。
 

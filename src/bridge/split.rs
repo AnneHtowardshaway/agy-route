@@ -12,6 +12,8 @@ const GOOGLE_CORE_PROTECTED_SUFFIXES: &[&str] = &[
     "withgoogle.com",
     "google",
     "goog",
+    "gmail.com",
+    "googlemail.com",
     "deepmind.com",
     "antigravity.dev",
     "antigravity.ai",
@@ -23,6 +25,10 @@ const GOOGLE_CORE_PROTECTED_SUFFIXES: &[&str] = &[
     "1e100.net",
     "recaptcha.net",
     "accounts.youtube.com",
+    "web.app",
+    "appspot.com",
+    "run.app",
+    "doubleclick.net",
 ];
 
 /// Google 周边遥测 / Firebase / 统计域（默认走账号出口，允许用户按需显式 bypass）。
@@ -130,10 +136,38 @@ pub fn builtin_rule_groups() -> Vec<BuiltinRuleGroup> {
     ]
 }
 
+/// 判断主机名是否属于 Google 各国家/地区 ccTLD（如 `google.com.hk`、`google.co.jp`、`google.co.uk`、`google.de` 及其任意子域）。
+fn is_google_regional_domain(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    let n = parts.len();
+    if n < 2 {
+        return false;
+    }
+    let last = parts[n - 1];
+    let is_two_letter_cc = last.len() == 2 && last.bytes().all(|b| b.is_ascii_lowercase());
+    if !is_two_letter_cc {
+        return false;
+    }
+    // 匹配 google.<cc> / *.google.<cc>（如 google.de / www.google.fr）
+    if parts[n - 2] == "google" {
+        return true;
+    }
+    // 匹配 google.com.<cc> / google.co.<cc> 及其任意子域（如 google.com.hk / www.google.co.jp）
+    if n >= 3 && parts[n - 3] == "google" && (parts[n - 2] == "com" || parts[n - 2] == "co") {
+        return true;
+    }
+    false
+}
+
+/// 统一判定给定主机名是否命中 Google 核心受保护护栏（静态后缀 + 地区 ccTLD）。
+fn matches_google_core_host(host: &str) -> bool {
+    matches_any_static(host, GOOGLE_CORE_PROTECTED_SUFFIXES) || is_google_regional_domain(host)
+}
+
 /// 判断给定域名是否落在不可放行的 Google 核心护栏内。
 pub fn is_core_protected_domain(raw: &str) -> bool {
     let norm = normalize_rule_token(raw);
-    !norm.is_empty() && matches_any_static(&norm, GOOGLE_CORE_PROTECTED_SUFFIXES)
+    !norm.is_empty() && matches_google_core_host(&norm)
 }
 
 /// 规范化用户输入的一条规则域名（自动去除协议、路径、端口与前导通配符）。
@@ -265,8 +299,8 @@ impl IdeSplitPolicy {
             return (OutboundDecision::Direct, RouteMatchReason::BuiltinLocal);
         }
 
-        // 2. Google / Antigravity 核心受保护生态域（安全护栏：不可被前置/直连规则误放行）
-        if matches_any_static(&host, GOOGLE_CORE_PROTECTED_SUFFIXES) {
+        // 2. Google / Antigravity 核心受保护生态域（安全护栏：含地区 ccTLD，不可被前置/直连规则误放行）
+        if matches_google_core_host(&host) {
             return (
                 OutboundDecision::AccountProxy,
                 RouteMatchReason::BuiltinGoogleCore,
@@ -701,5 +735,51 @@ mod tests {
         let (d, r) = no_hop.decide_with_reason("github.com");
         assert_eq!(d, OutboundDecision::Direct);
         assert_eq!(r, RouteMatchReason::CustomHopNoUpstream);
+    }
+
+    #[test]
+    fn google_regional_cctlds_and_ecosystem_domains_are_core_protected() {
+        let mut s = AppSettings::default();
+        s.ide_route_mode = "split".into();
+        s.ide_split_fallback = "direct".into();
+        s.ide_split_direct_domains =
+            "google.com.hk, google.co.jp, google.de, gmail.com, web.app, appspot.com, run.app, doubleclick.net"
+                .into();
+        let policy = IdeSplitPolicy::from_settings(&s);
+
+        for protected in [
+            "google.com.hk",
+            "www.google.com.tw",
+            "accounts.google.co.jp",
+            "google.co.uk",
+            "www.google.de",
+            "google.fr",
+            "mail.gmail.com",
+            "googlemail.com",
+            "demo.web.app",
+            "my-proj.appspot.com",
+            "svc.a.run.app",
+            "ad.doubleclick.net",
+        ] {
+            assert!(
+                is_core_protected_domain(protected),
+                "{protected} should be core-protected"
+            );
+            let (dec, reason) = policy.decide_with_reason(protected);
+            assert_eq!(
+                dec,
+                OutboundDecision::AccountProxy,
+                "regional/ecosystem domain must stay on account proxy: {protected}"
+            );
+            assert_eq!(reason, RouteMatchReason::BuiltinGoogleCore);
+        }
+
+        // 非 Google 域名不得误匹配
+        for non_google in ["mygoogle.de", "notgoogle.co.jp", "example.co.uk", "google.shop"] {
+            assert!(
+                !is_core_protected_domain(non_google),
+                "{non_google} must not be falsely matched as Google ccTLD"
+            );
+        }
     }
 }

@@ -197,6 +197,8 @@ fn country_defaults(country_code: Option<&str>) -> (&'static str, &'static str) 
     match cc.as_str() {
         "GB" | "UK" => ("en-GB", "Europe/London"),
         "DE" => ("de-DE", "Europe/Berlin"),
+        "AT" => ("de-AT", "Europe/Vienna"),
+        "BE" => ("nl-BE", "Europe/Brussels"),
         "NL" => ("nl-NL", "Europe/Amsterdam"),
         "ES" => ("es-ES", "Europe/Madrid"),
         "FR" => ("fr-FR", "Europe/Paris"),
@@ -204,25 +206,110 @@ fn country_defaults(country_code: Option<&str>) -> (&'static str, &'static str) 
         "CH" => ("de-CH", "Europe/Zurich"),
         "SE" => ("sv-SE", "Europe/Stockholm"),
         "NO" => ("nb-NO", "Europe/Oslo"),
+        "DK" => ("da-DK", "Europe/Copenhagen"),
         "FI" => ("fi-FI", "Europe/Helsinki"),
         "IE" => ("en-IE", "Europe/Dublin"),
+        "PT" => ("pt-PT", "Europe/Lisbon"),
         "PL" => ("pl-PL", "Europe/Warsaw"),
+        "CZ" => ("cs-CZ", "Europe/Prague"),
+        "RO" => ("ro-RO", "Europe/Bucharest"),
+        "HU" => ("hu-HU", "Europe/Budapest"),
+        "GR" => ("el-GR", "Europe/Athens"),
+        "UA" => ("uk-UA", "Europe/Kyiv"),
         "JP" => ("ja-JP", "Asia/Tokyo"),
         "KR" => ("ko-KR", "Asia/Seoul"),
         "SG" => ("en-SG", "Asia/Singapore"),
         "TW" => ("zh-TW", "Asia/Taipei"),
         "HK" => ("zh-HK", "Asia/Hong_Kong"),
+        "MY" => ("en-MY", "Asia/Kuala_Lumpur"),
+        "TH" => ("th-TH", "Asia/Bangkok"),
+        "VN" => ("vi-VN", "Asia/Ho_Chi_Minh"),
+        "PH" => ("en-PH", "Asia/Manila"),
+        "ID" => ("id-ID", "Asia/Jakarta"),
         "CA" => ("en-CA", "America/Toronto"),
+        "MX" => ("es-MX", "America/Mexico_City"),
         "AU" => ("en-AU", "Australia/Sydney"),
+        "NZ" => ("en-NZ", "Pacific/Auckland"),
         "IN" => ("en-IN", "Asia/Kolkata"),
+        "AE" => ("en-AE", "Asia/Dubai"),
+        "IL" => ("he-IL", "Asia/Jerusalem"),
         "BR" => ("pt-BR", "America/Sao_Paulo"),
+        "AR" => ("es-AR", "America/Argentina/Buenos_Aires"),
+        "CL" => ("es-CL", "America/Santiago"),
+        "ZA" => ("en-ZA", "Africa/Johannesburg"),
         _ => ("en-US", "America/New_York"),
     }
 }
 
+fn normalize_country_code(country_code: Option<&str>) -> Option<String> {
+    let clean = country_code?.trim().to_ascii_uppercase();
+    if clean.is_empty() {
+        None
+    } else if clean == "UK" {
+        Some("GB".to_string())
+    } else {
+        Some(clean)
+    }
+}
+
+fn apply_region_to_fingerprint(fp: &mut Value, country_code: Option<&str>) -> bool {
+    let Some(cc) = normalize_country_code(country_code) else {
+        return false;
+    };
+    let (locale, timezone) = country_defaults(Some(&cc));
+    let mut parts = locale.split('-');
+    let lang = parts.next().unwrap_or("en").to_ascii_lowercase();
+    let region = parts.next().map(|r| r.to_ascii_uppercase());
+    let locales = match &region {
+        Some(_) => vec![locale.to_string(), lang.clone()],
+        None => vec![locale.to_string()],
+    };
+    let accept_lang = match &region {
+        Some(_) => format!("{locale},{lang};q=0.9"),
+        None => locale.to_string(),
+    };
+
+    let same_cc = fp
+        .get("country_code")
+        .and_then(|v| v.as_str())
+        .is_some_and(|old| old.eq_ignore_ascii_case(&cc));
+    let same_tz = fp
+        .get("timezone")
+        .and_then(|v| v.as_str())
+        .is_some_and(|old| old == timezone);
+    let same_locale = fp
+        .get("locale")
+        .and_then(|v| v.as_str())
+        .is_some_and(|old| old == locale);
+    if same_cc && same_tz && same_locale {
+        return false;
+    }
+
+    if let Some(root) = fp.as_object_mut() {
+        root.insert("country_code".into(), json!(cc));
+        root.insert("locale".into(), json!(locale));
+        root.insert("timezone".into(), json!(timezone));
+        if let Some(cfg) = root.get_mut("config").and_then(|v| v.as_object_mut()) {
+            cfg.insert("navigator.language".into(), json!(locale));
+            cfg.insert("navigator.languages".into(), json!(locales));
+            cfg.insert("headers.Accept-Language".into(), json!(accept_lang));
+            cfg.insert("locale:language".into(), json!(lang));
+            if let Some(reg) = region {
+                cfg.insert("locale:region".into(), json!(reg));
+            } else {
+                cfg.remove("locale:region");
+            }
+            cfg.insert("locale:all".into(), json!(locales.join(", ")));
+            cfg.insert("timezone".into(), json!(timezone));
+        }
+    }
+    true
+}
+
 /// 生成标准兼容的 `camoufox-fingerprint.json` 指纹配置对象。
 pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) -> Value {
-    let (locale, timezone) = country_defaults(country_code);
+    let norm_cc = normalize_country_code(country_code).unwrap_or_else(|| "US".to_string());
+    let (locale, timezone) = country_defaults(Some(&norm_cc));
     let mut parts = locale.split('-');
     let lang = parts.next().unwrap_or("en").to_ascii_lowercase();
     let region = parts.next().map(|r| r.to_ascii_uppercase());
@@ -241,6 +328,8 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
 
     let mut rng = rand::thread_rng();
     let cores = [8u32, 12, 16][rng.gen_range(0..3)];
+    let (scr_w, scr_h) = [(1920u32, 1080u32), (2560, 1440), (1536, 864), (1680, 1050)]
+        [rng.gen_range(0..4)];
     let spacing_seed: u32 = rng.gen_range(1..0x7fff_ffff);
 
     let mut cfg = Map::new();
@@ -257,6 +346,12 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
     cfg.insert("navigator.globalPrivacyControl".into(), json!(false));
     cfg.insert("navigator.language".into(), json!(locale));
     cfg.insert("navigator.languages".into(), json!(locales));
+    cfg.insert("screen.width".into(), json!(scr_w));
+    cfg.insert("screen.height".into(), json!(scr_h));
+    cfg.insert("screen.availWidth".into(), json!(scr_w));
+    cfg.insert("screen.availHeight".into(), json!(scr_h.saturating_sub(40)));
+    cfg.insert("screen.colorDepth".into(), json!(24));
+    cfg.insert("screen.pixelDepth".into(), json!(24));
     cfg.insert("headers.User-Agent".into(), json!(ua));
     cfg.insert("headers.Accept-Language".into(), json!(accept_lang));
     cfg.insert("headers.Accept-Encoding".into(), json!("gzip, deflate, br, zstd"));
@@ -272,13 +367,15 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
 
     json!({
         "firefox_version": ff_major,
+        "country_code": norm_cc,
         "locale": locale,
         "timezone": timezone,
         "config": Value::Object(cfg),
     })
 }
 
-/// 若 Profile 目录内已有 `camoufox-fingerprint.json` 则原样读取，否则按出口国家生成并持久化。
+/// 若 Profile 目录内已有 `camoufox-fingerprint.json` 则复用硬件指纹并在代理国家变更时自动联动刷新时区/语言；
+/// 否则按出口国家生成并持久化。
 pub fn ensure_fingerprint_file(
     profile_dir: &Path,
     country_code: Option<&str>,
@@ -290,7 +387,11 @@ pub fn ensure_fingerprint_file(
     if fp_path.is_file() {
         let raw = std::fs::read_to_string(&fp_path)
             .with_context(|| format!("读取指纹文件失败: {}", fp_path.display()))?;
-        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
+            if apply_region_to_fingerprint(&mut parsed, country_code) {
+                let body = serde_json::to_string_pretty(&parsed)?;
+                let _ = std::fs::write(&fp_path, body);
+            }
             return Ok(parsed);
         }
     }
@@ -351,9 +452,8 @@ pub fn build_camou_config_chunks(saved_fp: &Value) -> Result<Vec<(String, String
         .cloned()
         .ok_or_else(|| anyhow!("camoufox-fingerprint.json 缺少有效的 config 对象"))?;
 
-    clean.retain(|k, _| {
-        !k.starts_with("window.") && !k.starts_with("screen.") && k != "showcursor"
-    });
+    // 仅剥离会锁死有头模式窗口缩放的 `window.*` 与 `showcursor`，保留 `screen.*` 分辨率伪装避免暴露宿主机真实屏幕尺寸。
+    clean.retain(|k, _| !k.starts_with("window.") && k != "showcursor");
 
     let encoded = serde_json::to_string(&Value::Object(clean))?;
     let mut chunks = Vec::new();
@@ -1110,9 +1210,35 @@ mod tests {
         let joined: String = chunks.into_iter().map(|(_, v)| v).collect();
         let parsed: Value = serde_json::from_str(&joined).unwrap();
         assert!(parsed.get("window.outerWidth").is_none());
-        assert!(parsed.get("screen.width").is_none());
+        assert_eq!(parsed["screen.width"], 1920);
         assert!(parsed.get("showcursor").is_none());
         assert_eq!(parsed["timezone"], "Europe/London");
         assert_eq!(parsed["navigator.language"], "en-GB");
+    }
+
+    #[test]
+    fn ensure_fingerprint_refreshes_region_when_proxy_country_changes_preserving_hw() {
+        let tmp = std::env::temp_dir().join(format!("agy_cfx_fp_{}", uuid::Uuid::new_v4()));
+        let fp_us = ensure_fingerprint_file(&tmp, Some("US"), 135).unwrap();
+        assert_eq!(fp_us["country_code"], "US");
+        assert_eq!(fp_us["timezone"], "America/New_York");
+        assert_eq!(fp_us["locale"], "en-US");
+        let orig_cores = fp_us["config"]["navigator.hardwareConcurrency"].clone();
+        let orig_seed = fp_us["config"]["fonts:spacing_seed"].clone();
+        let orig_scr_w = fp_us["config"]["screen.width"].clone();
+
+        // 账号换绑到日本节点后，时区与语言应自动联动刷新，同时硬件指纹保持稳定
+        let fp_jp = ensure_fingerprint_file(&tmp, Some("JP"), 135).unwrap();
+        assert_eq!(fp_jp["country_code"], "JP");
+        assert_eq!(fp_jp["timezone"], "Asia/Tokyo");
+        assert_eq!(fp_jp["locale"], "ja-JP");
+        assert_eq!(fp_jp["config"]["timezone"], "Asia/Tokyo");
+        assert_eq!(fp_jp["config"]["navigator.language"], "ja-JP");
+        assert_eq!(fp_jp["config"]["headers.Accept-Language"], "ja-JP,ja;q=0.9");
+        assert_eq!(fp_jp["config"]["navigator.hardwareConcurrency"], orig_cores);
+        assert_eq!(fp_jp["config"]["fonts:spacing_seed"], orig_seed);
+        assert_eq!(fp_jp["config"]["screen.width"], orig_scr_w);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
