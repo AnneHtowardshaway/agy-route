@@ -32,11 +32,17 @@ use crate::core::mcp_config::{
 };
 use crate::core::browser::{
     CamoufoxInstallProgress, create_oauth_profile, detect_camoufox, install_camoufox_from_github,
-    launch_account_browser, launch_camoufox_profile, list_running_browser_profiles,
-    sync_browser_profiles_from_registry,
+    launch_account_browser, launch_account_browser_with_addons, launch_camoufox_profile,
+    list_running_browser_profiles, sync_browser_profiles_from_registry,
 };
-use crate::core::discovery::{DetectedInstall, detect_antigravity, pick_executable_dialog};
+use crate::core::discovery::{
+    DetectedInstall, detect_antigravity, pick_executable_dialog, pick_folder_dialog,
+};
 use crate::core::fingerprint::restore_baseline;
+use crate::core::gemini_bridge::{
+    GeminiBridgeSnapshot, GeminiBridgeSupervisor, add_bridge_workspace, approve_pairing_code,
+    detect_firefox_addon_dir, install_or_repair_components, remove_bridge_workspace,
+};
 use crate::core::importer::{
     commit_imported_accounts, detect_browser_registry, ensure_non_empty_import,
     extract_refresh_token_input, format_import_summary, import_from_browser_registry,
@@ -46,7 +52,7 @@ use crate::core::importer::{
 use crate::core::keyring_win::capture_current_keyring_account;
 use crate::core::models::{
     AccountRecord, AppSettings, BridgeMode, BrowserRegistrySummary, CamoufoxStatus, DeviceProfile,
-    HopStatus, OAuthToken, ProbeResult, ProxyNode, SwitchEvent, SwitchTarget,
+    GEMINI_WEB_APP_URL, HopStatus, OAuthToken, ProbeResult, ProxyNode, SwitchEvent, SwitchTarget,
 };
 use crate::core::oauth::{
     ensure_fresh_token_via_bridge, exchange_code_via_bridge, fetch_userinfo_via_bridge,
@@ -195,6 +201,16 @@ pub enum BackendCmd {
         proxy_id: Option<String>,
     },
     RestoreBaseline,
+    StartGeminiBridgeTunnel,
+    StopGeminiBridgeTunnel,
+    InstallOrRepairGeminiBridge,
+    ApproveGeminiBridgeCode(String),
+    AddGeminiBridgeWorkspace {
+        path: Option<String>,
+        make_default: bool,
+    },
+    RemoveGeminiBridgeWorkspace(String),
+    OpenAccountGeminiBridgeWeb(String),
     Shutdown,
 }
 
@@ -224,6 +240,7 @@ pub struct FullStateSnapshot {
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
+    pub gemini_bridge: GeminiBridgeSnapshot,
     pub running_browser_profiles: HashSet<String>,
     pub detected_antigravity: DetectedInstall,
     pub detected_agy_cli: Option<String>,
@@ -247,6 +264,7 @@ pub enum BackendEvent {
         browser_registry: BrowserRegistrySummary,
         ide_runtime: IdeRuntimeStatus,
         running_browser_profiles: HashSet<String>,
+        gemini_bridge: GeminiBridgeSnapshot,
     },
     CamoufoxInstallProgress(CamoufoxInstallProgress),
     ProxyProbed(ProbeResult),
@@ -303,6 +321,8 @@ struct AutoSwitchRuntime {
     cancel_countdown_tx: Mutex<Option<watch::Sender<bool>>>,
     /// 全局串行切号互斥锁（避免手动切号、自动换号、控制 API 并发打架）
     switch_lock: Arc<Mutex<()>>,
+    /// 受管 Gemini Bridge 本地服务与 Cloudflare 隧道守护控制器
+    gemini_bridge: GeminiBridgeSupervisor,
 }
 
 impl AutoSwitchRuntime {
@@ -319,6 +339,7 @@ impl AutoSwitchRuntime {
             last_auto_switch_at: Arc::new(Mutex::new(0)),
             cancel_countdown_tx: Mutex::new(None),
             switch_lock: Arc::new(Mutex::new(())),
+            gemini_bridge: GeminiBridgeSupervisor::new(),
         }
     }
 
@@ -447,6 +468,7 @@ async fn collect_snapshot(
     .await
     .unwrap_or_default();
     let camoufox = detect_camoufox(&settings, store.data_dir());
+    let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
     let events = store.list_switch_events(120)?;
     let (active_keyring_email, active_agy_installation_id) = detect_active_system_state(&settings);
     let recommended_next = rank_auto_switch_candidates_with_order(
@@ -486,6 +508,7 @@ async fn collect_snapshot(
         hop_status,
         browser_registry,
         camoufox,
+        gemini_bridge,
         running_browser_profiles,
         detected_antigravity,
         detected_agy_cli,
@@ -1647,6 +1670,7 @@ async fn run_backend_loop(
                     })
                     .await
                     .unwrap_or_default();
+                let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
                 let _ = evt_tx
                     .send(BackendEvent::TelemetryUpdated {
                         bridges,
@@ -1656,6 +1680,7 @@ async fn run_backend_loop(
                         browser_registry,
                         ide_runtime,
                         running_browser_profiles,
+                        gemini_bridge,
                     })
                     .await;
             }
@@ -2971,9 +2996,144 @@ async fn run_backend_loop(
                 }
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
+            BackendCmd::StartGeminiBridgeTunnel => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let settings = st.load_settings().unwrap_or_default();
+                    let tunnel_proxy = resolve_preferred_tunnel_http_proxy(&st, &settings).await;
+                    match art
+                        .gemini_bridge
+                        .start(st.data_dir(), &settings, tunnel_proxy.as_deref())
+                        .await
+                    {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::StopGeminiBridgeTunnel => {
+                auto_rt.gemini_bridge.stop().await;
+                let _ = evt_tx
+                    .send(BackendEvent::ToastOk("已停止受管 Gemini Bridge 隧道服务".into()))
+                    .await;
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::InstallOrRepairGeminiBridge => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(BackendEvent::ToastOk(
+                            "正在后台检查并安装/修复 Gemini Bridge 与 cloudflared 组件…".into(),
+                        ))
+                        .await;
+                    let settings = st.load_settings().unwrap_or_default();
+                    let proxy_opt = resolve_preferred_tunnel_http_proxy(&st, &settings).await;
+                    match install_or_repair_components(st.data_dir(), proxy_opt.as_deref()).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::ApproveGeminiBridgeCode(code) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match approve_pairing_code(st.data_dir(), &code).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::AddGeminiBridgeWorkspace { path, make_default } => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let target_dir = match path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                        Some(raw) => Some(PathBuf::from(raw)),
+                        None => tokio::task::spawn_blocking(|| {
+                            pick_folder_dialog("选择允许 Gemini Bridge 受控访问的本地项目文件夹")
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                    };
+                    let Some(folder) = target_dir else {
+                        return;
+                    };
+                    match add_bridge_workspace(st.data_dir(), &folder, None, make_default).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::RemoveGeminiBridgeWorkspace(project_id) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match remove_bridge_workspace(st.data_dir(), &project_id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
+            BackendCmd::OpenAccountGeminiBridgeWeb(account_id) => {
+                let st = store.clone();
+                let br = bridge.clone();
+                let art = auto_rt.clone();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match open_account_gemini_bridge_web_inner(&st, &br, &account_id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(BackendEvent::ToastOk(msg)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                        }
+                    }
+                    emit_state(&st, &br, &art, &tx).await;
+                });
+            }
             BackendCmd::Shutdown => {
                 let _ = monitor_stop_tx.send(true);
                 pt_host.stop();
+                auto_rt.gemini_bridge.stop().await;
                 let _ = dispose_page_overlay_surfaces().await;
                 bridge.stop_all().await;
                 break;
@@ -3443,6 +3603,99 @@ pub async fn open_account_browser_inner(
     };
     Ok(format!(
         "{action} {} -> 127.0.0.1:{} ({})",
+        acc.email, outcome.local_port, proxy.name
+    ))
+}
+
+/// 优先选择可用的本地 HTTP 代理供下载组件或可选 `cloudflared` 隧道出站复用。
+async fn resolve_preferred_tunnel_http_proxy(
+    store: &Store,
+    settings: &AppSettings,
+) -> Option<String> {
+    let hop = settings.default_local_hop.trim();
+    if !hop.is_empty() {
+        let probe = probe_hop_status(hop).await;
+        if probe.online {
+            return Some(if hop.contains("://") {
+                hop.to_string()
+            } else {
+                format!("http://{hop}")
+            });
+        }
+    }
+    if let Ok(proxies) = store.list_proxies() {
+        for p in proxies {
+            if p.enabled && p.hk_redirected != Some(true) {
+                let port = p.effective_port();
+                if crate::bridge::check_local_port_open("127.0.0.1", port, 150)
+                    .await
+                    .is_some()
+                {
+                    return Some(format!("http://127.0.0.1:{port}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 为指定账号经专属 `:109XX` 出口（含 Google TLS 连通预检）拉起预挂载 Gemini Bridge 扩展的隔离 Camoufox 直达 `gemini.google.com/app`。
+pub async fn open_account_gemini_bridge_web_inner(
+    store: &Store,
+    bridge: &BridgeManager,
+    account_id: &str,
+) -> Result<String> {
+    let settings = store.load_settings()?;
+    let addon_dir = detect_firefox_addon_dir(store.data_dir()).ok_or_else(|| {
+        anyhow!("未检测到 Gemini Bridge Firefox 隔离扩展（dist/firefox），请先在「Web 桥接」页点击一键安装/修复")
+    })?;
+    let acc = store
+        .get_account(account_id)?
+        .ok_or_else(|| anyhow!("账号不存在"))?;
+    let proxy = resolve_bound_proxy(store, &acc)?;
+    let port = ensure_or_reuse_proxy_port(bridge, &proxy).await?;
+
+    // Fail-Closed 预检该出口到 Google API 的真实 TLS 可达性，防止打开黑洞窗口触发重连异常
+    if let Err(e) = preflight_google_api_via_port(port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+        let now = chrono::Utc::now().timestamp();
+        let err_msg = format!("出口预检失败: {e}");
+        let _ = store.update_proxy_probe(&ProbeResult {
+            proxy_id: proxy.id.clone(),
+            local_port: port,
+            ok: false,
+            egress_ip: proxy.last_egress_ip.clone(),
+            latency_ms: None,
+            hk_redirected: proxy.hk_redirected,
+            google_oauth_ok: false,
+            socks5_ok: None,
+            detail: err_msg,
+            checked_at: now,
+        });
+        anyhow::bail!(
+            "已拦截打开隔离窗口：账号 {} 绑定的出口「{}」(127.0.0.1:{port}) 无法完成 Google TLS 握手（{e}）。请更换节点或改绑健康出口后再打开，以免触发 Google 异常会话风控",
+            acc.email,
+            proxy.name
+        );
+    }
+
+    let outcome = launch_account_browser_with_addons(
+        store,
+        &settings,
+        &acc,
+        &proxy,
+        port,
+        Some(GEMINI_WEB_APP_URL),
+        std::slice::from_ref(&addon_dir),
+    )?;
+    let action = if outcome.reused_running {
+        "已在运行中隔离窗口新开 Gemini 标签页"
+    } else if outcome.created_profile {
+        "已初始化独立指纹 Profile、挂载 Bridge 扩展并拉起隔离窗口"
+    } else {
+        "已挂载 Bridge 扩展并拉起同出口隔离窗口"
+    };
+    Ok(format!(
+        "{action}：{} -> 127.0.0.1:{} ({})",
         acc.email, outcome.local_port, proxy.name
     ))
 }

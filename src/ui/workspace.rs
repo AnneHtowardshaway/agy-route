@@ -17,6 +17,7 @@ use crate::bridge::split::{
 use crate::core::autoswitch::{AutoSwitchCandidate, AutoSwitchStatus};
 use crate::core::browser::{CamoufoxInstallProgress, normalize_profile_dir_key};
 use crate::core::discovery::DetectedInstall;
+use crate::core::gemini_bridge::GeminiBridgeSnapshot;
 use crate::core::mcp_config::McpConfigStatus;
 use crate::core::models::{
     AccountRecord, AppSettings, BRIDGE_PORT_MAX, BRIDGE_PORT_MIN, BridgeMode,
@@ -33,8 +34,8 @@ use crate::ui::widgets::{
     brand_logo, pill_btn_base, raised_nav_btn, round_icon_btn_base, status_dot,
 };
 use crate::ui::{
-    accounts_view, dashboard_view, events_settings_view, ide_enhance_view, mcp_view, modals,
-    proxies_view, routing_view, theme,
+    accounts_view, dashboard_view, events_settings_view, gemini_bridge_view, ide_enhance_view,
+    mcp_view, modals, proxies_view, routing_view, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub enum NavTab {
     Proxies,
     Routing,
     Mcp,
+    GeminiBridge,
     IdeEnhance,
     Settings,
     Events,
@@ -216,6 +218,8 @@ pub struct Workspace {
     pub rule_domain_input: Entity<InputState>,
     pub rule_domain_draft: String,
     pub onboarding_hop_input: Entity<InputState>,
+    pub gb_pairing_code_input: Entity<InputState>,
+    pub gb_workspace_path_input: Entity<InputState>,
 
     pub accounts: Vec<AccountRecord>,
     pub proxies: Vec<ProxyNode>,
@@ -232,6 +236,7 @@ pub struct Workspace {
     pub hop_status: HopStatus,
     pub browser_registry: BrowserRegistrySummary,
     pub camoufox: CamoufoxStatus,
+    pub gemini_bridge: GeminiBridgeSnapshot,
     pub running_browser_profiles: HashSet<String>,
     pub existing_browser_profiles: HashSet<String>,
     pub camoufox_install: Option<CamoufoxInstallProgress>,
@@ -297,6 +302,14 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("填端口号或地址，如 7890 / 127.0.0.1:10808（留空为直连）")
         });
+        let gb_pairing_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("粘贴隔离浏览器 Gemini 网页弹出的首次配对码（配对后自动点亮灵动岛）")
+        });
+        let gb_workspace_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("输入允许 Gemini 受控读写的本地目录（如 ~/Code/my-demo），或点击右上角选择文件夹")
+        });
         let sub_onboarding_hop =
             cx.subscribe(&onboarding_hop_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -326,6 +339,8 @@ impl Workspace {
             rule_domain_input,
             rule_domain_draft: String::new(),
             onboarding_hop_input,
+            gb_pairing_code_input,
+            gb_workspace_path_input,
             accounts: Vec::new(),
             proxies: Vec::new(),
             bridges: Vec::new(),
@@ -349,6 +364,7 @@ impl Workspace {
             },
             browser_registry: BrowserRegistrySummary::default(),
             camoufox: CamoufoxStatus::default(),
+            gemini_bridge: GeminiBridgeSnapshot::default(),
             running_browser_profiles: HashSet::new(),
             existing_browser_profiles: HashSet::new(),
             camoufox_install: None,
@@ -541,7 +557,13 @@ impl Workspace {
                     }
                     // 每 ~2.5s 做一次纯本机桥接遥测刷新（0 外网请求，实时显示连接数/字节/最近命中域名与 hop 状态）
                     if ticks % 16 == 0
-                        && matches!(ws.tab, NavTab::Dashboard | NavTab::Proxies | NavTab::Events)
+                        && matches!(
+                            ws.tab,
+                            NavTab::Dashboard
+                                | NavTab::Proxies
+                                | NavTab::Events
+                                | NavTab::GeminiBridge
+                        )
                         && ws.backend.is_some()
                     {
                         ws.send_cmd(BackendCmd::RefreshLiveTelemetry);
@@ -587,6 +609,7 @@ impl Workspace {
                 browser_registry,
                 ide_runtime,
                 running_browser_profiles,
+                gemini_bridge,
             } => {
                 self.bridges = bridges;
                 self.ide_router = ide_router;
@@ -595,6 +618,7 @@ impl Workspace {
                 self.browser_registry = browser_registry;
                 self.ide_runtime = ide_runtime;
                 self.running_browser_profiles = running_browser_profiles;
+                self.gemini_bridge = gemini_bridge;
             }
             BackendEvent::CamoufoxInstallProgress(prog) => {
                 if prog.active {
@@ -713,6 +737,7 @@ impl Workspace {
         self.hop_status = snap.hop_status;
         self.browser_registry = snap.browser_registry;
         self.camoufox = snap.camoufox;
+        self.gemini_bridge = snap.gemini_bridge;
         self.running_browser_profiles = snap.running_browser_profiles;
         self.existing_browser_profiles = self
             .accounts
@@ -2012,6 +2037,12 @@ impl Workspace {
                 NavTab::Mcp,
             ))
             .child(nav_item(
+                "nav-gemini-bridge",
+                "Web 桥接",
+                CatalogIcon::Globe,
+                NavTab::GeminiBridge,
+            ))
+            .child(nav_item(
                 "nav-ide-enhance",
                 "前端注入",
                 CatalogIcon::Sparkles,
@@ -2177,6 +2208,9 @@ impl Render for Workspace {
             NavTab::Proxies => proxies_view::render(self, &this, &palette).into_any_element(),
             NavTab::Routing => routing_view::render(self, &this, &palette).into_any_element(),
             NavTab::Mcp => mcp_view::render(self, &this, &palette).into_any_element(),
+            NavTab::GeminiBridge => {
+                gemini_bridge_view::render(self, &this, &palette).into_any_element()
+            }
             NavTab::IdeEnhance => {
                 ide_enhance_view::render(self, &this, &palette).into_any_element()
             }

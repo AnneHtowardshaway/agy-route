@@ -2,6 +2,7 @@ pub mod accounts_view;
 pub mod assets;
 pub mod dashboard_view;
 pub mod events_settings_view;
+pub mod gemini_bridge_view;
 pub mod ide_enhance_view;
 pub mod mcp_view;
 pub mod modals;

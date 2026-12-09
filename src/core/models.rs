@@ -24,6 +24,9 @@ pub const DEFAULT_QUOTA_AUTO_REFRESH_INTERVAL_MINS: u64 = 120;
 pub const DEFAULT_QUOTA_AUTO_REFRESH_SCOPE: &str = "non_banned";
 pub const DEFAULT_IDE_ROUTE_MODE: &str = "split";
 pub const DEFAULT_IDE_SPLIT_FALLBACK: &str = "auto";
+pub const DEFAULT_GEMINI_BRIDGE_PORT: u16 = 47645;
+pub const DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS: u32 = 30;
+pub const GEMINI_WEB_APP_URL: &str = "https://gemini.google.com/app";
 
 /// 代理桥接工作模式：独立托管（10900-10999 双协议）或直连复用本机已有外部桥接端口（108XX）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -599,6 +602,14 @@ fn default_ide_split_fallback() -> String {
     DEFAULT_IDE_SPLIT_FALLBACK.to_string()
 }
 
+fn default_gemini_bridge_port() -> u16 {
+    DEFAULT_GEMINI_BRIDGE_PORT
+}
+
+fn default_gemini_bridge_approval_wait_secs() -> u32 {
+    DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// 默认本地前置跳板（如 127.0.0.1:10808）
@@ -723,6 +734,24 @@ pub struct AppSettings {
     /// 首次启动初始化向导是否已完成（老用户有存量账号/代理时自动静默置 true）
     #[serde(default)]
     pub onboarding_completed: bool,
+    /// Gemini Bridge 本地 MCP 服务监听端口（默认 47645，与官方 Native Host 默认状态对齐）
+    #[serde(default = "default_gemini_bridge_port")]
+    pub gemini_bridge_port: u16,
+    /// Gemini Bridge 快速审批同轮等待秒数（0~45 秒，默认 30 秒）
+    #[serde(default = "default_gemini_bridge_approval_wait_secs")]
+    pub gemini_bridge_approval_wait_secs: u32,
+    /// 启动隔离 Camoufox 浏览器时是否自动挂载本机已就绪的 Gemini Bridge Firefox 扩展
+    #[serde(default = "default_true")]
+    pub gemini_bridge_auto_inject_addon: bool,
+    /// 启动 cloudflared 隧道时是否复用本地代理出站（默认关闭直连 Cloudflare Edge，直连受阻时可开启）
+    #[serde(default)]
+    pub gemini_bridge_use_proxy_for_tunnel: bool,
+    /// 可选 Cloudflare Named Tunnel 固定公网 HTTPS Origin（如 https://bridge.example.com）
+    #[serde(default)]
+    pub gemini_bridge_named_origin: String,
+    /// 可选 Cloudflare Named Tunnel Token（仅本机保存，不在日志或 UI 明文回显）
+    #[serde(default)]
+    pub gemini_bridge_tunnel_token: String,
     #[serde(default)]
     pub extra: HashMap<String, String>,
 }
@@ -774,6 +803,12 @@ impl Default for AppSettings {
             ide_split_direct_domains: String::new(),
             ide_split_bypass_domains: String::new(),
             onboarding_completed: false,
+            gemini_bridge_port: DEFAULT_GEMINI_BRIDGE_PORT,
+            gemini_bridge_approval_wait_secs: DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS,
+            gemini_bridge_auto_inject_addon: true,
+            gemini_bridge_use_proxy_for_tunnel: false,
+            gemini_bridge_named_origin: String::new(),
+            gemini_bridge_tunnel_token: String::new(),
             extra: HashMap::new(),
         }
     }

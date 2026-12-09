@@ -6,6 +6,7 @@ pub mod cli_shims;
 pub mod cli_statusline;
 pub mod discovery;
 pub mod fingerprint;
+pub mod gemini_bridge;
 pub mod ide_ui;
 pub mod importer;
 pub mod keyring_win;

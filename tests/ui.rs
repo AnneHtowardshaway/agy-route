@@ -153,6 +153,7 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             checked_at: 1770000100,
         },
         camoufox: Default::default(),
+        gemini_bridge: Default::default(),
         running_browser_profiles: Default::default(),
         detected_antigravity: Default::default(),
         detected_agy_cli: None,
@@ -225,6 +226,8 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             cx.notify();
 
             w.tab = NavTab::Mcp;
+            cx.notify();
+            w.tab = NavTab::GeminiBridge;
             cx.notify();
             w.tab = NavTab::IdeEnhance;
             cx.notify();
