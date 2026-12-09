@@ -646,6 +646,9 @@ pub struct AppSettings {
     pub close_action: String,
     /// 界面主题："light" 或 "dark"
     pub theme: String,
+    /// 一键遮蔽账号隐私模式（开启后桌面端全界面自动脱敏账号邮箱、头像、备注及日志内嵌邮箱）
+    #[serde(default)]
+    pub privacy_mask_accounts: bool,
     /// 切换冷却提示阈值（分钟）
     pub switch_cooldown_minutes: u32,
     /// 本地回环控制端口（单实例唤醒 + CLI 协同）
@@ -773,6 +776,7 @@ impl Default for AppSettings {
             cli_override_agy: false,
             close_action: "tray".to_string(),
             theme: "light".to_string(),
+            privacy_mask_accounts: false,
             switch_cooldown_minutes: 30,
             control_port: 18920,
             ide_router_port: DEFAULT_IDE_ROUTER_PORT,
@@ -860,5 +864,26 @@ mod tests {
             ua,
             "Antigravity/4.3.0 (Windows NT 10.0; Win64; x64) Chrome/132.0.6834.160 Electron/39.2.3"
         );
+    }
+
+    #[test]
+    fn privacy_mask_setting_defaults_false_and_roundtrips_legacy_json() {
+        let legacy_json = r#"{
+            "default_local_hop": "",
+            "hub_version": "4.3.0",
+            "hub_cl": "1023160026",
+            "close_action": "tray",
+            "theme": "light",
+            "switch_cooldown_minutes": 30,
+            "control_port": 18920
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy json");
+        assert!(!parsed.privacy_mask_accounts);
+
+        let mut masked = parsed;
+        masked.privacy_mask_accounts = true;
+        let encoded = serde_json::to_string(&masked).expect("serialize");
+        let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize");
+        assert!(decoded.privacy_mask_accounts);
     }
 }

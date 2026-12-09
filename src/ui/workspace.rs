@@ -24,6 +24,7 @@ use crate::core::models::{
     BrowserRegistrySummary, CamoufoxStatus, CliShimStatus, HopStatus, ProxyNode, SwitchEvent,
     SwitchTarget,
 };
+use crate::core::privacy;
 use crate::core::process::{IdeRuntimeStatus, open_url_in_browser};
 use crate::core::switcher::SwitchOptions;
 use crate::daemon::{BackendCmd, BackendEvent, BackendHandle, FullStateSnapshot};
@@ -803,6 +804,90 @@ impl Workspace {
 
     pub fn is_dark(&self) -> bool {
         self.settings.theme.eq_ignore_ascii_case("dark")
+    }
+
+    /// 是否已开启账号一键遮蔽（隐私模式）。
+    pub fn is_privacy_masked(&self) -> bool {
+        self.settings.privacy_mask_accounts
+    }
+
+    /// 一键切换账号隐私遮蔽状态并轻量持久化至本地 SQLite。
+    pub fn toggle_privacy_mask(&mut self, cx: &mut Context<Self>) {
+        let next = !self.settings.privacy_mask_accounts;
+        self.settings.privacy_mask_accounts = next;
+        let shortcut_hint = if cfg!(target_os = "macos") {
+            "⌘⇧M"
+        } else {
+            "Ctrl+Shift+M"
+        };
+        self.set_toast(
+            ToastKind::Ok,
+            if next {
+                format!("已开启账号一键遮蔽（快捷键 {shortcut_hint}）")
+            } else {
+                "已关闭账号遮蔽，恢复明文显示".to_string()
+            },
+        );
+        self.send_cmd(BackendCmd::SetPrivacyMask(next));
+        cx.notify();
+    }
+
+    /// 按当前隐私遮蔽状态格式化账号邮箱。
+    pub fn display_email(&self, email: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_email(email)
+        } else {
+            email.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态格式化紧凑短标签（优先短别名，未设别名回退邮箱前缀时自动脱敏）。
+    pub fn display_short_label(&self, cli_alias: &str, email: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_short_label(cli_alias, email)
+        } else {
+            let alias = cli_alias.trim();
+            if !alias.is_empty() {
+                alias.to_string()
+            } else {
+                email
+                    .split('@')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(email)
+                    .to_string()
+            }
+        }
+    }
+
+    /// 按当前隐私遮蔽状态对日志/Toast 等可读正文中的内嵌邮箱自动脱敏。
+    pub fn display_text_redacted(&self, text: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_emails_in_text(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态脱敏 Project ID / 设备指纹 UUID。
+    pub fn display_sensitive_id(&self, raw: &str) -> String {
+        if self.is_privacy_masked() {
+            privacy::mask_sensitive_id(raw)
+        } else {
+            raw.to_string()
+        }
+    }
+
+    /// 按当前隐私遮蔽状态格式化账号备注胶囊。
+    pub fn display_account_notes(&self, notes: &str) -> String {
+        let trimmed = notes.trim();
+        if trimmed.is_empty() {
+            String::new()
+        } else if self.is_privacy_masked() {
+            "••••••".to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 
     pub fn is_account_browser_running(&self, acc: &AccountRecord) -> bool {
@@ -1993,9 +2078,11 @@ impl Workspace {
 
         let this_brand = this.clone();
         let this_launch = this.clone();
+        let this_privacy = this.clone();
         let this_theme = this.clone();
         let this_add = this.clone();
         let is_proxies_tab = self.tab == NavTab::Proxies;
+        let privacy_masked = self.is_privacy_masked();
 
         let nav_track = h_flex()
             .flex_shrink_0()
@@ -2112,6 +2199,31 @@ impl Workspace {
                     7.5,
                 ))
                 .child(format!("独立路由 :{}", self.ide_router.port)),
+        );
+
+        // 账号一键遮蔽（隐私模式）圆钮：激活态反白高亮显示闭眼图标，全界面即时脱敏
+        right = right.child(
+            round_icon_btn_base(privacy_masked, palette)
+                .id("btn-toggle-privacy-mask")
+                .test_support()
+                .on_click(move |_, _, cx| {
+                    let _ = this_privacy.update(cx, |w, cx| {
+                        w.toggle_privacy_mask(cx);
+                    });
+                })
+                .child(lucide_icon(
+                    if privacy_masked {
+                        CatalogIcon::EyeOff
+                    } else {
+                        CatalogIcon::Eye
+                    },
+                    15.,
+                    if privacy_masked {
+                        palette.primary_fg
+                    } else {
+                        palette.text_secondary
+                    },
+                )),
         );
 
         // 昼夜主题切换圆钮
@@ -2270,7 +2382,7 @@ impl Render for Workspace {
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
-                        .child(t.text.clone()),
+                        .child(self.display_text_redacted(&t.text)),
                 )
                 .child(lucide_icon(CatalogIcon::X, 12., fg.opacity(0.65)))
         });
@@ -2287,6 +2399,16 @@ impl Render for Workspace {
                 if event.keystroke.key.eq_ignore_ascii_case("escape")
                     && this.dismiss_top_overlay(cx)
                 {
+                    cx.stop_propagation();
+                    return;
+                }
+                let mods = &event.keystroke.modifiers;
+                if mods.secondary()
+                    && mods.shift
+                    && !mods.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("m")
+                {
+                    this.toggle_privacy_mask(cx);
                     cx.stop_propagation();
                 }
             }))

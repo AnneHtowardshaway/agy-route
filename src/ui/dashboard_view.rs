@@ -10,7 +10,7 @@ use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
-    account_avatar, extract_cpa_quota_groups, extract_w_5h_summary,
+    account_avatar_masked, extract_cpa_quota_groups, extract_w_5h_summary,
     kpi_card, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
 };
 use crate::ui::workspace::{NavTab, Workspace};
@@ -345,7 +345,13 @@ fn render_current_session_card(
                         .items_center()
                         .gap(px(10.))
                         .min_w_0()
-                        .child(account_avatar(&acc.email, acc.tier_label(), 38., palette))
+                        .child(account_avatar_masked(
+                            &acc.email,
+                            acc.tier_label(),
+                            ws.is_privacy_masked(),
+                            38.,
+                            palette,
+                        ))
                         .child(
                             v_flex()
                                 .min_w_0()
@@ -361,7 +367,7 @@ fn render_current_session_card(
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(palette.text_primary)
                                                 .truncate()
-                                                .child(acc.email.clone()),
+                                                .child(ws.display_email(&acc.email)),
                                         )
                                         .child(tier_badge(acc.tier_label(), palette)),
                                 )
@@ -505,9 +511,10 @@ fn render_current_session_card(
                 .pending_target_proxy
                 .as_deref()
                 .unwrap_or("-");
+            let masked_target = ws.display_email(target_em);
             let target_label = match ws.auto_switch.pending_target_alias.as_deref() {
-                Some(al) if !al.is_empty() => format!("[{al}] {target_em}"),
-                _ => target_em.clone(),
+                Some(al) if !al.is_empty() => format!("[{al}] {masked_target}"),
+                _ => masked_target,
             };
             card = card.child(
                 h_flex()
@@ -554,9 +561,10 @@ fn render_current_session_card(
             ws.auto_switch.notify_target_id.clone(),
             ws.auto_switch.notify_target_email.as_ref(),
         ) {
+            let masked_notify = ws.display_email(notify_em);
             let target_label = match ws.auto_switch.notify_target_alias.as_deref() {
-                Some(al) if !al.is_empty() => format!("[{al}] {notify_em}"),
-                _ => notify_em.clone(),
+                Some(al) if !al.is_empty() => format!("[{al}] {masked_notify}"),
+                _ => masked_notify,
             };
             let this_sw_now = this.clone();
             card = card.child(
@@ -752,16 +760,7 @@ fn render_current_session_card(
             });
 
         let best_next_btn = ws.recommended_next.clone().map(|next_cand| {
-            let short = if !next_cand.cli_alias.trim().is_empty() {
-                next_cand.cli_alias.trim().to_string()
-            } else {
-                next_cand
-                    .email
-                    .split('@')
-                    .next()
-                    .unwrap_or(&next_cand.email)
-                    .to_string()
-            };
+            let short = ws.display_short_label(&next_cand.cli_alias, &next_cand.email);
             let btn_label = match next_cand.queue_position {
                 Some(pos) => format!("接力 #{pos} ({short})"),
                 None => format!("接力下一 Pro ({short})"),
@@ -865,7 +864,8 @@ fn render_current_session_card(
     } else {
         let email_hint = active_email
             .as_deref()
-            .unwrap_or("未检测到当前登录账号");
+            .map(|e| ws.display_email(e))
+            .unwrap_or_else(|| "未检测到当前登录账号".to_string());
         card = card.child(
             v_flex()
                 .flex_1()
@@ -882,7 +882,7 @@ fn render_current_session_card(
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
-                        .child(email_hint.to_string()),
+                        .child(email_hint),
                 )
                 .child(
                     h_flex()
@@ -1648,7 +1648,13 @@ fn render_quick_switch_or_onboarding(
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
-                    .child(account_avatar(&cur.email, cur.tier_label(), 30., palette))
+                    .child(account_avatar_masked(
+                        &cur.email,
+                        cur.tier_label(),
+                        ws.is_privacy_masked(),
+                        30.,
+                        palette,
+                    ))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1665,7 +1671,7 @@ fn render_quick_switch_or_onboarding(
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .truncate()
-                                            .child(cur.email.clone()),
+                                            .child(ws.display_email(&cur.email)),
                                     )
                                     .when(!alias_clean.is_empty(), |el| {
                                         el.child(
@@ -1806,7 +1812,13 @@ fn render_quick_switch_or_onboarding(
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
-                    .child(account_avatar(&cand.email, &cand.tier, 30., palette))
+                    .child(account_avatar_masked(
+                        &cand.email,
+                        &cand.tier,
+                        ws.is_privacy_masked(),
+                        30.,
+                        palette,
+                    ))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1823,7 +1835,7 @@ fn render_quick_switch_or_onboarding(
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .truncate()
-                                            .child(cand.email.clone()),
+                                            .child(ws.display_email(&cand.email)),
                                     )
                                     .when(!alias_clean.is_empty(), |el| {
                                         el.child(
@@ -1990,7 +2002,7 @@ fn render_quick_switch_or_onboarding(
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
-                                .child(cur.email.clone()),
+                                .child(ws.display_email(&cur.email)),
                         )
                         .child(tier_badge(cur.tier_label(), palette))
                         .child(
@@ -2105,7 +2117,7 @@ fn render_quick_switch_or_onboarding(
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
-                                .child(cand.email.clone()),
+                                .child(ws.display_email(&cand.email)),
                         )
                         .child(tier_badge(&cand.tier, palette))
                         .child(

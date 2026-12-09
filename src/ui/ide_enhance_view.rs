@@ -362,7 +362,7 @@ pub fn render(
                 ws.accounts
                     .iter()
                     .find(|a| &a.id == id)
-                    .map(|a| format!("#{} {}", i + 1, a.short_label()))
+                    .map(|a| format!("#{} {}", i + 1, ws.display_short_label(&a.cli_alias, &a.email)))
             })
             .collect();
         if ordered_len > 3 {

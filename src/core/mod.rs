@@ -16,6 +16,7 @@ pub mod mcp_server;
 pub mod models;
 pub mod oauth;
 pub mod powertools_bundle;
+pub mod privacy;
 pub mod process;
 pub mod quota;
 pub mod session_telemetry;

@@ -15,7 +15,9 @@ use crate::core::browser::normalize_profile_dir_key;
 use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
-use crate::ui::widgets::{account_avatar, pill_btn_base, status_dot, tier_badge, toggle_switch};
+use crate::ui::widgets::{
+    account_avatar_masked, pill_btn_base, status_dot, tier_badge, toggle_switch,
+};
 use crate::ui::workspace::{ToastKind, Workspace};
 
 pub fn render(
@@ -289,7 +291,13 @@ pub fn render(
                                 .flex_1()
                                 .items_center()
                                 .gap(px(9.))
-                                .child(account_avatar(&acc.email, acc.tier_label(), 30., palette))
+                                .child(account_avatar_masked(
+                                    &acc.email,
+                                    acc.tier_label(),
+                                    ws.is_privacy_masked(),
+                                    30.,
+                                    palette,
+                                ))
                                 .child(
                                     v_flex()
                                         .min_w_0()
@@ -307,7 +315,7 @@ pub fn render(
                                                         .text_size(px(12.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
-                                                        .child(acc.email.clone()),
+                                                        .child(ws.display_email(&acc.email)),
                                                 )
                                                 .child(tier_badge(acc.tier_label(), palette))
                                                 .when_some(issue_badge, |el, b| {

@@ -280,7 +280,9 @@ pub fn render_events(
                                 .to_string()
                         })
                         .unwrap_or_default();
-                    let copy_text = format!("[{ts}] {} ({}) {}", ev.email, ev.target, ev.message);
+                    let disp_email = ws.display_email(&ev.email);
+                    let disp_msg = ws.display_text_redacted(&ev.message);
+                    let copy_text = format!("[{ts}] {disp_email} ({}) {disp_msg}", ev.target);
                     let this_copy = this.clone();
                     rows = rows.child(
                         v_flex()
@@ -330,7 +332,7 @@ pub fn render_events(
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.text_primary)
                                                     .truncate()
-                                                    .child(ev.email.clone()),
+                                                    .child(disp_email),
                                             )
                                             .child(
                                                 div()
@@ -363,7 +365,7 @@ pub fn render_events(
                                     } else {
                                         palette.status_err
                                     })
-                                    .child(ev.message.clone()),
+                                    .child(disp_msg),
                             ),
                     );
                 }
@@ -860,6 +862,7 @@ pub fn render_settings(
         SettingsSection::General => {
             let this_autostart = this.clone();
             let this_close_action = this.clone();
+            let this_privacy_mask = this.clone();
             let this_auto_ref = this.clone();
             let this_open_onboarding = this.clone();
 
@@ -1091,6 +1094,37 @@ pub fn render_settings(
                                         ),
                                 )
                                 .child(toggle_switch(ws.settings.close_action == "tray", palette)),
+                        )
+                        .child(
+                            setting_row_base("toggle-privacy-mask")
+                                .test_support()
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_privacy_mask.update(cx, |w, cx| {
+                                        w.toggle_privacy_mask(cx);
+                                    });
+                                })
+                                .child(
+                                    v_flex()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(palette.text_primary)
+                                                .child("账号一键遮蔽（隐私模式）"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(palette.text_muted)
+                                                .child(if cfg!(target_os = "macos") {
+                                                    "全界面即时脱敏邮箱、头像、备注与日志内嵌邮箱（顶栏眼睛图标 / ⌘⇧M）"
+                                                } else {
+                                                    "全界面即时脱敏邮箱、头像、备注与日志内嵌邮箱（顶栏眼睛图标 / Ctrl+Shift+M）"
+                                                }),
+                                        ),
+                                )
+                                .child(toggle_switch(ws.is_privacy_masked(), palette)),
                         )
                         .child(div().max_w(px(300.)).child(field(
                             "手动切换冷却提示（分钟，0 关闭）",

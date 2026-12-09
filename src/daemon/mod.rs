@@ -89,6 +89,8 @@ pub enum BackendCmd {
         mode: BridgeMode,
     },
     SaveSettings(AppSettings),
+    /// 轻量持久化账号隐私一键遮蔽状态（避免触发 shims/路由重刷或覆盖 UI Toast）
+    SetPrivacyMask(bool),
     UpsertProxy(ProxyNode),
     DeleteProxy(String),
     ProbeProxy(String),
@@ -1811,6 +1813,16 @@ async fn run_backend_loop(
                         let _ = evt_tx.send(BackendEvent::ToastOk("系统设置已保存".into())).await;
                     }
                     Err(e) => {
+                        let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
+                    }
+                }
+                emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
+            }
+            BackendCmd::SetPrivacyMask(enabled) => {
+                let mut s = store.load_settings().unwrap_or_default();
+                if s.privacy_mask_accounts != enabled {
+                    s.privacy_mask_accounts = enabled;
+                    if let Err(e) = store.save_settings(&s) {
                         let _ = evt_tx.send(BackendEvent::ToastErr(e.to_string())).await;
                     }
                 }

@@ -6,7 +6,7 @@ use agy_route::bridge::split::RouteRuleTarget;
 use agy_route::core::autoswitch::AutoSwitchStatus;
 use agy_route::core::models::{
     AccountRecord, AppSettings, BridgeMode, BrowserRegistrySummary, DeviceProfile, HopStatus,
-    ModelQuota, OAuthToken, ProxyNode, QuotaBucket, QuotaGroup, QuotaSnapshot,
+    ModelQuota, OAuthToken, ProxyNode, QuotaBucket, QuotaGroup, QuotaSnapshot, SwitchEvent,
 };
 use agy_route::daemon::FullStateSnapshot;
 use agy_route::ui::theme;
@@ -263,7 +263,242 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             cx.notify();
             w.import_modal = None;
             cx.notify();
+
+            // 账号一键遮蔽（隐私模式）：明文 -> 遮蔽全视图/弹窗/事件渲染 -> 恢复明文验证
+            w.events.push(SwitchEvent {
+                id: 1,
+                account_id: "a1".into(),
+                email: "pro-user@gmail.com".into(),
+                target: "ide".into(),
+                proxy_id: Some("p1".into()),
+                local_port: Some(10900),
+                success: true,
+                message: "已切换 ide -> pro-user@gmail.com (demo-us-node)".into(),
+                created_at: 1770000120,
+            });
+            w.accounts[0].notes = "主力自续 2027-06".into();
+            w.accounts[0].browser_profile_dir = Some("/tmp/pro-user-cfx-a1".into());
+            w.settings.auto_switch_order = vec!["a1".into()];
+
+            assert!(!w.is_privacy_masked());
+            assert_eq!(w.display_email("pro-user@gmail.com"), "pro-user@gmail.com");
+            assert_eq!(w.display_account_notes("主力自续"), "主力自续");
+
+            w.toggle_privacy_mask(cx);
+            assert!(w.is_privacy_masked());
+            assert_eq!(w.display_email("pro-user@gmail.com"), "pr***@g***.com");
+            assert_eq!(w.display_short_label("", "pro-user@gmail.com"), "pr***");
+            assert_eq!(w.display_short_label("a", "pro-user@gmail.com"), "a");
+            assert_eq!(w.display_account_notes("主力自续"), "••••••");
+            assert_eq!(
+                w.display_sensitive_id("c0b08007-f661-4100-855f-288c9348111e"),
+                "••••111e"
+            );
+            assert_eq!(
+                w.display_text_redacted("已切换 ide -> pro-user@gmail.com (127.0.0.1:18921)"),
+                "已切换 ide -> pr***@g***.com (127.0.0.1:18921)"
+            );
+
+            // 遮蔽态下底层账号搜索过滤仍应精确命中真实邮箱
+            w.search_query = "pro-user@gmail.com".into();
+            assert_eq!(w.filtered_accounts().len(), 1);
+            w.search_query.clear();
+
+            // 遮蔽态下遍历所有导航页与关键弹窗渲染
+            w.expanded_proxy_bindings.insert("p1".into());
+            for tab in [
+                NavTab::Dashboard,
+                NavTab::Accounts,
+                NavTab::Proxies,
+                NavTab::Routing,
+                NavTab::Mcp,
+                NavTab::GeminiBridge,
+                NavTab::IdeEnhance,
+                NavTab::Settings,
+                NavTab::Events,
+            ] {
+                w.tab = tab;
+                cx.notify();
+            }
+            w.account_view_mode = AccountViewMode::Grid;
+            w.tab = NavTab::Accounts;
+            cx.notify();
+            w.open_account_manage_modal("a1".into(), window, cx);
+            assert!(w.account_manage_modal.is_some());
+            cx.notify();
+            w.close_account_manage_modal(cx);
+
+            w.open_relay_order_modal(window, cx);
+            assert!(w.relay_order_modal.is_some());
+            cx.notify();
+            w.close_relay_order_modal(cx);
+
+            // 再次切换恢复明文
+            w.toggle_privacy_mask(cx);
+            assert!(!w.is_privacy_masked());
+            assert_eq!(w.display_email("pro-user@gmail.com"), "pro-user@gmail.com");
+            cx.notify();
         });
     })
     .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn privacy_mask_renders_each_tab_and_modal_without_panic(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(false, cx);
+    });
+
+    let win = cx.add_window(|window, cx| {
+        let ws = cx.new(|cx| Workspace::new(None, window, cx));
+        Root::new(ws, window, cx)
+    });
+
+    let mut snap = FullStateSnapshot {
+        accounts: vec![AccountRecord {
+            id: "a1".into(),
+            email: "secret.alpha@company.io".into(),
+            name: Some("Alpha".into()),
+            token: OAuthToken {
+                project_id: Some("gcp-secret-project-99".into()),
+                ..Default::default()
+            },
+            bound_proxy_id: Some("p1".into()),
+            browser_profile_dir: Some("/tmp/secret-alpha-cfx-a1".into()),
+            device_profile: DeviceProfile::generate(),
+            quota: Some(QuotaSnapshot {
+                subscription_tier: Some("PRO".into()),
+                ..Default::default()
+            }),
+            disabled: false,
+            disabled_reason: None,
+            created_at: 1770000000,
+            last_used_at: None,
+            notes: "公司主号 13800000000".into(),
+            cli_alias: String::new(),
+        }],
+        proxies: vec![ProxyNode {
+            id: "p1".into(),
+            name: "us-clean-1".into(),
+            local_port: 10901,
+            upstream_url: "socks5://u:p@203.0.113.11:12324".into(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "US 家宽".into(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: Some("US".into()),
+            isp: Some("ISP".into()),
+            external_relay: None,
+            source: "manual".into(),
+            last_egress_ip: Some("203.0.113.11".into()),
+            last_latency_ms: Some(120),
+            hk_redirected: Some(false),
+            last_checked_at: Some(1770000000),
+            last_error: None,
+            notes: String::new(),
+        }],
+        bridges: vec![],
+        ide_router: IdeRouterSnapshot::default(),
+        auto_switch: AutoSwitchStatus::default(),
+        recommended_next: None,
+        ide_shortcut_installed: false,
+        autostart_enabled: false,
+        cli_shims: Default::default(),
+        cli_statusline: Default::default(),
+        mcp_config: Default::default(),
+        hop_status: HopStatus::default(),
+        camoufox: Default::default(),
+        gemini_bridge: Default::default(),
+        running_browser_profiles: Default::default(),
+        detected_antigravity: Default::default(),
+        detected_agy_cli: None,
+        ide_runtime: Default::default(),
+        detected_local_hops: vec![],
+        browser_registry: BrowserRegistrySummary::default(),
+        events: vec![SwitchEvent {
+            id: 7,
+            account_id: "a1".into(),
+            email: "secret.alpha@company.io".into(),
+            target: "ide".into(),
+            proxy_id: Some("p1".into()),
+            local_port: Some(10901),
+            success: true,
+            message: "已切换 ide -> secret.alpha@company.io (us-clean-1)".into(),
+            created_at: 1770000200,
+        }],
+        settings: AppSettings::default(),
+        active_keyring_email: Some("secret.alpha@company.io".into()),
+        active_agy_installation_id: None,
+    };
+    snap.settings.privacy_mask_accounts = true;
+    snap.settings.auto_switch_order = vec!["a1".into()];
+
+    win.update(cx, |root, window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.apply_snapshot(snap, window, cx);
+            w.expanded_proxy_bindings.insert("p1".into());
+            assert!(w.is_privacy_masked());
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    for tab in [
+        NavTab::Dashboard,
+        NavTab::Accounts,
+        NavTab::Proxies,
+        NavTab::Routing,
+        NavTab::Mcp,
+        NavTab::GeminiBridge,
+        NavTab::IdeEnhance,
+        NavTab::Settings,
+        NavTab::Events,
+    ] {
+        win.update(cx, |root, window, cx| {
+            let ws = root.view().clone().downcast::<Workspace>().unwrap();
+            ws.update(cx, |w, cx| {
+                w.switch_tab(tab, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    // 遮蔽态下逐个真实渲染账号管理弹窗、顺位编排弹窗与初始化向导
+    win.update(cx, |root, window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.account_view_mode = AccountViewMode::Table;
+            w.switch_tab(NavTab::Accounts, window, cx);
+            w.open_account_manage_modal("a1".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |root, window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.close_account_manage_modal(cx);
+            w.open_relay_order_modal(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.close_relay_order_modal(cx);
+            w.active_keyring_email = Some("unimported.user@gmail.com".into());
+            w.open_onboarding_modal(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
 }

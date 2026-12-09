@@ -8,8 +8,9 @@ use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
-    account_avatar, account_avatar_styled, extract_cpa_quota_groups, extract_w_5h_summary,
-    format_last_used, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
+    account_avatar_masked, account_avatar_styled_masked, extract_cpa_quota_groups,
+    extract_w_5h_summary, format_last_used, quota_summary_badge, render_cpa_quota_panel,
+    status_dot, tier_badge,
 };
 use crate::ui::workspace::{AccountFilter, AccountViewMode, Workspace};
 
@@ -679,7 +680,7 @@ fn render_account_card(
                 .border_color(palette.border)
                 .text_size(px(10.))
                 .text_color(palette.text_secondary)
-                .child(acc.notes.trim().to_string()),
+                .child(ws.display_account_notes(&acc.notes)),
         );
     }
 
@@ -695,10 +696,11 @@ fn render_account_card(
                     .gap(px(10.))
                     .min_w_0()
                     .flex_1()
-                    .child(account_avatar_styled(
+                    .child(account_avatar_styled_masked(
                         &acc.email,
                         acc.tier_label(),
                         is_muted,
+                        ws.is_privacy_masked(),
                         36.,
                         palette,
                     ))
@@ -717,7 +719,7 @@ fn render_account_card(
                                         palette.text_primary
                                     })
                                     .truncate()
-                                    .child(acc.email.clone()),
+                                    .child(ws.display_email(&acc.email)),
                             )
                             .child(badges),
                     ),
@@ -1408,7 +1410,13 @@ fn render_table_view(
                         .items_center()
                         .gap(px(8.))
                         .min_w_0()
-                        .child(account_avatar(&acc.email, acc.tier_label(), 28., palette))
+                        .child(account_avatar_masked(
+                            &acc.email,
+                            acc.tier_label(),
+                            ws.is_privacy_masked(),
+                            28.,
+                            palette,
+                        ))
                         .child(
                             v_flex()
                                 .min_w_0()
@@ -1419,7 +1427,7 @@ fn render_table_view(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .truncate()
-                                        .child(acc.email.clone()),
+                                        .child(ws.display_email(&acc.email)),
                                 )
                                 .child(
                                     h_flex()

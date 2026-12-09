@@ -354,7 +354,7 @@ pub fn render(
                                                 .text_size(px(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
-                                                .child(acc.email.clone()),
+                                                .child(ws.display_email(&acc.email)),
                                         )
                                         .when_some(qpos, |el, p| {
                                             el.child(

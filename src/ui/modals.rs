@@ -8,7 +8,7 @@ use crate::core::models::BridgeMode;
 use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
-use crate::ui::widgets::{account_avatar, status_dot, tier_badge, toggle_switch};
+use crate::ui::widgets::{account_avatar_masked, status_dot, tier_badge, toggle_switch};
 use crate::ui::workspace::{AddAccountMode, ToastKind, Workspace};
 
 fn proxy_matches_search(p: &crate::core::models::ProxyNode, query: &str) -> bool {
@@ -221,11 +221,20 @@ pub fn render_account_manage_modal(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let privacy_masked = ws.is_privacy_masked();
+    let this_unmask_notes = this.clone();
+    let this_unmask_profile = this.clone();
     let profile_short_name = profile_dir_opt
         .as_deref()
         .and_then(|p| std::path::Path::new(p).file_name())
         .and_then(|n| n.to_str())
-        .map(str::to_string);
+        .map(|name| {
+            if privacy_masked {
+                "隐私模式已隐藏".to_string()
+            } else {
+                name.to_string()
+            }
+        });
     let profile_exists = profile_dir_opt
         .as_deref()
         .map(|p| std::path::Path::new(p).is_dir())
@@ -362,7 +371,13 @@ pub fn render_account_manage_modal(
                     .border_color(palette.border)
                     .items_center()
                     .gap(px(10.))
-                    .child(account_avatar(&acc.email, acc.tier_label(), 38., palette))
+                    .child(account_avatar_masked(
+                        &acc.email,
+                        acc.tier_label(),
+                        privacy_masked,
+                        38.,
+                        palette,
+                    ))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -374,7 +389,7 @@ pub fn render_account_manage_modal(
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .truncate()
-                                    .child(acc.email.clone()),
+                                    .child(ws.display_email(&acc.email)),
                             )
                             .child(
                                 h_flex()
@@ -401,7 +416,11 @@ pub fn render_account_manage_modal(
                                             .truncate()
                                             .child(format!(
                                                 "Project: {}",
-                                                acc.token.project_id.as_deref().unwrap_or("-")
+                                                acc.token
+                                                    .project_id
+                                                    .as_deref()
+                                                    .map(|p| ws.display_sensitive_id(p))
+                                                    .unwrap_or_else(|| "-".to_string())
                                             )),
                                     )
                                     .child(
@@ -424,7 +443,49 @@ pub fn render_account_manage_modal(
                             .text_color(palette.text_primary)
                             .child("账号备注"),
                     )
-                    .child(
+                    .child(if privacy_masked {
+                        // 隐私遮蔽态隐藏原备注并禁用写入，杜绝将脱敏字符误保存覆盖真实数据
+                        h_flex()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded_lg()
+                            .bg(palette.muted_surface_bg)
+                            .border_1()
+                            .border_color(palette.border)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_muted)
+                                    .child("隐私遮蔽已开启 · 账号备注已隐藏"),
+                            )
+                            .child(
+                                div()
+                                    .id("drawer-unmask-notes")
+                                    .flex_shrink_0()
+                                    .px(px(9.))
+                                    .py(px(3.5))
+                                    .rounded_md()
+                                    .bg(palette.card_solid_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.accent_indigo)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_unmask_notes.update(cx, |w, cx| {
+                                            w.toggle_privacy_mask(cx);
+                                        });
+                                    })
+                                    .child("关闭遮蔽以编辑"),
+                            )
+                            .into_any_element()
+                    } else {
                         h_flex()
                             .w_full()
                             .gap(px(8.))
@@ -459,8 +520,9 @@ pub fn render_account_manage_modal(
                                         });
                                     })
                                     .child("保存备注"),
-                            ),
-                    ),
+                            )
+                            .into_any_element()
+                    }),
             )
             // 终端短别名（agyr-<别名> / 可选 agy-<别名>）
             .child(
@@ -864,7 +926,47 @@ pub fn render_account_manage_modal(
                             (None, _) => "未绑定（首次打开自动创建，或下方手动指定目录）".to_string(),
                         }),
                 )
-                .child(
+                .child(if privacy_masked {
+                    // 浏览器目录名常含邮箱 slug，遮蔽态隐藏输入框避免泄露路径或误覆盖
+                    h_flex()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(6.5))
+                        .rounded_lg()
+                        .bg(palette.card_solid_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(palette.text_muted)
+                                .child("隐私遮蔽已开启 · Profile 路径已隐藏"),
+                        )
+                        .child(
+                            div()
+                                .id("drawer-unmask-profile")
+                                .flex_shrink_0()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded_md()
+                                .bg(palette.subtle_bg)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.card_solid_bg))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.accent_indigo)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_unmask_profile.update(cx, |w, cx| {
+                                        w.toggle_privacy_mask(cx);
+                                    });
+                                })
+                                .child("还原路径"),
+                        )
+                        .into_any_element()
+                } else {
                     h_flex()
                         .w_full()
                         .gap(px(6.))
@@ -904,8 +1006,9 @@ pub fn render_account_manage_modal(
                                     });
                                 })
                                 .child("绑定路径"),
-                        ),
-                )
+                        )
+                        .into_any_element()
+                })
                 .child(
                     h_flex()
                         .id("drawer-open-camoufox")
@@ -1013,7 +1116,10 @@ pub fn render_account_manage_modal(
                                 .text_size(px(10.5))
                                 .text_color(palette.text_muted)
                                 .truncate()
-                                .child(format!("agy: {}", acc.device_profile.agy_installation_id)),
+                                .child(format!(
+                                    "agy: {}",
+                                    ws.display_sensitive_id(&acc.device_profile.agy_installation_id)
+                                )),
                         )
                         .child(
                             div()
@@ -1036,7 +1142,10 @@ pub fn render_account_manage_modal(
                         .text_size(px(10.5))
                         .text_color(palette.text_faint)
                         .truncate()
-                        .child(format!("desktop: {}", acc.device_profile.dev_device_id)),
+                        .child(format!(
+                            "desktop: {}",
+                            ws.display_sensitive_id(&acc.device_profile.dev_device_id)
+                        )),
                 ),
         )
         .child(
@@ -2421,7 +2530,7 @@ pub fn render_relay_order_modal(
                     palette.accent_indigo.opacity(0.65),
                 ));
             }
-            let short = acc.short_label();
+            let short = ws.display_short_label(&acc.cli_alias, &acc.email);
             let aid_left = acc.id.clone();
             let aid_right = acc.id.clone();
             let aid_rm = acc.id.clone();
@@ -2749,7 +2858,7 @@ pub fn render_relay_order_modal(
                                                 .text_size(px(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
-                                                .child(acc.email.clone()),
+                                                .child(ws.display_email(&acc.email)),
                                         )
                                         .when(!alias_clean.is_empty(), |el| {
                                             el.child(
@@ -3381,9 +3490,10 @@ pub fn render_onboarding_modal(
         ));
 
     if let Some(ref em) = unimported_keyring {
+        let disp_em = ws.display_email(em);
         setup_rows = setup_rows.child(toggle_row(
             "onboarding-toggle-capture",
-            format!("顺带捕获本机当前已登录账号（{em}）"),
+            format!("顺带捕获本机当前已登录账号（{disp_em}）"),
             if cfg!(target_os = "macos") {
                 "自动读取 macOS 钥匙串 (Keychain) 与当前指纹入库，稍后绑定专属出口即可安全使用".into()
             } else {

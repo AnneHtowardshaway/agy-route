@@ -764,6 +764,7 @@ fn render_bind_count_badge(
 
 /// 展开后的已绑账号明细面板：列出全部绑定到此节点的账号，点任意账号直达管理弹窗改绑出口。
 fn render_expanded_occupants(
+    ws: &Workspace,
     proxy_id: &str,
     occupants: &[&AccountRecord],
     this: &Entity<Workspace>,
@@ -833,7 +834,7 @@ fn render_expanded_occupants(
                                     palette.text_primary
                                 })
                                 .truncate()
-                                .child(acc.email.clone()),
+                                .child(ws.display_email(&acc.email)),
                         )
                         .when(acc.disabled, |el| {
                             el.child(
@@ -1170,7 +1171,7 @@ fn render_bridge_card(
         )
         // 按需展开的全部已绑账号清单（点击绑定胶囊触发）
         .when(expanded, |el| {
-            el.child(render_expanded_occupants(&p.id, &occupants, this, palette))
+            el.child(render_expanded_occupants(ws, &p.id, &occupants, this, palette))
         })
         // 备注/异常提示
         .when(!p.notes.is_empty(), |el| {
@@ -1679,7 +1680,7 @@ fn render_table_view(
                         div()
                             .px(px(14.))
                             .pb(px(10.))
-                            .child(render_expanded_occupants(&p.id, &occupants, this, palette)),
+                            .child(render_expanded_occupants(ws, &p.id, &occupants, this, palette)),
                     )
                 }),
         );
