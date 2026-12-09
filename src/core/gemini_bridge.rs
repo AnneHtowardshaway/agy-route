@@ -60,6 +60,9 @@ pub struct GeminiBridgeSnapshot {
     pub workspaces: Vec<GeminiBridgeWorkspaceItem>,
     pub recent_logs: Vec<String>,
     pub last_error: Option<String>,
+    /// 多账号接力持棒摘要（由守护进程填充；只含账号 ID 与连接尾号）
+    #[serde(default)]
+    pub relay: crate::core::bridge_relay::RelaySummary,
 }
 
 /// 解析 Gemini Bridge 官方本机状态目录（与 `gemini_bridge/settings.py:state_dir()` 严格一致）。
@@ -1357,6 +1360,7 @@ impl GeminiBridgeSupervisor {
             workspaces,
             recent_logs,
             last_error,
+            relay: Default::default(),
         }
     }
 }

@@ -3,6 +3,8 @@ pub mod acp_profile;
 pub mod acp_router;
 pub mod autostart;
 pub mod autoswitch;
+pub mod bridge_relay;
+pub mod bridge_relay_ops;
 pub mod browser;
 pub mod cdp_client;
 pub mod cli_shims;

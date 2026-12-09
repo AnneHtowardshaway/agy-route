@@ -229,6 +229,16 @@ pub enum BackendCmd {
     },
     RemoveGeminiBridgeWorkspace(String),
     OpenAccountGeminiBridgeWeb(String),
+    /// 接力持棒：启用 / 关闭（Plan 006）
+    SetBridgeRelayEnabled(bool),
+    /// 接力持棒：自动换棒开关
+    SetBridgeRelayAuto(bool),
+    /// 接力持棒：指定持棒账号 ID（None = 收回持棒、全员只读）
+    SetBridgeRelayHolder(Option<String>),
+    /// 接力持棒：交给下一位
+    BridgeRelayNext,
+    /// 接力持棒：重新识别连接归属
+    BridgeRelayRedetect,
     Shutdown,
 }
 
@@ -346,6 +356,8 @@ struct AutoSwitchRuntime {
     switch_lock: Arc<Mutex<()>>,
     /// 受管 Gemini Bridge 本地服务与 Cloudflare 隧道守护控制器
     gemini_bridge: GeminiBridgeSupervisor,
+    /// Web 桥接多账号接力持棒运行态（对账防抖、最近打开网页记录）
+    relay: crate::core::bridge_relay_ops::RelayRuntime,
 }
 
 impl AutoSwitchRuntime {
@@ -363,6 +375,7 @@ impl AutoSwitchRuntime {
             cancel_countdown_tx: Mutex::new(None),
             switch_lock: Arc::new(Mutex::new(())),
             gemini_bridge: GeminiBridgeSupervisor::new(),
+            relay: crate::core::bridge_relay_ops::RelayRuntime::default(),
         }
     }
 
@@ -491,7 +504,8 @@ async fn collect_snapshot(
     .await
     .unwrap_or_default();
     let camoufox = detect_camoufox(&settings, store.data_dir());
-    let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
+    let mut gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
+    gemini_bridge.relay = auto_rt.relay.summary(store).await;
     let events = store.list_switch_events(120)?;
     let (active_keyring_email, active_agy_installation_id) = detect_active_system_state(&settings);
     let recommended_next = rank_auto_switch_candidates_with_order(
@@ -1718,6 +1732,13 @@ async fn run_backend_loop(
         monitor_stop_tx.subscribe(),
     );
 
+    spawn_bridge_relay_reconciler(
+        store.clone(),
+        auto_rt.clone(),
+        evt_tx.clone(),
+        monitor_stop_tx.subscribe(),
+    );
+
     emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
 
     let oauth_cancel: Arc<tokio::sync::Mutex<Option<watch::Sender<bool>>>> =
@@ -1755,7 +1776,8 @@ async fn run_backend_loop(
                     })
                     .await
                     .unwrap_or_default();
-                let gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
+                let mut gemini_bridge = auto_rt.gemini_bridge.snapshot(store.data_dir()).await;
+                gemini_bridge.relay = auto_rt.relay.summary(&store).await;
                 let _ = evt_tx
                     .send(BackendEvent::TelemetryUpdated {
                         bridges,
@@ -1883,6 +1905,14 @@ async fn run_backend_loop(
                 emit_state(&store, &bridge, &auto_rt, &evt_tx).await;
             }
             BackendCmd::SaveSettings(s) => {
+                // 接力持棒字段只允许经专用命令修改：保留库中当前值，防止设置页用旧快照覆盖（含 CLI 改动）
+                let mut s = s;
+                if let Ok(cur) = store.load_settings() {
+                    s.gemini_bridge_relay_enabled = cur.gemini_bridge_relay_enabled;
+                    s.gemini_bridge_relay_auto_switch = cur.gemini_bridge_relay_auto_switch;
+                    s.gemini_bridge_relay_observer_read = cur.gemini_bridge_relay_observer_read;
+                    s.gemini_bridge_relay_cooldown_minutes = cur.gemini_bridge_relay_cooldown_minutes;
+                }
                 match store.save_settings(&s) {
                     Ok(()) => {
                         bridge
@@ -3351,6 +3381,7 @@ async fn run_backend_loop(
                 });
             }
             BackendCmd::OpenAccountGeminiBridgeWeb(account_id) => {
+                auto_rt.relay.note_web_open(&account_id).await;
                 let st = store.clone();
                 let br = bridge.clone();
                 let art = auto_rt.clone();
@@ -3367,6 +3398,21 @@ async fn run_backend_loop(
                     }
                     emit_state(&st, &br, &art, &tx).await;
                 });
+            }
+            BackendCmd::SetBridgeRelayEnabled(on) => {
+                spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Enable(on));
+            }
+            BackendCmd::SetBridgeRelayAuto(on) => {
+                spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Auto(on));
+            }
+            BackendCmd::SetBridgeRelayHolder(target) => {
+                spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Holder(target));
+            }
+            BackendCmd::BridgeRelayNext => {
+                spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Next);
+            }
+            BackendCmd::BridgeRelayRedetect => {
+                spawn_relay_cmd(&store, &bridge, &auto_rt, &evt_tx, RelayCmd::Redetect);
             }
             BackendCmd::Shutdown => {
                 let _ = monitor_stop_tx.send(true);
@@ -3617,6 +3663,93 @@ pub async fn refresh_single_quota_inner(
 /// 后台定时错峰巡检调度器：
 /// - 启动后等待 30 秒让代理桥接稳定，立即执行首轮过期补检；
 /// - 之后每 60 秒扫描本地 `fetched_at` 与配额重置点，只串行刷新到期账号，每号随机错峰 8~18 秒。
+/// 接力持棒命令（统一在后台任务中执行，完成后回推 Toast 与最新状态）。
+enum RelayCmd {
+    Enable(bool),
+    Auto(bool),
+    Holder(Option<String>),
+    Next,
+    Redetect,
+}
+
+fn spawn_relay_cmd(
+    store: &Store,
+    bridge: &BridgeManager,
+    auto_rt: &Arc<AutoSwitchRuntime>,
+    evt_tx: &Sender<BackendEvent>,
+    cmd: RelayCmd,
+) {
+    let st = store.clone();
+    let br = bridge.clone();
+    let art = auto_rt.clone();
+    let tx = evt_tx.clone();
+    tokio::spawn(async move {
+        use crate::core::bridge_relay::SwitchReason;
+        use crate::core::bridge_relay_ops as ops;
+        let res: Result<String> = match cmd {
+            RelayCmd::Enable(on) => ops::set_enabled(&st, &art.relay, on).await,
+            RelayCmd::Auto(on) => (|| -> Result<String> {
+                let mut s = st.load_settings()?;
+                s.gemini_bridge_relay_auto_switch = on;
+                st.save_settings(&s)?;
+                if on {
+                    // 打开自动即视为用户确认：解除熔断暂停与安全态
+                    let mut state = st.load_relay_state()?;
+                    state.auto_paused_reason = None;
+                    state.safe_mode_reason = None;
+                    st.save_relay_state(&state)?;
+                }
+                Ok(if on { "已开启接力自动换棒".into() } else { "已关闭接力自动换棒（仅手动换棒）".into() })
+            })(),
+            RelayCmd::Holder(target) => ops::set_holder(&st, target, SwitchReason::Manual).await,
+            RelayCmd::Next => ops::hand_to_next(&st).await,
+            RelayCmd::Redetect => ops::redetect(&st, &art.relay).await,
+        };
+        let evt = match res {
+            Ok(msg) => BackendEvent::ToastOk(msg),
+            Err(e) => BackendEvent::ToastErr(format!("{e:#}")),
+        };
+        let _ = tx.send(evt).await;
+        emit_state(&st, &br, &art, &tx).await;
+    });
+}
+
+/// 接力持棒对账循环：总开关打开时每 10 秒对账一次（关闭时只做轻量判断，不调用 Native Host）。
+fn spawn_bridge_relay_reconciler(
+    store: Store,
+    auto_rt: Arc<AutoSwitchRuntime>,
+    evt_tx: Sender<BackendEvent>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_error: Option<String> = None;
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    let out = crate::core::bridge_relay_ops::tick(&store, &auto_rt.relay).await;
+                    if let Some(msg) = out.notice {
+                        let _ = evt_tx.send(BackendEvent::ToastOk(msg)).await;
+                    }
+                    // 同一错误只提示一次，避免每 10 秒刷屏
+                    if out.error != last_error {
+                        if let Some(ref msg) = out.error {
+                            let _ = evt_tx.send(BackendEvent::ToastErr(msg.clone())).await;
+                        }
+                        last_error = out.error;
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn spawn_quota_auto_refresh_loop(
     store: Store,
     bridge: BridgeManager,

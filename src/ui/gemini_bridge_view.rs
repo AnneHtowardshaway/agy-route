@@ -1025,4 +1025,6 @@ pub fn render(
                 )
                 .child(workspace_list),
         )
+        // 卡片 5：多账号接力持棒（Plan 006）
+        .child(crate::ui::gemini_bridge_relay_card::render(ws, this, palette))
 }

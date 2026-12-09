@@ -630,6 +630,14 @@ fn default_gemini_bridge_approval_wait_secs() -> u32 {
     DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS
 }
 
+fn default_gemini_bridge_relay_observer_read() -> String {
+    "allow".to_string()
+}
+
+fn default_gemini_bridge_relay_cooldown_minutes() -> u32 {
+    300
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// 默认本地前置跳板（如 127.0.0.1:10808）
@@ -799,6 +807,18 @@ pub struct AppSettings {
     /// 可选 Cloudflare Named Tunnel Token（仅本机保存，不在日志或 UI 明文回显）
     #[serde(default)]
     pub gemini_bridge_tunnel_token: String,
+    /// Web 桥接多账号接力持棒总开关（Plan 006；关闭时不下发任何策略，行为与旧版一致）
+    #[serde(default)]
+    pub gemini_bridge_relay_enabled: bool,
+    /// 接力自动换棒（持棒账号被封/需验证/禁用或连接失效时自动交给下一位；仅总开关打开时生效）
+    #[serde(default = "default_true")]
+    pub gemini_bridge_relay_auto_switch: bool,
+    /// 非持棒账号的 read 权限模式："allow" | "ask" | "deny"（非法值按 deny 处理）
+    #[serde(default = "default_gemini_bridge_relay_observer_read")]
+    pub gemini_bridge_relay_observer_read: String,
+    /// 交棒者冷却分钟数（冷却中的账号排在未冷却账号之后，默认 300）
+    #[serde(default = "default_gemini_bridge_relay_cooldown_minutes")]
+    pub gemini_bridge_relay_cooldown_minutes: u32,
     #[serde(default)]
     pub extra: HashMap<String, String>,
 }
@@ -865,6 +885,10 @@ impl Default for AppSettings {
             gemini_bridge_use_proxy_for_tunnel: false,
             gemini_bridge_named_origin: String::new(),
             gemini_bridge_tunnel_token: String::new(),
+            gemini_bridge_relay_enabled: false,
+            gemini_bridge_relay_auto_switch: true,
+            gemini_bridge_relay_observer_read: default_gemini_bridge_relay_observer_read(),
+            gemini_bridge_relay_cooldown_minutes: default_gemini_bridge_relay_cooldown_minutes(),
             extra: HashMap::new(),
         }
     }

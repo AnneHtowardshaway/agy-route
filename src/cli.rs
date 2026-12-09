@@ -238,6 +238,9 @@ fn print_help() {
                 ("bridge add-project <目录> [--default]", "登记允许 Gemini Bridge 受控访问的本地项目目录"),
                 ("bridge remove-project <项目ID>", "移除已登记的本地项目目录"),
                 ("bridge install", "一键自动安装或修复 Gemini Bridge / 扩展 / cloudflared"),
+                ("bridge relay [status|on|off|next|none|<序号>]", "多账号接力持棒：只有持棒账号可写入/执行命令，其余只读"),
+                ("bridge relay bind <尾号> <序号> | redetect | reconcile", "手动绑定 / 重新识别连接归属 / 立即对账一次"),
+                ("bridge relay auto|read|cooldown <值>", "自动换棒开关 / 非持棒 read 模式 / 交棒冷却分钟"),
             ],
         ),
         (
@@ -3259,9 +3262,213 @@ async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
             println!("已校验并应用 Gemini Bridge 多隔离窗口与中间态补丁（更新文件数: {count}）。");
             Ok(0)
         }
+        "relay" => cmd_bridge_relay(&store, &args[1..]).await,
         other => bail!(
-            "未知 bridge 子命令: {other}（支持 status / open / tunnel / approve / add-project / remove-project / install / patch）"
+            "未知 bridge 子命令: {other}（支持 status / open / tunnel / approve / add-project / remove-project / install / patch / relay）"
         ),
     }
 }
 
+/// `agy-route-cli bridge relay …`：多账号接力持棒（Plan 006）。
+async fn cmd_bridge_relay(store: &Store, args: &[String]) -> Result<i32> {
+    use crate::core::bridge_relay::{self, RealNativeHost, SwitchReason};
+    use crate::core::bridge_relay_ops as ops;
+    const USAGE: &str = "用法: agy-route-cli bridge relay [status [--json] | on | off | auto <on|off> | next | none | <序号> | bind <连接尾号> <序号> | redetect | reconcile | read <allow|ask|deny> | cooldown <分钟>]";
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let runtime = ops::RelayRuntime::default();
+    let msg = match sub {
+        "status" => {
+            let settings = store.load_settings()?;
+            let state = store.load_relay_state()?;
+            let accounts = store.list_accounts()?;
+            let (live, ready, labels) = match bridge_relay::fetch_view(&RealNativeHost).await {
+                Ok(v) => {
+                    let labels: Vec<(String, String)> = v.connections.clone();
+                    (v.cids(), v.service_ready, labels)
+                }
+                Err(_) => (Default::default(), false, Vec::new()),
+            };
+            let unmapped: Vec<String> = labels
+                .iter()
+                .map(|(c, _)| c.clone())
+                .filter(|c| state.account_of(c).is_none())
+                .collect();
+            let now = chrono::Utc::now().timestamp();
+            let summary = bridge_relay::build_summary(
+                &state,
+                settings.gemini_bridge_relay_enabled,
+                settings.gemini_bridge_relay_auto_switch,
+                &accounts,
+                &live,
+                &unmapped,
+                ready,
+                0,
+                now,
+            );
+            if has_flag(args, "--json") {
+                let rows: Vec<serde_json::Value> = summary
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        serde_json::json!({
+                            "index": ops::account_index(&accounts, &r.account_id),
+                            "account_id": r.account_id,
+                            "tier": accounts.iter().find(|a| a.id == r.account_id).map(|a| a.tier_label()),
+                            "connection": format!("Gemini · {}", r.cid_tail),
+                            "source": r.source,
+                            "holder": r.is_holder,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "enabled": summary.enabled,
+                        "auto_switch": summary.auto_switch,
+                        "service_ready": summary.service_ready,
+                        "holder_index": summary.holder_account_id.as_deref().and_then(|id| ops::account_index(&accounts, id)),
+                        "next_index": summary.next_candidate.as_deref().and_then(|id| ops::account_index(&accounts, id)),
+                        "observer_read": settings.gemini_bridge_relay_observer_read,
+                        "cooldown_minutes": settings.gemini_bridge_relay_cooldown_minutes,
+                        "links": rows,
+                        "unmapped": summary.unmapped_tails,
+                        "safe_mode_reason": summary.safe_mode_reason,
+                        "auto_paused_reason": summary.auto_paused_reason,
+                        "last_error": summary.last_error,
+                        "last_event": summary.last_event,
+                    }))?
+                );
+                return Ok(0);
+            }
+            let masked = settings.privacy_mask_accounts;
+            let label = |id: &str| -> String {
+                match accounts.iter().find(|a| a.id == id) {
+                    Some(a) => {
+                        let short = if masked {
+                            crate::core::privacy::mask_short_label(&a.cli_alias, &a.email)
+                        } else {
+                            a.short_label()
+                        };
+                        format!("#{} {} [{}]", ops::account_index(&accounts, id).unwrap_or(0), short, a.tier_label())
+                    }
+                    None => "已删除账号".into(),
+                }
+            };
+            let theme = Theme::stdout();
+            theme.print_header("Web 桥接 · 多账号接力持棒", None);
+            theme.print_kv("接力", 12, if summary.enabled { "已开启" } else { "未开启（`bridge relay on` 开启）" });
+            theme.print_kv("自动换棒", 12, if summary.auto_switch { "开" } else { "关" });
+            theme.print_kv("服务", 12, if summary.service_ready { "在线" } else { "离线" });
+            theme.print_kv(
+                "当前持棒",
+                12,
+                &if !summary.enabled {
+                    "—（接力未开启，权限由扩展面板策略决定）".into()
+                } else {
+                    summary.holder_account_id.as_deref().map(label).unwrap_or_else(|| "无（全员只读）".into())
+                },
+            );
+            theme.print_kv(
+                "下一位",
+                12,
+                &summary.next_candidate.as_deref().map(label).unwrap_or_else(|| "无可用候选".into()),
+            );
+            theme.print_section("连接与账号");
+            if summary.rows.is_empty() {
+                println!("  {}", theme.dim("（暂无已归属连接）"));
+            }
+            for r in &summary.rows {
+                let role = if !summary.enabled {
+                    theme.dim("未启用")
+                } else if r.is_holder {
+                    theme.ok_badge("持棒")
+                } else {
+                    theme.dim("只读")
+                };
+                println!("  • {}  Gemini · {}（{}） {}", label(&r.account_id), r.cid_tail, r.source.label(), role);
+            }
+            if !summary.unmapped_tails.is_empty() {
+                println!("  {} 未归属（按只读处理）：{}", theme.warn_badge("!"), summary.unmapped_tails.join(", "));
+            }
+            for (k, v) in [
+                ("安全态", &summary.safe_mode_reason),
+                ("自动暂停", &summary.auto_paused_reason),
+                ("最近错误", &summary.last_error),
+                ("最近事件", &summary.last_event),
+            ] {
+                if let Some(t) = v {
+                    theme.print_kv(k, 12, t);
+                }
+            }
+            println!();
+            return Ok(0);
+        }
+        "on" => ops::set_enabled(store, &runtime, true).await?,
+        "off" => ops::set_enabled(store, &runtime, false).await?,
+        "auto" => {
+            let on = match args.get(1).map(|s| s.as_str()) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => bail!("{USAGE}"),
+            };
+            let mut s = store.load_settings()?;
+            s.gemini_bridge_relay_auto_switch = on;
+            store.save_settings(&s)?;
+            if on {
+                let mut st = store.load_relay_state()?;
+                st.auto_paused_reason = None;
+                st.safe_mode_reason = None;
+                store.save_relay_state(&st)?;
+            }
+            format!("接力自动换棒已{}", if on { "开启" } else { "关闭" })
+        }
+        "next" => ops::hand_to_next(store).await?,
+        "none" => ops::set_holder(store, None, SwitchReason::Manual).await?,
+        "bind" => {
+            let (Some(tail), Some(who)) = (args.get(1), args.get(2)) else {
+                bail!("{USAGE}");
+            };
+            ops::bind_link(store, tail, who).await?
+        }
+        "redetect" => ops::redetect(store, &runtime).await?,
+        "reconcile" => {
+            let out = ops::tick(store, &runtime).await;
+            if let Some(e) = out.error {
+                bail!("{e}");
+            }
+            match out.notice {
+                Some(n) => format!("对账完成：纠正 {} 条策略；{n}", out.writes),
+                None => format!("对账完成：纠正 {} 条策略", out.writes),
+            }
+        }
+        "read" => {
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            if !matches!(mode, "allow" | "ask" | "deny") {
+                bail!("{USAGE}");
+            }
+            let mut s = store.load_settings()?;
+            s.gemini_bridge_relay_observer_read = mode.to_string();
+            store.save_settings(&s)?;
+            format!("非持棒账号 read 模式已设为 {mode}（下一次对账生效）")
+        }
+        "cooldown" => {
+            let mins: u32 = args
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .filter(|m| *m <= 7 * 24 * 60)
+                .ok_or_else(|| anyhow!("{USAGE}（分钟数 0–10080）"))?;
+            let mut s = store.load_settings()?;
+            s.gemini_bridge_relay_cooldown_minutes = mins;
+            store.save_settings(&s)?;
+            format!("交棒冷却时长已设为 {mins} 分钟")
+        }
+        key => {
+            let accounts = store.list_accounts()?;
+            let acc = ops::resolve_account(&accounts, key).map_err(|_| anyhow!("{USAGE}"))?;
+            ops::set_holder(store, Some(acc.id.clone()), SwitchReason::Manual).await?
+        }
+    };
+    notify_gui_reload(store);
+    println!("{msg}");
+    Ok(0)
+}

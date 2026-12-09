@@ -835,6 +835,31 @@ impl Store {
         Ok(())
     }
 
+    /// 读取 Web 桥接接力持棒运行状态（与用户设置 `main` 分离；解析失败时按「无人持棒」安全态返回）。
+    pub fn load_relay_state(&self) -> Result<crate::core::bridge_relay::RelayState> {
+        let conn = self.conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![crate::core::bridge_relay::RELAY_STATE_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn save_relay_state(&self, state: &crate::core::bridge_relay::RelayState) -> Result<()> {
+        let conn = self.conn()?;
+        let json = serde_json::to_string(state)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES (?1, ?2)",
+            params![crate::core::bridge_relay::RELAY_STATE_KEY, json],
+        )?;
+        Ok(())
+    }
+
     // ---------- Proxies ----------
 
     pub fn list_proxies(&self) -> Result<Vec<ProxyNode>> {
