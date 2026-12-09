@@ -20,3 +20,6 @@
 
 ## 可检查验收标准
 先手动裸开直连 Antigravity，再运行 `agy-route-cli launch-ide`，验证旧直连进程被干净重启且新进程命令行确含 `--proxy-server=http://127.0.0.1:18921`（若存在活跃对话则安全提示拦截）。
+
+## 当前修复进展（待真机宿主复测后归档）
+- **2026-12-09**：代码侧已全量闭合——`src/daemon/mod.rs::launch_ide_with_active_route_inner` 已实现未托管实例检测与受控冷关；`src/core/ide_ui.rs` `"proxy.relaunch"` 已实现 `close_desktop_processes` Fail-Closed 阻断，并补齐关停旧窗口前的 `preflight_google_api_via_port` 出口 TLS 预检与轻量状态回写。已通过 `cargo check --all-targets --locked` 与全量 `cargo test --locked`（`126 passed`），因保护当前活跃桌面会话暂未执行真机裸开 Antigravity 接管重启实测，待空闲实机复测通过后移入 `archive/`。

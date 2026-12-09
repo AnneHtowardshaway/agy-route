@@ -1,7 +1,7 @@
 # BUG-P1-10：`.gitignore` 未忽略 `/docs/plans/` 本地过程目录，存在误提交本机环境记录风险
 
 - **级别**：`P1`
-- **状态**：`OPEN`
+- **状态**：`RESOLVED`
 - **所属模块**：`ui-ci-engineering`
 - **实证状态**：`已实锤`
 - **核心源码定位**：`.gitignore:1-12`
@@ -18,3 +18,11 @@
 
 ## 可检查验收标准
 执行 `git status` 确认 `docs/plans/` 不再作为未跟踪待提交项出现。
+
+## 修复与归档记录
+- **解决日期**：`2026-12-09`
+- **关联计划 / Commit**：Wave 1 止损修复（待提交工作区）
+- **核心改动文件**：`.gitignore`
+- **实测验收结果**：
+  - 在 `.gitignore` 末尾追加 `/docs/plans/`；
+  - 执行 `git status --short` 实测确认 `docs/plans/` 已完全不再出现于未跟踪列表。

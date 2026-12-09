@@ -19,3 +19,6 @@ Windows 的 `taskkill /T /F` 会递归终止整棵子进程树；而 macOS 的 `
 
 ## 可检查验收标准
 在 macOS 上模拟主进程 `SIGSTOP` 挂起触发 `close_desktop_processes` 超时强杀路径，确认主进程及所有 `Antigravity Helper`、`language_server`、`agy-desktop-*` 子进程 100% 清零后函数才返回 `Ok`。
+
+## 当前修复进展（待真机宿主复测后归档）
+- **2026-12-09**：代码与单元测试侧已闭合——`src/core/process.rs` 抽出 `is_macos_bundle_helper_process` 覆盖 `/Contents/Frameworks/`、`/Contents/Resources/bin/`（`agy-desktop-helper` / `agy-desktop-rtc`）与 `--type=` 子进程，`close_desktop_processes` 强杀后轮询回收并在最终 Fail-Closed 退净复核阶段纳入 `list_running_macos_helper_pids`；新增单测 `macos_helper_detection_covers_frameworks_resources_and_type_flag` 随 `cargo test --locked`（`126 passed`）通过。因保护活跃桌面会话暂未执行真机 `SIGSTOP` 强杀实测，待空闲实机复测通过后移入 `archive/`。
