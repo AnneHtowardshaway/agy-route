@@ -527,7 +527,7 @@ fn render_current_session_card(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.status_warn)
                             .truncate()
-                            .child(format!("{rem}s 后切至 {target_label} ({target_px}) 并重启 IDE")),
+                            .child(format!("{rem}s 后切至 {target_label} ({target_px}) 并重启 Antigravity")),
                     )
                     .child(
                         h_flex()
@@ -679,7 +679,7 @@ fn render_current_session_card(
             card = card.child(render_cpa_quota_panel(&cpa_groups, palette));
         }
 
-        // 底部动作栏：主按钮始终保留「启动 IDE / 重启 IDE」，与「启动 agy」「刷新额度」「接力下一 Pro」并列不互相顶掉
+        // 底部动作栏：主按钮始终保留「启动 Antigravity / 重启 Antigravity」，与「启动 agy」「刷新额度」「接力下一 Pro」并列不互相顶掉
         let this_launch_ide = this.clone();
         let this_takeover_ide = this.clone();
         let ide_running = ws.ide_runtime.running;
@@ -742,13 +742,13 @@ fn render_current_session_card(
                 },
             ))
             .child(if !ide_running {
-                "启动 IDE"
+                "启动 Antigravity"
             } else if !ide_managed {
-                "托管重启 IDE"
+                "托管重启 Antigravity"
             } else if restart_armed {
-                "确认重启 IDE?"
+                "确认重启 Antigravity?"
             } else {
-                "重启 IDE"
+                "重启 Antigravity"
             });
 
         let best_next_btn = ws.recommended_next.clone().map(|next_cand| {
@@ -1898,7 +1898,7 @@ fn render_quick_switch_or_onboarding(
                         });
                     })
                     .child(if sw_armed {
-                        "确认切换到 IDE?"
+                        "确认切换到 Antigravity?"
                     } else {
                         "立即切到此号"
                     }),

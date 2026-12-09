@@ -450,6 +450,53 @@ async fn attach_target_session(
     }
 }
 
+/// 从 CDP `Runtime.evaluate` 返回结果中提取未捕获 JS 异常描述（`exceptionDetails`）。
+fn extract_cdp_exception(eval_res: &Value) -> Option<String> {
+    let details = eval_res.get("exceptionDetails").filter(|v| !v.is_null())?;
+    let raw = details
+        .get("exception")
+        .and_then(|e| {
+            e.get("description")
+                .and_then(|v| v.as_str())
+                .or_else(|| e.get("value").and_then(|v| v.as_str()))
+        })
+        .or_else(|| details.get("text").and_then(|v| v.as_str()))
+        .unwrap_or("Uncaught JS exception");
+    let first_line = raw.lines().next().unwrap_or(raw).trim();
+    let msg = if first_line.is_empty() {
+        "Uncaught JS exception"
+    } else {
+        first_line
+    };
+    let mut clipped = String::new();
+    for ch in msg.chars().take(240) {
+        clipped.push(ch);
+    }
+    Some(clipped)
+}
+
+/// 校验注入后探活表达式结果：捕获 CDP 异常或 `boot()` 写入的 `globalThis.__agyCompatibilityError`。
+/// 返回 `Ok(true)` 表示仍在等待页面挂载（`__agyNativeBootPending`），`Ok(false)` 表示已完成初始化且无兼容报错。
+fn check_injection_probe_state(probe_res: &Value) -> Result<bool> {
+    if let Some(exc) = extract_cdp_exception(probe_res) {
+        anyhow::bail!("Antigravity 前端注入状态探活异常: {exc}");
+    }
+    let val = &probe_res["result"]["value"];
+    let compat_err = val
+        .get("compatError")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !compat_err.is_empty() {
+        anyhow::bail!("Antigravity 前端注入兼容报错: {compat_err}");
+    }
+    let pending = val
+        .get("pending")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(pending)
+}
+
 async fn attach_target_session_inner(
     client: &CdpClient,
     mut evt_rx: tokio::sync::mpsc::UnboundedReceiver<crate::core::cdp_client::CdpEvent>,
@@ -490,6 +537,37 @@ async fn attach_target_session_inner(
     let rev = css_revision.load(Ordering::SeqCst);
     let source = build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, rev);
 
+    let eval_res = client
+        .send(
+            "Runtime.evaluate",
+            json!({ "expression": source, "returnByValue": false }),
+            Duration::from_secs(8),
+        )
+        .await?;
+    if let Some(exc) = extract_cdp_exception(&eval_res) {
+        anyhow::bail!("Antigravity 前端注入脚本执行异常: {exc}");
+    }
+
+    // 检查 boot() 同步/异步阶段是否写入 __agyCompatibilityError（如新版本 DOM/组件签名缺失）
+    for attempt in 0..4 {
+        let probe_res = client
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "({ pending: Boolean(globalThis.__agyNativeBootPending), compatError: String(globalThis.__agyCompatibilityError || '') })",
+                    "returnByValue": true
+                }),
+                Duration::from_secs(3),
+            )
+            .await?;
+        let still_pending = check_injection_probe_state(&probe_res)?;
+        if !still_pending || attempt == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // 确认当前页面注入无异常后再注册 NewDocument 脚本，防止不兼容版本在重载时持续抛错
     let _ = client
         .send(
             "Page.addScriptToEvaluateOnNewDocument",
@@ -497,14 +575,6 @@ async fn attach_target_session_inner(
             Duration::from_secs(5),
         )
         .await;
-
-    client
-        .send(
-            "Runtime.evaluate",
-            json!({ "expression": source, "returnByValue": false }),
-            Duration::from_secs(8),
-        )
-        .await?;
 
     // 启动该窗口专属的 CDP 事件监听循环（零阻塞并发响应每个 RPC）
     let client_for_loop = client.clone();
@@ -1967,13 +2037,17 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
     let custom_css = load_custom_css(store.data_dir());
     let source = build_native_source(&target.origin, &declared_names, &pt_settings, &custom_css, 1);
 
-    client
+    let eval_res = client
         .send(
             "Runtime.evaluate",
             json!({ "expression": source, "returnByValue": false }),
             Duration::from_secs(10),
         )
         .await?;
+    if let Some(exc) = extract_cdp_exception(&eval_res) {
+        client.close();
+        anyhow::bail!("Antigravity 前端注入脚本执行异常: {exc}");
+    }
 
     tokio::time::sleep(Duration::from_millis(600)).await;
     let check = client
@@ -1986,6 +2060,10 @@ pub async fn probe_and_inject_once_cli(store: &Store) -> Result<Value> {
             Duration::from_secs(4),
         )
         .await?;
+    if let Some(exc) = extract_cdp_exception(&check) {
+        client.close();
+        anyhow::bail!("读取 Antigravity 前端注入状态异常: {exc}");
+    }
     client.close();
     Ok(check["result"]["value"].clone())
 }
@@ -2434,5 +2512,54 @@ mod tests {
             &json!({ "path": tmp.display().to_string() }),
         );
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn cdp_exception_and_compat_error_are_detected() {
+        let with_desc = json!({
+            "result": { "type": "object", "subtype": "error" },
+            "exceptionDetails": {
+                "text": "Uncaught",
+                "exception": {
+                    "description": "Error: Antigravity compatibility: HC (missing); IC (missing)\n    at boot (<anonymous>:76:11)"
+                }
+            }
+        });
+        assert_eq!(
+            extract_cdp_exception(&with_desc).as_deref(),
+            Some("Error: Antigravity compatibility: HC (missing); IC (missing)")
+        );
+
+        let with_text_only = json!({
+            "exceptionDetails": { "text": "SyntaxError: Unexpected token" }
+        });
+        assert_eq!(
+            extract_cdp_exception(&with_text_only).as_deref(),
+            Some("SyntaxError: Unexpected token")
+        );
+
+        let clean = json!({ "result": { "type": "undefined" } });
+        assert!(extract_cdp_exception(&clean).is_none());
+
+        let compat_probe_err = json!({
+            "result": {
+                "value": {
+                    "pending": false,
+                    "compatError": "Antigravity compatibility: HC (missing); IC (missing)"
+                }
+            }
+        });
+        let err = check_injection_probe_state(&compat_probe_err).unwrap_err();
+        assert!(err.to_string().contains("Antigravity compatibility: HC (missing)"));
+
+        let compat_probe_ok = json!({
+            "result": {
+                "value": {
+                    "pending": false,
+                    "compatError": ""
+                }
+            }
+        });
+        assert_eq!(check_injection_probe_state(&compat_probe_ok).unwrap(), false);
     }
 }

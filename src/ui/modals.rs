@@ -543,7 +543,7 @@ pub fn render_account_manage_modal(
             let is_warn = badge_label == "需验证" || badge_label == "地区受限";
             let summary_txt = issue_summary
                 .clone()
-                .unwrap_or_else(|| "Google 控制面判定该账号当前不可用于 IDE".into());
+                .unwrap_or_else(|| "Google 控制面判定该账号当前不可用于 Antigravity".into());
             let val_url = validation_url_copy.clone();
             let this_cv = this_copy_val.clone();
             let this_vb = this_verify_browser.clone();
@@ -589,7 +589,7 @@ pub fn render_account_manage_modal(
                                     } else {
                                         palette.status_err
                                     })
-                                    .child(format!("IDE 资格异常 · {badge_label}")),
+                                    .child(format!("Antigravity 资格异常 · {badge_label}")),
                             ),
                     )
                     .child(
@@ -3031,7 +3031,7 @@ pub fn render_relay_order_modal(
                         div()
                             .text_size(px(11.))
                             .text_color(palette.text_muted)
-                            .child("保存后同步生效于总览接力链、IDE 自动换号与终端 agyr next"),
+                            .child("保存后同步生效于总览接力链、Antigravity 自动换号与终端 agyr next"),
                     )
                     .child(
                         h_flex()
@@ -3343,7 +3343,7 @@ pub fn render_onboarding_modal(
             } else {
                 "开启 Windows 开机静默自启".into()
             },
-            "登录自动驻留菜单栏/托盘并守护 :18921 路由端口，随时直接打开 IDE".into(),
+            "登录自动驻留菜单栏/托盘并守护 :18921 路由端口，随时直接打开 Antigravity".into(),
             m.enable_autostart,
             Box::new(|w| {
                 if let Some(ref mut om) = w.onboarding_modal {

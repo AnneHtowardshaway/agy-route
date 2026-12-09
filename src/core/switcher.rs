@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::bridge::BridgeManager;
+use crate::bridge::probe::{DEFAULT_PREFLIGHT_TIMEOUT_SECS, preflight_google_api_via_port};
 use crate::core::fingerprint::{
     clear_credential_user_scope, ensure_baseline_backup, sync_app_storage_onboarding,
     write_agy_installation_id, write_desktop_device_profile,
@@ -97,6 +98,52 @@ pub async fn perform_account_switch(
             "切换时存在运行中的 agy.exe (PID {:?})，请勿让旧终端覆盖凭据",
             running_agy
         ));
+    }
+
+    // 桌面端 / Antigravity IDE 切号前先执行轻量出口预检（Fail-Closed）：
+    // 在不动当前 :18921 动态路由与运行窗口的前提下，验证目标账号专属出口可完成到 Google API 的真实 TLS 握手，
+    // 防止旧 Token 尚未过期且 check_ide_eligibility 网络超时被静默跳过时，把正常窗口切入故障出口。
+    let app_label = if opts.target == SwitchTarget::Ide {
+        "Antigravity IDE"
+    } else {
+        "Antigravity"
+    };
+    if matches!(opts.target, SwitchTarget::Classic | SwitchTarget::Ide) && !opts.force_if_agy_running
+    {
+        let checked_at = chrono::Utc::now().timestamp();
+        match preflight_google_api_via_port(local_port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+            Ok(latency_ms) => {
+                let _ = store.update_proxy_preflight_status(
+                    &proxy.id,
+                    Some(latency_ms),
+                    None,
+                    checked_at,
+                );
+            }
+            Err(e) => {
+                let node_err = format!("Google API 预检失败: {e}");
+                let _ = store.update_proxy_preflight_status(
+                    &proxy.id,
+                    None,
+                    Some(&node_err),
+                    checked_at,
+                );
+                let err_msg = format!(
+                    "已拦截切 {app_label}（保留当前窗口与凭据未改动）：{} 绑定的出口「{}」(:{local_port}) 无法连通 Google API（{e}）。请在代理工具切换可用节点或在「代理桥」改绑健康出口后重试",
+                    account.email, proxy.name
+                );
+                let _ = store.record_switch_event(
+                    &account.id,
+                    &account.email,
+                    opts.target.as_str(),
+                    Some(&proxy.id),
+                    Some(local_port),
+                    false,
+                    &err_msg,
+                );
+                bail!("{err_msg}");
+            }
+        }
     }
 
     // 经专属代理确保 access_token 有效
@@ -205,7 +252,7 @@ pub async fn perform_account_switch(
                             )
                         } else {
                             format!(
-                                "已拦截切 IDE：{} 被 Google 判为 {code}（{detail}），切过去会卡登录页，已保留当前 IDE 与凭据未改动{url_hint}",
+                                "已拦截切 {app_label}：{} 被 Google 判为 {code}（{detail}），切过去会卡登录页，已保留当前 {app_label} 与凭据未改动{url_hint}",
                                 account.email
                             )
                         };

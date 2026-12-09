@@ -19,7 +19,7 @@ pub fn render_events(
 ) -> impl IntoElement {
     let q = ws.search_query.trim();
 
-    // 汇总代理转发日志（IDE :18921 动态路由 + 所有 :109XX 单号桥接，按时间倒序）
+    // 汇总代理转发日志（Antigravity :18921 动态路由 + 所有 :109XX 单号桥接，按时间倒序）
     struct ProxyLogRow {
         port: u16,
         source_label: String,
@@ -39,7 +39,7 @@ pub fn render_events(
         };
         proxy_rows.push(ProxyLogRow {
             port: ws.ide_router.port,
-            source_label: "IDE".into(),
+            source_label: "Antigravity".into(),
             proto: h.proto.clone(),
             target: h.target.clone(),
             route: if h.route.is_empty() {

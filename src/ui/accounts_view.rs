@@ -1258,11 +1258,11 @@ fn render_account_card(
                             },
                         ))
                         .child(if is_active {
-                            "当前IDE"
+                            "当前应用"
                         } else if ide_armed {
-                            "确认切IDE?"
+                            "确认切换?"
                         } else {
-                            "切IDE"
+                            "切应用"
                         }),
                 )
                 .child(

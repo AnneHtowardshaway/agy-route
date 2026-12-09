@@ -174,15 +174,15 @@ fn print_help() {
             ],
         ),
         (
-            "IDE 免 TUN 托管",
+            "Antigravity 免 TUN 托管",
             &[
-                ("launch-ide [目录/参数...]", "确保 18921 动态路由在线并免 TUN 启动 IDE"),
+                ("launch-ide [目录/参数...]", "确保 18921 动态路由在线并免 TUN 启动 Antigravity"),
                 ("ide status [--json]", "查看 18921 动态路由、流量统计与自动换号状态"),
                 ("ide doctor [--json]", "跨机器环境体检（客户端路径、托管、端口、快捷方式）"),
                 ("ide next [--group ...] [--dry-run]", "智能推荐或一键切换至最佳下一 Pro 号并重启"),
-                ("ide takeover", "一键托管重启（关闭未托管 IDE 并经 18921 隔离重启）"),
+                ("ide takeover", "一键托管重启（关闭未托管 Antigravity 并经 18921 隔离重启）"),
                 ("ide shortcut <install|remove|status>", "安装/移除桌面与开始菜单「Antigravity (免TUN)」快捷方式"),
-                ("ide overlay <inject|dispose>", "手动注入或卸载纯 Rust 原生 IDE 增强面板"),
+                ("ide overlay <inject|dispose>", "手动注入或卸载纯 Rust 原生 Antigravity 增强面板"),
             ],
         ),
         (
@@ -711,14 +711,14 @@ pub fn ensure_daemon_and_launch_ide_with_args(
     if status == 200 && v["ok"].as_bool() == Some(true) {
         Ok(v["message"]
             .as_str()
-            .unwrap_or("已免 TUN 拉起 Antigravity IDE")
+            .unwrap_or("已免 TUN 拉起 Antigravity")
             .to_string())
     } else {
         bail!(
             "{}",
             v["error"]
                 .as_str()
-                .unwrap_or("免 TUN 启动 Antigravity IDE 失败")
+                .unwrap_or("免 TUN 启动 Antigravity 失败")
         )
     }
 }
@@ -1555,14 +1555,14 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
                 let ide_running = v["ide_running"].as_bool().unwrap_or(false);
                 let shortcut_ok = v["shortcut_installed"].as_bool().unwrap_or(false);
 
-                theme.print_header("IDE 免 TUN 动态路由状态", Some(&format!("control :{}", settings.control_port)));
+                theme.print_header("Antigravity 免 TUN 动态路由状态", Some(&format!("control :{}", settings.control_port)));
 
                 theme.print_section("守护与路由");
                 theme.print_kv(
                     "后台守护",
                     14,
                     &format!(
-                        "{}  ·  IDE {}  ·  快捷方式 {}",
+                        "{}  ·  Antigravity {}  ·  快捷方式 {}",
                         theme.ok_badge("在线"),
                         if ide_running {
                             theme.green("运行中")
@@ -1712,10 +1712,10 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
                     );
                     return Ok(0);
                 }
-                theme.print_header("IDE 免 TUN 动态路由状态", None);
+                theme.print_header("Antigravity 免 TUN 动态路由状态", None);
                 println!(
                     "  {}",
-                    theme.warn_line("后台守护未运行（执行 `agy-route-cli launch-ide` 可自动拉起托盘并免 TUN 启动 IDE）")
+                    theme.warn_line("后台守护未运行（执行 `agy-route-cli launch-ide` 可自动拉起托盘并免 TUN 启动 Antigravity）")
                 );
                 theme.print_kv("当前 Keyring", 14, active_email.as_deref().unwrap_or("未登录"));
                 theme.print_kv(
@@ -1802,7 +1802,7 @@ async fn cmd_ide(rest: &[String]) -> Result<i32> {
             let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             if status == 200 && v["ok"].as_bool() == Some(true) {
                 println!(
-                    "[agy-route] 已智能接力切换至 {} ({}) | 动态路由 127.0.0.1:{} | 已免 TUN 重启 IDE",
+                    "[agy-route] 已智能接力切换至 {} ({}) | 动态路由 127.0.0.1:{} | 已免 TUN 重启 Antigravity",
                     v["email"].as_str().unwrap_or("-"),
                     v["proxy_name"].as_str().unwrap_or("-"),
                     v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64)
@@ -1898,9 +1898,14 @@ async fn cmd_use(rest: &[String]) -> Result<i32> {
             35,
         )?;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let target_label = if target == SwitchTarget::Ide {
+            "Antigravity IDE"
+        } else {
+            "Antigravity"
+        };
         if status == 200 && v["ok"].as_bool() == Some(true) {
             println!(
-                "[agy-route] 已切换 IDE -> {} ({}) | 动态路由 http://127.0.0.1:{} | scope_cleared={} | app_storage_synced={}",
+                "[agy-route] 已切换 {target_label} -> {} ({}) | 动态路由 http://127.0.0.1:{} | scope_cleared={} | app_storage_synced={}",
                 v["email"].as_str().unwrap_or("-"),
                 v["proxy_name"].as_str().unwrap_or("-"),
                 v["ide_router_port"].as_u64().unwrap_or(settings.ide_router_port as u64),
@@ -1911,7 +1916,9 @@ async fn cmd_use(rest: &[String]) -> Result<i32> {
         } else {
             bail!(
                 "{}",
-                v["error"].as_str().unwrap_or("委托守护切换 IDE 失败")
+                v["error"]
+                    .as_str()
+                    .unwrap_or("委托守护切换 Antigravity 失败")
             );
         }
     }

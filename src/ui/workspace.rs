@@ -1082,7 +1082,7 @@ impl Workspace {
             self.ide_switch_confirm = Some((account_id, Instant::now()));
             self.set_toast(
                 ToastKind::Ok,
-                "再次点击确认切换并重启 Antigravity IDE（5 秒内有效）",
+                "再次点击确认切换并重启 Antigravity（5 秒内有效）",
             );
             cx.notify();
         }
@@ -2061,7 +2061,7 @@ impl Workspace {
 
         let mut right = h_flex().flex_shrink_0().items_center().gap(px(8.));
 
-        // 免 TUN 启动 IDE + 实时路由状态灯（收口为一处轻盈白玻璃胶囊）
+        // 免 TUN 启动 Antigravity + 实时路由状态灯（收口为一处轻盈白玻璃胶囊）
         right = right.child(
             pill_btn_base(false, palette)
                 .id("top-launch-ide")

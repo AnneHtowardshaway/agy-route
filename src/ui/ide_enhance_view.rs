@@ -515,7 +515,7 @@ pub fn render(
                                             w.send_cmd(BackendCmd::TakeoverRunningIde);
                                         });
                                     })
-                                    .child("接管运行中 IDE"),
+                                    .child("接管运行中 Antigravity"),
                             )
                         })
                         .when(!unmanaged_running, |el| {
@@ -544,7 +544,7 @@ pub fn render(
                                         12.,
                                         palette.accent_indigo,
                                     ))
-                                    .child("独立路由启动 IDE"),
+                                    .child("独立路由启动 Antigravity"),
                             )
                         }),
                 ),

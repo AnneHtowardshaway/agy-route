@@ -11,7 +11,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::bridge::listener::{BridgeStatusSnapshot, IdeRouterSnapshot};
-use crate::bridge::probe::probe_node_via_bridge;
+use crate::bridge::probe::{
+    DEFAULT_PREFLIGHT_TIMEOUT_SECS, preflight_google_api_via_port, probe_node_via_bridge,
+};
 use crate::bridge::split::IdeSplitPolicy;
 use crate::bridge::{
     BridgeManager, LocalProxyCandidate, detect_local_proxy_candidates, probe_hop_status,
@@ -122,7 +124,7 @@ pub enum BackendCmd {
         account_id: String,
         opts: SwitchOptions,
     },
-    /// 一键按当前激活账号绑定的出口免 TUN 启动 Antigravity IDE（经 18921 动态路由）
+    /// 一键按当前激活账号绑定的出口免 TUN 启动 Antigravity（经 18921 动态路由）
     LaunchIdeWithActiveRoute,
     /// 一键托管重启：关闭未经免 TUN 启动的 Antigravity 进程，并经 18921 隔离路由重新拉起
     TakeoverRunningIde,
@@ -140,7 +142,7 @@ pub enum BackendCmd {
     ProbeLocalHop {
         addr: String,
     },
-    /// 一键智能接力切换至最佳下一 Pro 号（同步切换 18921 出口并重启 IDE）
+    /// 一键智能接力切换至最佳下一 Pro 号（同步切换 18921 出口并重启 Antigravity）
     SwitchToBestNextIde,
     /// 取消当前正在进行的自动换号 5 秒倒计时
     CancelPendingAutoSwitch,
@@ -507,6 +509,45 @@ async fn emit_state(
     }
 }
 
+/// 在启动或托管重启 Antigravity 之前，经动态路由端口执行端到端 Google API TLS 预检（Fail-Closed）。
+/// 预检失败时回写代理节点 `last_error` 与 `last_checked_at`，并保留当前运行中的窗口不关停。
+async fn preflight_active_ide_route(
+    store: &Store,
+    acc: &AccountRecord,
+    proxy: &ProxyNode,
+    router_port: u16,
+    action_label: &str,
+) -> Result<u64> {
+    let checked_at = chrono::Utc::now().timestamp();
+    match preflight_google_api_via_port(router_port, DEFAULT_PREFLIGHT_TIMEOUT_SECS).await {
+        Ok(latency_ms) => {
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                Some(latency_ms),
+                None,
+                checked_at,
+            );
+            Ok(latency_ms)
+        }
+        Err(e) => {
+            let node_err = format!("Google API 预检失败: {e}");
+            let _ = store.update_proxy_preflight_status(
+                &proxy.id,
+                None,
+                Some(&node_err),
+                checked_at,
+            );
+            anyhow::bail!(
+                "已中止{action_label}（保留当前运行窗口）：账号 {} 绑定的出口「{}」(:{} · 动态路由 :{}) 无法连通 Google API（{e}）。请在代理工具切换可用节点，或在「代理桥」页更换健康出口后重试",
+                acc.email,
+                proxy.name,
+                proxy.effective_port(),
+                router_port
+            );
+        }
+    }
+}
+
 async fn launch_ide_with_active_route_inner(
     store: &Store,
     bridge: &BridgeManager,
@@ -516,19 +557,21 @@ async fn launch_ide_with_active_route_inner(
     let Some((acc, proxy, router_port)) = sync_ide_route_to_active_account(store, bridge).await?
     else {
         anyhow::bail!(
-            "当前 Windows Keyring 账号未收录或尚未绑定有效出口，已阻止直连启动（Fail-Closed）。请先在 agy-route 中为账号绑定出口并切号"
+            "当前系统 Keyring 账号未收录或尚未绑定有效出口，已阻止直连启动（Fail-Closed）。请先在 agy-route 中为账号绑定出口并切号"
         );
     };
     // 确保 External 外部桥接端口在线（Managed 已由 18921 直拨上游无需额外端口）
     if proxy.bridge_mode == BridgeMode::External {
         bridge.ensure_node_running(&proxy).await?;
     }
+    // Fail-Closed 出口健康门禁：启动前确认 :18921 -> 账号出口 -> Google API TLS 握手畅通
+    preflight_active_ide_route(store, &acc, &proxy, router_port, "启动 Antigravity").await?;
     let exe = launch_desktop_with_proxy_args(SwitchTarget::Classic, router_port, &settings, extra_args)?;
     Ok(format!(
         "已按独立路由拉起 {} · 当前号 {} -> 127.0.0.1:{router_port} ({})",
         exe.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("Antigravity.exe"),
+            .unwrap_or("Antigravity"),
         acc.email,
         proxy.name
     ))
@@ -550,6 +593,8 @@ async fn takeover_running_ide_inner(
     if proxy.bridge_mode == BridgeMode::External {
         bridge.ensure_node_running(&proxy).await?;
     }
+    // Fail-Closed 出口健康门禁：务必在关闭用户当前正常 Antigravity 进程之前校验链路通畅
+    preflight_active_ide_route(store, &acc, &proxy, router_port, "托管重启 Antigravity").await?;
     let closed = tokio::task::spawn_blocking(|| close_desktop_processes(SwitchTarget::Classic, 15))
         .await
         .map_err(|e| anyhow!("托管重启任务异常: {e}"))??;
@@ -558,7 +603,7 @@ async fn takeover_running_ide_inner(
         "已托管重启 {}（关闭 {closed} 个未托管进程）· {} -> 127.0.0.1:{router_port} ({})",
         exe.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("Antigravity.exe"),
+            .unwrap_or("Antigravity"),
         acc.email,
         proxy.name
     ))
@@ -920,6 +965,7 @@ async fn spawn_control_server(
                                 Err(e) => {
                                     let msg = e.to_string();
                                     let _ = tx.send(BackendEvent::ToastErr(msg.clone())).await;
+                                    emit_state(&st, &b, &art, &tx).await;
                                     let payload = serde_json::json!({ "ok": false, "error": msg });
                                     json_http_response("400 Bad Request", &payload.to_string())
                                 }
@@ -937,6 +983,7 @@ async fn spawn_control_server(
                         Err(e) => {
                             let msg = e.to_string();
                             let _ = tx.send(BackendEvent::ToastErr(msg.clone())).await;
+                            emit_state(&st, &b, &art, &tx).await;
                             let payload = serde_json::json!({ "ok": false, "error": msg });
                             json_http_response("400 Bad Request", &payload.to_string())
                         }
@@ -1042,6 +1089,7 @@ async fn spawn_control_server(
                             let _ = tx
                                 .send(BackendEvent::SwitchCompleted(Err(msg.clone())))
                                 .await;
+                            emit_state(&st, &b, &art, &tx).await;
                             let payload = serde_json::json!({ "ok": false, "error": msg });
                             json_http_response("400 Bad Request", &payload.to_string())
                         }
@@ -1307,7 +1355,7 @@ fn spawn_auto_switch_monitor(
                         st.pending_target_proxy = Some(best.proxy_name.clone());
                         st.countdown_secs_remaining = Some(5);
                         st.last_message = Some(format!(
-                            "检测到 {} {}，5 秒后自动切换至 {} ({}) 并重启 IDE",
+                            "检测到 {} {}，5 秒后自动切换至 {} ({}) 并重启 Antigravity",
                             depleted_group, rem_desc, target_display, best.proxy_name
                         ));
                     }
@@ -1420,7 +1468,7 @@ fn spawn_auto_switch_monitor(
                             {
                                 let mut st = auto_rt.status.write().await;
                                 st.last_message = Some(format!(
-                                    "已自动接力切换至 {} ({}) 并按独立路由重启 IDE",
+                                    "已自动接力切换至 {} ({}) 并按独立路由重启 Antigravity",
                                     outcome.email, outcome.proxy_name
                                 ));
                             }
@@ -1706,7 +1754,7 @@ async fn run_backend_loop(
                             .collect();
                         if failed.is_empty() {
                             let _ = evt_tx
-                                .send(BackendEvent::ToastOk("全部已启用出口桥接与 IDE 动态路由已同步在线".into()))
+                                .send(BackendEvent::ToastOk("全部已启用出口桥接与 Antigravity 动态路由已同步在线".into()))
                                 .await;
                         } else {
                             let _ = evt_tx
