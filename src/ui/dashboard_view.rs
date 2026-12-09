@@ -1331,7 +1331,11 @@ fn render_quick_switch_or_onboarding(
                         lnk_ok,
                         "Antigravity 启动器",
                         if lnk_ok {
-                            "桌面与开始菜单已安装".into()
+                            if cfg!(target_os = "macos") {
+                                "桌面与应用程序已安装".into()
+                            } else {
+                                "桌面与开始菜单已安装".into()
+                            }
                         } else {
                             "建议安装防误点直连".into()
                         },

@@ -298,6 +298,15 @@ fn workspace_renders_dashboard_accounts_bridge_hub_and_nav_switches(cx: &mut Tes
             w.close_onboarding_modal(false, cx);
             assert!(w.onboarding_modal.is_none());
             cx.notify();
+
+            // Cockpit Tools 兼容批量导入弹窗打开、快捷路径填入与关闭渲染验证
+            w.tab = NavTab::Accounts;
+            w.open_import_modal(window, cx);
+            assert!(w.import_modal.is_some());
+            w.set_import_quick_path("~/.cockpit_tools/accounts", window, cx);
+            cx.notify();
+            w.import_modal = None;
+            cx.notify();
         });
     })
     .unwrap();

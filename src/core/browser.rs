@@ -21,6 +21,7 @@ const CAMOUFOX_LATEST_RELEASE_API: &str =
 const DEFAULT_FIREFOX_MAJOR: u32 = 135;
 const CAMOU_ENV_CHUNK_BYTES: usize = 2000;
 
+#[cfg(not(target_os = "macos"))]
 const WINDOWS_FONT_SUBSET: &[&str] = &[
     "Arial",
     "Calibri",
@@ -78,6 +79,64 @@ const WINDOWS_FONT_SUBSET: &[&str] = &[
     "Yu Gothic",
 ];
 
+#[cfg(target_os = "macos")]
+const MACOS_FONT_SUBSET: &[&str] = &[
+    "American Typewriter",
+    "Andale Mono",
+    "Apple Chancery",
+    "Apple Color Emoji",
+    "Arial",
+    "Arial Black",
+    "Avenir",
+    "Avenir Next",
+    "Baskerville",
+    "Big Caslon",
+    "Brush Script MT",
+    "Chalkboard SE",
+    "Cochin",
+    "Comic Sans MS",
+    "Copperplate",
+    "Courier",
+    "Courier New",
+    "Didot",
+    "Futura",
+    "Geneva",
+    "Georgia",
+    "Gill Sans",
+    "Helvetica",
+    "Helvetica Neue",
+    "Herculanum",
+    "Hiragino Sans",
+    "Hoefler Text",
+    "Impact",
+    "Lucida Grande",
+    "Marker Felt",
+    "Menlo",
+    "Monaco",
+    "Noteworthy",
+    "Optima",
+    "Palatino",
+    "Papyrus",
+    "Phosphate",
+    "PingFang HK",
+    "PingFang SC",
+    "PingFang TC",
+    "PT Mono",
+    "PT Sans",
+    "PT Serif",
+    "Savoye LET",
+    "SignPainter",
+    "Skia",
+    "Snell Roundhand",
+    "STHeiti",
+    "Tahoma",
+    "Times",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+    "Zapfino",
+];
+
 #[derive(Clone, Debug)]
 pub struct BrowserLaunchOutcome {
     pub profile_dir: PathBuf,
@@ -120,7 +179,12 @@ pub fn detect_camoufox(settings: &AppSettings, data_dir: &Path) -> CamoufoxStatu
     let mut candidates: Vec<PathBuf> = Vec::new();
     let configured = settings.camoufox_executable.trim();
     if !configured.is_empty() {
-        candidates.push(PathBuf::from(configured));
+        let cfg_path = PathBuf::from(configured);
+        if let Some(resolved) = crate::core::discovery::resolve_bundle_or_executable(&cfg_path) {
+            candidates.push(resolved);
+        } else {
+            candidates.push(cfg_path);
+        }
     }
 
     if let Some(local_data) = dirs::data_local_dir() {
@@ -131,6 +195,39 @@ pub fn detect_camoufox(settings: &AppSettings, data_dir: &Path) -> CamoufoxStatu
                 .join("Cache")
                 .join(camoufox_bin_name()),
         );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(
+            data_dir
+                .join("camoufox")
+                .join("Camoufox.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("camoufox"),
+        );
+        if let Some(cache_dir) = dirs::cache_dir() {
+            candidates.push(
+                cache_dir
+                    .join("camoufox")
+                    .join("Camoufox.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("camoufox"),
+            );
+        }
+        candidates.push(PathBuf::from(
+            "/Applications/Camoufox.app/Contents/MacOS/camoufox",
+        ));
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(
+                home.join("Applications")
+                    .join("Camoufox.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("camoufox"),
+            );
+        }
     }
     candidates.push(data_dir.join("camoufox").join(camoufox_bin_name()));
 
@@ -172,16 +269,32 @@ fn camoufox_bin_name() -> &'static str {
 }
 
 fn read_camoufox_version(exe: &Path) -> Option<String> {
-    let ver_path = exe.parent()?.join("version.json");
-    let raw = std::fs::read_to_string(ver_path).ok()?;
-    let parsed: CamoufoxVersionJson = serde_json::from_str(&raw).ok()?;
-    match (parsed.version, parsed.release) {
-        (Some(v), Some(r)) if !v.trim().is_empty() && !r.trim().is_empty() => {
-            Some(format!("{} ({})", v.trim(), r.trim()))
+    let parent = exe.parent()?;
+    let mut ver_candidates = vec![parent.join("version.json")];
+    if let Some(contents) = parent.parent() {
+        ver_candidates.push(contents.join("Resources").join("version.json"));
+        ver_candidates.push(contents.join("version.json"));
+        if let Some(app_dir) = contents.parent() {
+            ver_candidates.push(app_dir.join("version.json"));
+            if let Some(outer) = app_dir.parent() {
+                ver_candidates.push(outer.join("version.json"));
+            }
         }
-        (Some(v), _) if !v.trim().is_empty() => Some(v.trim().to_string()),
-        _ => None,
     }
+    for ver_path in ver_candidates {
+        if let Ok(raw) = std::fs::read_to_string(&ver_path)
+            && let Ok(parsed) = serde_json::from_str::<CamoufoxVersionJson>(&raw)
+        {
+            match (parsed.version, parsed.release) {
+                (Some(v), Some(r)) if !v.trim().is_empty() && !r.trim().is_empty() => {
+                    return Some(format!("{} ({})", v.trim(), r.trim()));
+                }
+                (Some(v), _) if !v.trim().is_empty() => return Some(v.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    crate::core::discovery::read_pe_file_version(exe).map(|(_, s)| s)
 }
 
 fn parse_firefox_major(version_str: Option<&str>) -> u32 {
@@ -322,8 +435,25 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
         Some(_) => format!("{locale},{lang};q=0.9"),
         None => locale.to_string(),
     };
-    let ua = format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{ff_major}.0) Gecko/20100101 Firefox/{ff_major}.0"
+    #[cfg(target_os = "macos")]
+    let (ua, app_version, oscpu, platform_nav, fonts_list) = (
+        format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:{ff_major}.0) Gecko/20100101 Firefox/{ff_major}.0"
+        ),
+        "5.0 (Macintosh)",
+        "Intel Mac OS X 10.15",
+        "MacIntel",
+        MACOS_FONT_SUBSET,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (ua, app_version, oscpu, platform_nav, fonts_list) = (
+        format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{ff_major}.0) Gecko/20100101 Firefox/{ff_major}.0"
+        ),
+        "5.0 (Windows)",
+        "Windows NT 10.0; Win64; x64",
+        "Win32",
+        WINDOWS_FONT_SUBSET,
     );
 
     let mut rng = rand::thread_rng();
@@ -336,9 +466,9 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
     cfg.insert("navigator.userAgent".into(), json!(ua));
     cfg.insert("navigator.appCodeName".into(), json!("Mozilla"));
     cfg.insert("navigator.appName".into(), json!("Netscape"));
-    cfg.insert("navigator.appVersion".into(), json!("5.0 (Windows)"));
-    cfg.insert("navigator.oscpu".into(), json!("Windows NT 10.0; Win64; x64"));
-    cfg.insert("navigator.platform".into(), json!("Win32"));
+    cfg.insert("navigator.appVersion".into(), json!(app_version));
+    cfg.insert("navigator.oscpu".into(), json!(oscpu));
+    cfg.insert("navigator.platform".into(), json!(platform_nav));
     cfg.insert("navigator.hardwareConcurrency".into(), json!(cores));
     cfg.insert("navigator.product".into(), json!("Gecko"));
     cfg.insert("navigator.maxTouchPoints".into(), json!(0));
@@ -362,7 +492,7 @@ pub fn generate_camoufox_fingerprint(country_code: Option<&str>, ff_major: u32) 
     cfg.insert("locale:all".into(), json!(locales.join(", ")));
     cfg.insert("timezone".into(), json!(timezone));
     cfg.insert("allowMainWorld".into(), json!(true));
-    cfg.insert("fonts".into(), json!(WINDOWS_FONT_SUBSET));
+    cfg.insert("fonts".into(), json!(fonts_list));
     cfg.insert("fonts:spacing_seed".into(), json!(spacing_seed));
 
     json!({
@@ -475,10 +605,17 @@ pub fn build_camou_config_chunks(saved_fp: &Value) -> Result<Vec<(String, String
 
 fn normalize_path_key(p: &Path) -> String {
     let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = abs.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-    s.trim_start_matches(r"\\?\")
-        .trim_end_matches('\\')
-        .to_string()
+    #[cfg(windows)]
+    {
+        let s = abs.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        s.trim_start_matches(r"\\?\")
+            .trim_end_matches('\\')
+            .to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        abs.to_string_lossy().trim_end_matches('/').to_string()
+    }
 }
 
 /// 供 UI 匹配运行中浏览器窗口的 Profile 路径归一化键。
@@ -609,7 +746,8 @@ pub fn launch_camoufox_profile(
     let status = detect_camoufox(settings, data_dir);
     let exe_str = status.executable.ok_or_else(|| {
         anyhow!(
-            "未检测到 Camoufox 内核（camoufox.exe）。请先在设置页指定路径，或安装 Camoufox 后重试"
+            "未检测到 Camoufox 内核（{}）。请先在设置页一键安装或指定路径后重试",
+            camoufox_bin_name()
         )
     })?;
     let exe_path = PathBuf::from(&exe_str);
@@ -887,6 +1025,7 @@ struct GithubReleaseAsset {
     size: Option<u64>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn select_windows_camoufox_asset(assets: &[GithubReleaseAsset]) -> Option<GithubReleaseAsset> {
     assets
         .iter()
@@ -903,6 +1042,46 @@ fn select_windows_camoufox_asset(assets: &[GithubReleaseAsset]) -> Option<Github
         .cloned()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn select_macos_camoufox_asset(
+    assets: &[GithubReleaseAsset],
+    arch: &str,
+) -> Option<GithubReleaseAsset> {
+    let want_arm = arch == "aarch64" || arch == "arm64";
+    assets
+        .iter()
+        .find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.ends_with(".zip")
+                && lower.contains("mac")
+                && if want_arm {
+                    lower.contains("arm64") || lower.contains("aarch64")
+                } else {
+                    lower.contains("x86_64") || lower.contains("x64")
+                }
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                lower.ends_with(".zip") && lower.contains("mac")
+            })
+        })
+        .cloned()
+}
+
+fn select_current_platform_camoufox_asset(
+    assets: &[GithubReleaseAsset],
+) -> Option<GithubReleaseAsset> {
+    #[cfg(target_os = "macos")]
+    {
+        select_macos_camoufox_asset(assets, std::env::consts::ARCH)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        select_windows_camoufox_asset(assets)
+    }
+}
+
 fn format_download_proxy_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -915,14 +1094,30 @@ fn format_download_proxy_url(raw: &str) -> Option<String> {
     }
 }
 
+fn resolve_installed_camoufox_exe_in_dir(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join(camoufox_bin_name());
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let app_bin = dir
+        .join("Camoufox.app")
+        .join("Contents")
+        .join("MacOS")
+        .join(camoufox_bin_name());
+    if app_bin.is_file() {
+        return Some(app_bin);
+    }
+    None
+}
+
 fn find_camoufox_root_in_dir(dir: &Path) -> Option<PathBuf> {
-    if dir.join(camoufox_bin_name()).is_file() {
+    if resolve_installed_camoufox_exe_in_dir(dir).is_some() {
         return Some(dir.to_path_buf());
     }
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() && p.join(camoufox_bin_name()).is_file() {
+        if p.is_dir() && resolve_installed_camoufox_exe_in_dir(&p).is_some() {
             return Some(p);
         }
     }
@@ -966,12 +1161,45 @@ fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn extract_zip_archive(_zip_path: &Path, _dest_dir: &Path) -> Result<()> {
-    bail!("当前仅支持 Windows 平台在线安装 Camoufox")
+#[cfg(target_os = "macos")]
+fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest_dir)?;
+
+    // 使用 macOS 原生 ditto 解包，确保 Camoufox.app 内部 Framework 符号链接与可执行位 100% 完整保留
+    let ditto_out = Command::new("/usr/bin/ditto")
+        .arg("-x")
+        .arg("-k")
+        .arg(zip_path)
+        .arg(dest_dir)
+        .output();
+    let ok = match ditto_out {
+        Ok(ref o) if o.status.success() => true,
+        _ => Command::new("/usr/bin/unzip")
+            .args(["-q", "-o"])
+            .arg(zip_path)
+            .arg("-d")
+            .arg(dest_dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false),
+    };
+    if !ok {
+        bail!("解压 Camoufox macOS ZIP 压缩包失败");
+    }
+    // 移除下载隔离扩展属性，防止首次拉起子进程被 Gatekeeper 静默阻断
+    let _ = Command::new("/usr/bin/xattr")
+        .arg("-cr")
+        .arg(dest_dir)
+        .output();
+    Ok(())
 }
 
-/// 纯 Rust 在线下载并安装官方最新版 Camoufox Windows 独立内核至 `<data_dir>/camoufox/`，零 Python/Node 依赖。
+#[cfg(not(any(windows, target_os = "macos")))]
+fn extract_zip_archive(_zip_path: &Path, _dest_dir: &Path) -> Result<()> {
+    bail!("当前平台暂不支持自动解压安装 Camoufox")
+}
+
+/// 纯 Rust 在线下载并安装官方最新版 Camoufox 独立内核（Windows / macOS arm64 & x86_64）至 `<data_dir>/camoufox/`，零 Python/Node 依赖。
 pub async fn install_camoufox_from_github<F>(
     data_dir: &Path,
     proxy_url_opt: Option<&str>,
@@ -980,8 +1208,9 @@ pub async fn install_camoufox_from_github<F>(
 where
     F: FnMut(CamoufoxInstallProgress),
 {
+    let ua = format!("agy-route/1.1 ({}; {})", std::env::consts::OS, std::env::consts::ARCH);
     let mut client_builder = reqwest::Client::builder()
-        .user_agent("agy-route/0.1 (Windows NT 10.0; Win64; x64)")
+        .user_agent(ua)
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600));
 
@@ -1012,8 +1241,13 @@ where
         .await
         .context("解析 Camoufox Release 元数据失败")?;
 
-    let asset = select_windows_camoufox_asset(&release.assets)
-        .ok_or_else(|| anyhow!("在 Camoufox 最新 Release 中未找到 Windows x86_64 ZIP 包"))?;
+    let asset = select_current_platform_camoufox_asset(&release.assets).ok_or_else(|| {
+        anyhow!(
+            "在 Camoufox 最新 Release 中未找到适配当前平台 ({}/{}) 的 ZIP 包",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
     let dl_url_lower = asset.browser_download_url.trim().to_ascii_lowercase();
     if !(dl_url_lower.starts_with("https://github.com/")
         || dl_url_lower.starts_with("https://objects.githubusercontent.com/")
@@ -1123,7 +1357,8 @@ where
     let _ = std::fs::remove_dir_all(&backup_dir);
     let _ = std::fs::remove_file(&part_zip);
 
-    let exe_path = target_dir.join(camoufox_bin_name());
+    let exe_path = resolve_installed_camoufox_exe_in_dir(&target_dir)
+        .unwrap_or_else(|| target_dir.join(camoufox_bin_name()));
     let detected_ver = read_camoufox_version(&exe_path).or(tag_ver);
 
     on_progress(CamoufoxInstallProgress {
@@ -1162,6 +1397,8 @@ mod tests {
         ];
         let picked = select_windows_camoufox_asset(&assets).unwrap();
         assert_eq!(picked.browser_download_url, "https://example.com/win.zip");
+        let picked_mac = select_macos_camoufox_asset(&assets, "aarch64").unwrap();
+        assert_eq!(picked_mac.browser_download_url, "https://example.com/mac.zip");
         assert_eq!(
             format_download_proxy_url("127.0.0.1:7897").as_deref(),
             Some("socks5h://127.0.0.1:7897")

@@ -254,6 +254,7 @@ pub struct OAuthModalState {
 
 pub struct ImportModalState {
     pub path_input: Entity<InputState>,
+    pub paste_input: Entity<InputState>,
     pub error: Option<String>,
 }
 
@@ -574,22 +575,38 @@ impl Workspace {
             }),
             agy_executable: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("自动探测 %LOCALAPPDATA%\\agy\\bin\\agy.exe")
+                    .placeholder(if cfg!(target_os = "macos") {
+                        "自动探测 ~/.local/bin/agy 或 /opt/homebrew/bin/agy"
+                    } else {
+                        "自动探测 %LOCALAPPDATA%\\agy\\bin\\agy.exe"
+                    })
                     .default_value(s.agy_executable.clone())
             }),
             antigravity_classic_executable: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("自动探测 %LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe")
+                    .placeholder(if cfg!(target_os = "macos") {
+                        "自动探测 /Applications/Antigravity.app"
+                    } else {
+                        "自动探测 %LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe"
+                    })
                     .default_value(s.antigravity_classic_executable.clone())
             }),
             antigravity_ide_executable: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("可选 Antigravity IDE 路径")
+                    .placeholder(if cfg!(target_os = "macos") {
+                        "可选 /Applications/Antigravity IDE.app"
+                    } else {
+                        "可选 Antigravity IDE 路径"
+                    })
                     .default_value(s.antigravity_ide_executable.clone())
             }),
             camoufox_executable: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("留空自动探测 %LOCALAPPDATA%\\camoufox\\...\\camoufox.exe")
+                    .placeholder(if cfg!(target_os = "macos") {
+                        "留空自动探测 ~/.agy-route/camoufox/Camoufox.app"
+                    } else {
+                        "留空自动探测 %LOCALAPPDATA%\\camoufox\\...\\camoufox.exe"
+                    })
                     .default_value(s.camoufox_executable.clone())
             }),
             browser_profiles_dir: cx.new(|cx| {
@@ -599,7 +616,11 @@ impl Workspace {
             }),
             default_workspace_dir: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("如 E:\\projects（启动 agy 终端的默认目录）")
+                    .placeholder(if cfg!(target_os = "macos") {
+                        "如 ~/Code（启动 agy 终端的默认目录）"
+                    } else {
+                        "如 E:\\projects（启动 agy 终端的默认目录）"
+                    })
                     .default_value(s.default_workspace_dir.clone())
             }),
             switch_cooldown_minutes: cx.new(|cx| {
@@ -686,7 +707,7 @@ impl Workspace {
                     }
                     for action in actions {
                         match action {
-                            TrayAction::ShowMainWindow => tray::show_window(window),
+                            TrayAction::ShowMainWindow => tray::show_window(window, cx),
                             TrayAction::LaunchIde => {
                                 ws.send_cmd(BackendCmd::LaunchIdeWithActiveRoute);
                             }
@@ -826,7 +847,7 @@ impl Workspace {
                 self.set_toast(ToastKind::Err, msg);
             }
             BackendEvent::ShowMainWindow => {
-                tray::show_window(window);
+                tray::show_window(window, cx);
             }
         }
         cx.notify();
@@ -1763,10 +1784,15 @@ impl Workspace {
     pub fn open_import_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(r"如 C:\Users\<user>\.antigravity_tools\accounts 或逐邮箱 JSON 目录")
+                .placeholder("如 ~/.cockpit_tools/accounts、导出的备份 JSON 或文本文件路径")
+        });
+        let paste_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("粘贴 Cockpit Tools 导出的 JSON（单平台/备份包）或 email----...----1//rt 文本")
         });
         self.import_modal = Some(ImportModalState {
             path_input,
+            paste_input,
             error: None,
         });
         cx.notify();

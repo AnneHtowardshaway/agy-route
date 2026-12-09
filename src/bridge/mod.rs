@@ -259,18 +259,65 @@ fn read_windows_system_proxy_local_port() -> Option<u16> {
     parse_windows_proxy_server_local_port(&raw)
 }
 
-#[cfg(not(windows))]
+/// 从 macOS `scutil --proxy` 输出文本中解析当前启用的本机回环代理端口（优先级：`SOCKS` > `HTTPS` > `HTTP`）。
+pub fn parse_macos_scutil_proxy_local_port(raw: &str) -> Option<u16> {
+    let mut map = std::collections::HashMap::new();
+    for line in raw.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            map.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    let check_proto = |en_key: &str, host_key: &str, port_key: &str| -> Option<u16> {
+        if map.get(en_key).map(String::as_str) != Some("1") {
+            return None;
+        }
+        let host = map
+            .get(host_key)?
+            .trim()
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
+        if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+            return None;
+        }
+        let port = map.get(port_key)?.parse::<u16>().ok()?;
+        if port > 0 && port != 18921 {
+            Some(port)
+        } else {
+            None
+        }
+    };
+    check_proto("SOCKSEnable", "SOCKSProxy", "SOCKSPort")
+        .or_else(|| check_proto("HTTPSEnable", "HTTPSProxy", "HTTPSPort"))
+        .or_else(|| check_proto("HTTPEnable", "HTTPProxy", "HTTPPort"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_windows_system_proxy_local_port() -> Option<u16> {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_macos_scutil_proxy_local_port(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_windows_system_proxy_local_port() -> Option<u16> {
     None
 }
 
-/// 并发探测 Windows 系统代理与常见本机代理客户端端口（Clash / FlClash / Clash Verge / Mihomo / v2rayN / NekoBox / Hiddify / Sing-box），零外网流量。
+/// 并发探测系统代理与常见本机代理客户端端口（Clash / Surge / Clash Verge / Mihomo / v2rayN / V2RayU / NekoBox / Hiddify / Sing-box），零外网流量。
 pub async fn detect_local_proxy_candidates() -> Vec<LocalProxyCandidate> {
     const COMMON_PORTS: &[(u16, &str)] = &[
-        (7890, "Clash / FlClash"),
+        (7890, "Clash / ClashX / FlClash"),
         (7897, "Clash Verge / Mihomo"),
+        (6152, "Surge HTTP"),
+        (6153, "Surge SOCKS5"),
         (10808, "v2rayN / Xray SOCKS5"),
         (10809, "v2rayN HTTP"),
+        (1087, "V2RayU / ShadowsocksX HTTP"),
         (2080, "NekoBox / sing-box"),
         (12334, "Hiddify"),
         (20170, "v2rayA / Sing-box"),
@@ -279,11 +326,16 @@ pub async fn detect_local_proxy_candidates() -> Vec<LocalProxyCandidate> {
 
     let mut targets: Vec<(u16, String)> = Vec::new();
     if let Some(sys_port) = read_windows_system_proxy_local_port() {
+        let sys_default_label = if cfg!(target_os = "macos") {
+            "macOS 系统代理"
+        } else {
+            "Windows 系统代理"
+        };
         let base_label = COMMON_PORTS
             .iter()
             .find(|(p, _)| *p == sys_port)
             .map(|(_, l)| format!("系统代理 · {l}"))
-            .unwrap_or_else(|| "Windows 系统代理".to_string());
+            .unwrap_or_else(|| sys_default_label.to_string());
         targets.push((sys_port, base_label));
     }
     for &(port, label) in COMMON_PORTS {
@@ -692,5 +744,36 @@ impl BridgeManager {
         }
         list.sort_by_key(|s| s.local_port);
         list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_macos_scutil_proxy_dictionary_preferring_socks_and_skipping_18921() {
+        let sample = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+  SOCKSProxy : 127.0.0.1
+}"#;
+        assert_eq!(parse_macos_scutil_proxy_local_port(sample), Some(7897));
+
+        let http_only = "HTTPEnable : 1\nHTTPProxy : localhost\nHTTPPort : 6152\n";
+        assert_eq!(parse_macos_scutil_proxy_local_port(http_only), Some(6152));
+
+        let self_router = "HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 18921\n";
+        assert_eq!(parse_macos_scutil_proxy_local_port(self_router), None);
     }
 }

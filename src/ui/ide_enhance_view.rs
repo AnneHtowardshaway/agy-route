@@ -334,7 +334,13 @@ pub fn render_ide(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(if ws.ide_shortcut_installed {
-                                            "桌面托管启动器 · 已安装"
+                                            if cfg!(target_os = "macos") {
+                                                "桌面 / 应用程序启动器 · 已安装"
+                                            } else {
+                                                "桌面托管启动器 · 已安装"
+                                            }
+                                        } else if cfg!(target_os = "macos") {
+                                            "桌面 / 应用程序启动器 · 未安装"
                                         } else {
                                             "桌面托管启动器 · 未安装"
                                         }),

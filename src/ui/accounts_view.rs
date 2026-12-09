@@ -109,6 +109,7 @@ pub fn render(
     let this_grid = this.clone();
     let this_table = this.clone();
     let this_import = this.clone();
+    let this_batch_import = this.clone();
     let this_relay_order = this.clone();
     let this_refresh_all = this.clone();
     let ordered_count = ws
@@ -309,6 +310,34 @@ pub fn render(
                             palette.text_secondary,
                         ))
                         .child("一键刷新"),
+                )
+                .child(
+                    h_flex()
+                        .id("btn-acc-batch-import")
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.card_solid_bg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.subtle_bg))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .on_click(move |_, window, cx| {
+                            let _ = this_batch_import.update(cx, |w, cx| {
+                                w.open_import_modal(window, cx);
+                            });
+                        })
+                        .child(lucide_icon(
+                            CatalogIcon::FolderInput,
+                            13.,
+                            palette.accent_indigo,
+                        ))
+                        .child("批量导入"),
                 )
                 .child(
                     h_flex()
