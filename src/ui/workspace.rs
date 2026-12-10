@@ -233,6 +233,60 @@ pub struct Toast {
     pub text: String,
     pub kind: ToastKind,
     pub created_at: Instant,
+    pub expires_at: Instant,
+    pub hovered: bool,
+    pub copied_at: Option<Instant>,
+    pub scroll_handle: ScrollHandle,
+}
+
+impl Toast {
+    /// 按提示类型与文本长度决定自动消失时间（报错长文本给予更充裕阅读窗口）。
+    pub fn ttl_for(kind: ToastKind, text: &str) -> Duration {
+        match kind {
+            ToastKind::Ok => Duration::from_secs(6),
+            ToastKind::Err => {
+                if text.chars().count() > 48 || text.contains('\n') {
+                    Duration::from_secs(18)
+                } else {
+                    Duration::from_secs(10)
+                }
+            }
+        }
+    }
+
+    pub fn new(kind: ToastKind, text: String) -> Self {
+        let now = Instant::now();
+        let ttl = Self::ttl_for(kind, &text);
+        Self {
+            text,
+            kind,
+            created_at: now,
+            expires_at: now + ttl,
+            hovered: false,
+            copied_at: None,
+            scroll_handle: ScrollHandle::new(),
+        }
+    }
+
+    /// 按当前可用最大宽度估算文案是否接近单行上限，接近/超过即启用确定展开宽度以可靠触发多行折行。
+    pub fn should_use_wide_box(display_text: &str, toast_max_w: f32, is_err: bool) -> bool {
+        if display_text.contains('\n') {
+            return true;
+        }
+        // 按 12px Medium 字体保守上界估算（ASCII ~7.8px，CJK/宽字符 ~13.5px），预留图标/边距/按钮占用宽度，
+        // 避免不同系统字体度量差异在 max_w 临界区造成单行溢出
+        let estimated_text_px: f32 = display_text
+            .chars()
+            .map(|c| if c.is_ascii() { 7.8 } else { 13.5 })
+            .sum();
+        let chrome_px = if is_err { 160.0 } else { 88.0 };
+        estimated_text_px + chrome_px >= toast_max_w
+    }
+
+    /// 鼠标悬停期间暂停自动过期，移开后按 `expires_at` 判断。
+    pub fn is_expired(&self, now: Instant) -> bool {
+        !self.hovered && now >= self.expires_at
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -690,8 +744,15 @@ impl Workspace {
                 ticks = ticks.wrapping_add(1);
                 let actions = tray::try_recv();
                 let res = this.update_in(cx, |ws, window, cx| {
-                    if let Some(ref t) = ws.toast {
-                        if t.created_at.elapsed() > Duration::from_secs(6) {
+                    let now = Instant::now();
+                    if let Some(ref mut t) = ws.toast {
+                        if let Some(copied_at) = t.copied_at
+                            && now.saturating_duration_since(copied_at) >= Duration::from_secs(2)
+                        {
+                            t.copied_at = None;
+                            cx.notify();
+                        }
+                        if t.is_expired(now) {
                             ws.toast = None;
                             cx.notify();
                         }
@@ -1110,11 +1171,7 @@ impl Workspace {
     }
 
     pub fn set_toast(&mut self, kind: ToastKind, text: impl Into<String>) {
-        self.toast = Some(Toast {
-            text: text.into(),
-            kind,
-            created_at: Instant::now(),
-        });
+        self.toast = Some(Toast::new(kind, text.into()));
     }
 
     pub fn send_cmd(&self, cmd: BackendCmd) {
@@ -1888,6 +1945,11 @@ impl Workspace {
             self.ide_switch_confirm = None;
             self.delete_proxy_confirm = None;
             self.delete_account_confirm = None;
+            cx.notify();
+            return true;
+        }
+        if self.toast.is_some() {
+            self.toast = None;
             cx.notify();
             return true;
         }
@@ -3028,8 +3090,23 @@ impl Render for Workspace {
             }
         };
 
-        let this_toast = this.clone();
+        let viewport_w = f32::from(window.viewport_size().width);
+        let toast_max_w = if viewport_w > 0.0 {
+            (viewport_w - 40.0).clamp(260.0, 620.0)
+        } else {
+            580.0
+        };
+        let this_toast_hover = this.clone();
+        let this_toast_close = this.clone();
+        let this_toast_bg_close = this.clone();
+        let this_toast_copy = this.clone();
         let toast_el = self.toast.as_ref().map(|t| {
+            let is_err = t.kind == ToastKind::Err;
+            let display_text = self.display_text_redacted(&t.text);
+            let is_wide = Toast::should_use_wide_box(&display_text, toast_max_w, is_err);
+            let is_copied = t
+                .copied_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
             let (bg, border, fg, icon) = match t.kind {
                 ToastKind::Ok => (
                     palette.primary_bg,
@@ -3044,41 +3121,171 @@ impl Render for Workspace {
                     CatalogIcon::CircleAlert,
                 ),
             };
-            h_flex()
+            let close_hover_bg = if is_err {
+                palette.err_tint
+            } else {
+                palette.primary_fg.opacity(0.14)
+            };
+            let copy_text = display_text.clone();
+
+            let mut container = h_flex()
                 .id("toast-banner")
                 .absolute()
                 .bottom(px(18.))
                 .right(px(20.))
-                .max_w(px(540.))
+                .max_w(px(toast_max_w))
+                .when(is_wide, |el| el.w(px(toast_max_w)))
+                .overflow_hidden()
                 .px(px(14.))
                 .py(px(10.))
-                .gap(px(8.))
-                .items_center()
+                .gap(px(10.))
+                .items_start()
                 .rounded_xl()
                 .bg(bg)
                 .border_1()
                 .border_color(border)
                 .shadow(palette.card_shadow(true))
-                .cursor_pointer()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
-                .on_click(move |_, _, cx| {
-                    let _ = this_toast.update(cx, |w, cx| {
+                .on_hover(move |hovered, _, cx| {
+                    let hovered = *hovered;
+                    let _ = this_toast_hover.update(cx, |w, _| {
+                        if let Some(ref mut toast) = w.toast {
+                            toast.hovered = hovered;
+                            if !hovered {
+                                let min_leave = Instant::now() + Duration::from_secs(3);
+                                if toast.expires_at < min_leave {
+                                    toast.expires_at = min_leave;
+                                }
+                            }
+                        }
+                    });
+                });
+
+            if !is_err {
+                container = container.cursor_pointer().on_click(move |_, _, cx| {
+                    let _ = this_toast_bg_close.update(cx, |w, cx| {
                         w.toast = None;
                         cx.notify();
                     });
-                })
-                .child(lucide_icon(icon, 15., fg))
+                });
+            }
+
+            let text_body = v_flex()
+                .id("toast-text-scroll")
+                .track_scroll(&t.scroll_handle)
+                .min_w_0()
+                .flex_shrink(1.0)
+                .when(is_wide, |el| el.flex_1())
+                .max_h(px(220.))
+                .overflow_y_scroll()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(12.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
-                        .child(self.display_text_redacted(&t.text)),
+                        .child(display_text),
+                );
+
+            let actions = h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(4.))
+                .when(is_err, |el| {
+                    el.child(
+                        h_flex()
+                            .id("toast-copy-btn")
+                            .px(px(6.))
+                            .py(px(2.5))
+                            .gap(px(3.5))
+                            .items_center()
+                            .rounded_md()
+                            .bg(if is_copied {
+                                palette.ok_tint
+                            } else {
+                                palette.err_tint
+                            })
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(if is_copied {
+                                    palette.ok_tint
+                                } else {
+                                    palette.status_err.opacity(0.16)
+                                })
+                            })
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if is_copied {
+                                palette.status_ok
+                            } else {
+                                palette.status_err
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                let _ = this_toast_copy.update(cx, |w, cx| {
+                                    if let Some(ref mut toast) = w.toast {
+                                        let now = Instant::now();
+                                        toast.copied_at = Some(now);
+                                        let extend_to = now + Duration::from_secs(5);
+                                        if toast.expires_at < extend_to {
+                                            toast.expires_at = extend_to;
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(lucide_icon(
+                                if is_copied {
+                                    CatalogIcon::Check
+                                } else {
+                                    CatalogIcon::Copy
+                                },
+                                11.,
+                                if is_copied {
+                                    palette.status_ok
+                                } else {
+                                    palette.status_err
+                                },
+                            ))
+                            .child(if is_copied { "已复制" } else { "复制" }),
+                    )
+                })
+                .child(
+                    div()
+                        .id("toast-close-btn")
+                        .p(px(3.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(close_hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = this_toast_close.update(cx, |w, cx| {
+                                w.toast = None;
+                                cx.notify();
+                            });
+                        })
+                        .child(lucide_icon(CatalogIcon::X, 12.5, fg.opacity(0.75))),
+                );
+
+            container
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(px(2.))
+                        .child(lucide_icon(icon, 15., fg)),
                 )
-                .child(lucide_icon(CatalogIcon::X, 12., fg.opacity(0.65)))
+                .child(text_body)
+                .child(actions)
         });
 
         div()

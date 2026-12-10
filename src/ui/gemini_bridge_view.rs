@@ -477,15 +477,27 @@ pub fn render(
         }
     }
 
-    // 最近隧道日志摘要（取末尾 10 行紧凑展示）
-    let tail_logs: String = if gb.recent_logs.is_empty() {
+    // 最近隧道日志摘要（取末尾 12 行，经统一脱敏处理）
+    let has_recent_logs = !gb.recent_logs.is_empty();
+    let tail_logs: String = if !has_recent_logs {
         "（隧道尚未启动，点击上方「启动隧道与 MCP 服务」即可自动分配免费 Cloudflare HTTPS /mcp 接入地址）"
             .to_string()
     } else {
         let len = gb.recent_logs.len();
-        let start = len.saturating_sub(10);
-        gb.recent_logs[start..].join("\n")
+        let start = len.saturating_sub(12);
+        ws.display_text_redacted(&gb.recent_logs[start..].join("\n"))
     };
+    let tunnel_last_error: Option<String> = if service_running {
+        None
+    } else {
+        gb.last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| ws.display_text_redacted(s))
+    };
+    let this_copy_err = this.clone();
+    let this_copy_logs = this.clone();
 
     v_flex()
         .id("gemini-bridge-page-scroll")
@@ -804,6 +816,115 @@ pub fn render(
                             )
                         }),
                 )
+                // 隧道启动失败完整报错提示栏（保留现场、完整折行、支持一键复制与针对性排查提示）
+                .when_some(tunnel_last_error, |el, err_text| {
+                    let lower = err_text.to_ascii_lowercase();
+                    let rate_limit_hint = if lower.contains("rate-limited")
+                        || lower.contains("http 429")
+                        || lower.contains("too many requests")
+                    {
+                        Some(
+                            "排查建议：Cloudflare 免费 Quick Tunnel 当前触发了请求限流（HTTP 429）。可稍候数分钟后重试、切换下方「Cloudflared 隧道经本机代理出站」更换出口 IP，或在设置中配置固定 Named Tunnel。",
+                        )
+                    } else {
+                        None
+                    };
+                    let copy_err = err_text.clone();
+                    el.child(
+                        v_flex()
+                            .id("gb-last-error-banner")
+                            .w_full()
+                            .min_w_0()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .gap(px(6.))
+                            .rounded_xl()
+                            .bg(palette.err_tint)
+                            .border_1()
+                            .border_color(palette.status_err.opacity(0.45))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(lucide_icon(
+                                                CatalogIcon::CircleAlert,
+                                                13.5,
+                                                palette.status_err,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(palette.status_err)
+                                                    .child("最近一次隧道启动失败"),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("gb-btn-copy-last-error")
+                                            .flex_shrink_0()
+                                            .px(px(7.))
+                                            .py(px(2.5))
+                                            .gap(px(4.))
+                                            .items_center()
+                                            .rounded_md()
+                                            .bg(palette.card_solid_bg)
+                                            .border_1()
+                                            .border_color(palette.status_err.opacity(0.35))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.subtle_bg))
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.status_err)
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_err.clone(),
+                                                ));
+                                                let _ = this_copy_err.update(cx, |w, cx| {
+                                                    w.set_toast(
+                                                        ToastKind::Ok,
+                                                        "已复制完整隧道报错信息",
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                CatalogIcon::Copy,
+                                                11.,
+                                                palette.status_err,
+                                            ))
+                                            .child("复制报错"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(px(11.5))
+                                    .line_height(px(17.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.status_err)
+                                    .child(err_text),
+                            )
+                            .when_some(rate_limit_hint, |inner, hint| {
+                                inner.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(px(11.))
+                                        .line_height(px(16.5))
+                                        .text_color(palette.text_secondary)
+                                        .child(hint),
+                                )
+                            }),
+                    )
+                })
                 // 网页配对码快捷审批输入行 + 开关选项
                 .child(
                     h_flex()
@@ -915,18 +1036,73 @@ pub fn render(
                                 ),
                         ),
                 )
-                // 紧凑实时日志框
+                // 紧凑实时日志框（支持纵向滚动与一键脱敏复制）
                 .child(
-                    div()
+                    v_flex()
                         .w_full()
+                        .min_w_0()
                         .p(px(10.))
+                        .gap(px(6.))
                         .rounded_xl()
                         .bg(palette.muted_surface_bg)
                         .border_1()
                         .border_color(palette.border)
-                        .text_size(px(11.))
-                        .text_color(palette.text_muted)
-                        .child(tail_logs),
+                        .when(has_recent_logs, |el| {
+                            let copy_logs = tail_logs.clone();
+                            el.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_faint)
+                                            .child("最近隧道日志"),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("gb-btn-copy-tail-logs")
+                                            .px(px(6.5))
+                                            .py(px(2.))
+                                            .gap(px(4.))
+                                            .items_center()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.subtle_bg))
+                                            .text_size(px(10.5))
+                                            .text_color(palette.text_muted)
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_logs.clone(),
+                                                ));
+                                                let _ = this_copy_logs.update(cx, |w, cx| {
+                                                    w.set_toast(ToastKind::Ok, "已复制隧道日志");
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                CatalogIcon::Copy,
+                                                11.,
+                                                palette.text_muted,
+                                            ))
+                                            .child("复制日志"),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("gb-tail-logs-scroll")
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px(180.))
+                                .overflow_y_scroll()
+                                .text_size(px(11.))
+                                .line_height(px(16.5))
+                                .text_color(palette.text_muted)
+                                .child(tail_logs),
+                        ),
                 ),
         )
         // 卡片 3：单号同出口隔离 Camoufox 启动台

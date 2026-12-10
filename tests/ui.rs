@@ -12,7 +12,8 @@ use agy_route::daemon::FullStateSnapshot;
 use agy_route::ui::theme;
 use agy_route::ui::workspace::{
     AccountFilterMenu, AccountModelFilter, AccountStatusFilter, AccountTierFilter,
-    AccountViewMode, AccountsSubTab, EventsViewTab, NavTab, SettingsSection, Workspace,
+    AccountViewMode, AccountsSubTab, EventsViewTab, NavTab, SettingsSection, Toast, ToastKind,
+    Workspace,
 };
 
 #[gpui_kit::test]
@@ -552,4 +553,199 @@ fn privacy_mask_renders_each_tab_and_modal_without_panic(cx: &mut TestAppContext
     })
     .unwrap();
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn toast_long_error_wraps_redacts_and_gemini_bridge_banner_renders(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    // 1. 验证 Toast 自动消失时长分级与悬停暂停逻辑
+    assert_eq!(Toast::ttl_for(ToastKind::Ok, "已复制"), Duration::from_secs(6));
+    assert_eq!(
+        Toast::ttl_for(ToastKind::Err, "节点不存在"),
+        Duration::from_secs(10)
+    );
+    let long_err = "Gemini Bridge 隧道启动失败: gemini-bridge: Cloudflare rate-limited Quick Tunnel requests (HTTP 429). Please wait a few minutes and retry, or configure a Named Tunnel for user@example.com.";
+    assert_eq!(
+        Toast::ttl_for(ToastKind::Err, long_err),
+        Duration::from_secs(18)
+    );
+    assert!(Toast::should_use_wide_box(long_err, 620.0, true));
+    assert!(!Toast::should_use_wide_box("已复制", 620.0, false));
+    assert!(Toast::should_use_wide_box("第一行\n第二行", 620.0, false));
+
+    let mut hovered_toast = Toast::new(ToastKind::Err, long_err.to_string());
+    let past = Instant::now() - Duration::from_secs(1);
+    hovered_toast.expires_at = past;
+    hovered_toast.hovered = true;
+    assert!(!hovered_toast.is_expired(Instant::now()));
+    hovered_toast.hovered = false;
+    assert!(hovered_toast.is_expired(Instant::now()));
+
+    // 2. 在真实 Headless GPUI 窗口渲染长报错 Toast、多行报错、遮蔽态与 Web 桥接页错误横幅
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(false, cx);
+    });
+
+    let win = cx.add_window(|window, cx| {
+        let ws = cx.new(|cx| Workspace::new(None, window, cx));
+        Root::new(ws, window, cx)
+    });
+
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            // 渲染截图同款 Cloudflare 429 超长错误提示
+            w.set_toast(ToastKind::Err, long_err);
+            w.tab = NavTab::GeminiBridge;
+            w.gemini_bridge.service_running = false;
+            w.gemini_bridge.last_error = Some(
+                "gemini-bridge: Cloudflare rate-limited Quick Tunnel requests (HTTP 429). Retry later or use Named Tunnel.".into(),
+            );
+            w.gemini_bridge.recent_logs = vec![
+                "[agy-route] 正在启动 Gemini Bridge 隧道 (127.0.0.1:47645, 审批等待 30s)...".into(),
+                "gemini-bridge: Cloudflare rate-limited Quick Tunnel requests (HTTP 429). Retry later or use Named Tunnel.".into(),
+            ];
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 像素级实证 1：长报错 Toast 必须在容器内真实折成多行且无横向溢出
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        let (bounds, max_off) = ws.read_with(cx, |w, _| {
+            let t = w.toast.as_ref().expect("long err toast");
+            (t.scroll_handle.bounds(), t.scroll_handle.max_offset())
+        });
+        let w_px = f32::from(bounds.size.width);
+        let h_px = f32::from(bounds.size.height);
+        let max_x = f32::from(max_off.x);
+        assert!(
+            w_px > 120.0 && w_px <= 540.0,
+            "长报错文本区宽度应在约束范围内，实测 {w_px}"
+        );
+        assert!(
+            h_px >= 36.0 && h_px <= 220.0,
+            "长报错应自动折成至少 2 行且未塌缩，实测高度 {h_px}"
+        );
+        assert!(
+            max_x <= 1.0,
+            "长报错不得横向溢出，实测 max_offset.x = {max_x}"
+        );
+    })
+    .unwrap();
+
+    // 像素级实证 2：含超长无空格 URL 的报错（防长单词顶破右边界）
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.set_toast(
+                ToastKind::Err,
+                "请求失败: https://extremely-long-quick-tunnel-subdomain-1234567890-abcdefghijk-lmnopqrstuv.trycloudflare.com/api/v1/very/long/endpoint/without/any/spaces/at/all?token=redacted&retry=429",
+            );
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        let (bounds, max_off) = ws.read_with(cx, |w, _| {
+            let t = w.toast.as_ref().expect("url err toast");
+            (t.scroll_handle.bounds(), t.scroll_handle.max_offset())
+        });
+        let h_px = f32::from(bounds.size.height);
+        let max_x = f32::from(max_off.x);
+        assert!(
+            h_px >= 36.0,
+            "超长无空格 URL 也应多行折行展示，实测高度 {h_px}"
+        );
+        assert!(
+            max_x <= 1.0,
+            "超长无空格 URL 不得横向溢出，实测 max_offset.x = {max_x}"
+        );
+    })
+    .unwrap();
+
+    // 开启隐私遮蔽 + 渲染 14 行超长多行报错与已复制态，验证脱敏、高度封顶 220px 且可纵向滚动
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.settings.privacy_mask_accounts = true;
+            assert!(!w.display_text_redacted(long_err).contains("user@example.com"));
+            let multiline_err = (1..=14)
+                .map(|i| format!("第 {i} 行详细错误堆栈: https://very-long-quick-tunnel-host-{i}.trycloudflare.com/mcp"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            w.set_toast(ToastKind::Err, multiline_err);
+            if let Some(ref mut t) = w.toast {
+                t.copied_at = Some(Instant::now());
+            }
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        let (bounds, max_off) = ws.read_with(cx, |w, _| {
+            let t = w.toast.as_ref().expect("multiline err toast");
+            (t.scroll_handle.bounds(), t.scroll_handle.max_offset())
+        });
+        let h_px = f32::from(bounds.size.height);
+        let max_y = f32::from(max_off.y);
+        assert!(
+            h_px >= 200.0 && h_px <= 221.0,
+            "14 行超长报错应封顶在 max_h=220px 内，实测 {h_px}"
+        );
+        assert!(
+            max_y > 20.0,
+            "14 行超长报错应支持纵向滚动查看全部内容，实测 max_offset.y = {max_y}"
+        );
+    })
+    .unwrap();
+
+    // 验证 Esc (dismiss_top_overlay) 先关弹窗、再关 Toast，并实测紧凑成功提示不会塌缩
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        ws.update(cx, |w, cx| {
+            w.open_onboarding_modal(cx);
+            assert!(w.dismiss_top_overlay(cx));
+            assert!(w.onboarding_modal.is_none());
+            assert!(w.toast.is_some());
+            assert!(w.dismiss_top_overlay(cx));
+            assert!(w.toast.is_none());
+            assert!(!w.dismiss_top_overlay(cx));
+
+            // 紧凑成功提示渲染验证
+            w.set_toast(ToastKind::Ok, "已复制");
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |root, _window, cx| {
+        let ws = root.view().clone().downcast::<Workspace>().unwrap();
+        let (bounds, _max_off) = ws.read_with(cx, |w, _| {
+            let t = w.toast.as_ref().expect("short ok toast");
+            (t.scroll_handle.bounds(), t.scroll_handle.max_offset())
+        });
+        let w_px = f32::from(bounds.size.width);
+        let h_px = f32::from(bounds.size.height);
+        assert!(
+            w_px >= 20.0 && w_px <= 220.0,
+            "短成功提示应保持紧凑宽度，实测 {w_px}"
+        );
+        assert!(
+            h_px >= 16.0 && h_px <= 36.0,
+            "短成功提示应保持单行正常高度不塌缩，实测 {h_px}"
+        );
+    })
+    .unwrap();
 }

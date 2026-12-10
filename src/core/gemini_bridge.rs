@@ -1155,7 +1155,7 @@ impl GeminiBridgeSupervisor {
             });
         }
 
-        if let Some(err) = stderr {
+        let mut stderr_task = stderr.map(|err| {
             let inner_clone = self.inner.clone();
             let tok_clone = named_token;
             tokio::spawn(async move {
@@ -1174,17 +1174,36 @@ impl GeminiBridgeSupervisor {
                     }
                     Self::push_log(&mut g, clean);
                 }
-            });
-        }
+            })
+        });
 
         // 等待最多 25 秒让 cloudflared 拿到公网 HTTPS URL 并完成本地 uvicorn 监听
         let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         loop {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let mut g = self.inner.lock().await;
-            if let Some(ref mut ch) = g.child
-                && let Ok(Some(status)) = ch.try_wait()
-            {
+            let exited_status = {
+                let mut g = self.inner.lock().await;
+                if let Some(ref mut ch) = g.child
+                    && let Ok(Some(status)) = ch.try_wait()
+                {
+                    Some(status)
+                } else if let Some(mcp) = g
+                    .public_origin
+                    .as_ref()
+                    .map(|origin| format!("{origin}/mcp"))
+                {
+                    g.last_error = None;
+                    return Ok(format!("Gemini Bridge 隧道已就绪: {mcp}"));
+                } else {
+                    None
+                }
+            };
+            if let Some(status) = exited_status {
+                // 等待 stderr 读取协程把最后一行完整报错写入缓冲，防止子进程极速退出时漏截尾行
+                if let Some(handle) = stderr_task.take() {
+                    let _ = tokio::time::timeout(Duration::from_millis(250), handle).await;
+                }
+                let mut g = self.inner.lock().await;
                 let err_tail = g
                     .last_error
                     .clone()
@@ -1195,10 +1214,6 @@ impl GeminiBridgeSupervisor {
                 g.public_origin = None;
                 g.last_error = Some(err_tail.clone());
                 bail!("Gemini Bridge 隧道启动失败: {err_tail}");
-            }
-            if let Some(ref origin) = g.public_origin {
-                let mcp = format!("{origin}/mcp");
-                return Ok(format!("Gemini Bridge 隧道已就绪: {mcp}"));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Ok(format!(

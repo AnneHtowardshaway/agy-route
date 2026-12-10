@@ -1,0 +1,169 @@
+# 项目目录树中文备注（由 tsv-explorer-hover 读取，格式：<相对路径>\t<简明中文备注>）
+
+# === 根目录配置与项目文档 ===
+.gitignore	Git 忽略规则（排除产物、数据库与日志）
+.show-comment.tree.tsv	项目目录树中文行内备注索引
+AGENTS.md	AI 协作与 Git 双远端推送红线规范
+Cargo.toml	Rust 包清单、依赖锁定与双二进制入口
+Cargo.lock	Cargo 依赖精确版本锁定文件
+build.rs	Windows 图标与可执行文件元数据编译脚本
+LICENSE	项目 MIT 开源许可证
+README.md	中文项目总览、功能说明与安装指南
+README_EN.md	英文项目总览、功能说明与安装指南
+THIRD_PARTY_NOTICES.md	第三方开源组件许可与归属声明
+
+# === GitHub CI 与自动发布工作流（.github） ===
+.github	GitHub 仓库自动化配置目录
+.github/workflows	GitHub Actions CI 与发布工作流
+.github/workflows/ci.yml	Windows 与 macOS 双端自动测试 CI
+.github/workflows/release-macos.yml	macOS DMG 与便携包自动发布流水线
+.github/workflows/release-windows.yml	Windows 安装包与便携包自动发布流水线
+
+# === 核心源码入口（src） ===
+src	Rust 核心源码目录（桌面端、代理桥与 CLI）
+src/main.rs	GPUI 桌面主程序入口与窗口/托盘启动
+src/lib.rs	库根模块导出（bridge/cli/core/daemon/ui）
+src/cli.rs	CLI 命令解析、agyr 隔离启动与守护通信
+src/cli_style.rs	零依赖终端 ANSI 样式与宽字符表格渲染
+src/bin	独立命令行二进制入口目录
+src/bin/agy-route-cli.rs	agy-route-cli 独立终端工具主入口
+
+# === 本地代理桥与智能分流引擎（src/bridge） ===
+src/bridge	本地单号代理桥与三路智能分流引擎
+src/bridge/mod.rs	代理桥生命周期管理、端口探活与跳板检测
+src/bridge/listener.rs	HTTP/SOCKS5 监听器与 :18921 路由转发
+src/bridge/split.rs	:18921 三路智能分流域名规则匹配引擎
+src/bridge/upstream.rs	上游代理拨号、前置跳板级联与直连封装
+src/bridge/probe.rs	四步测速、送中检测与无凭据 TLS 预检
+
+# === 业务核心模块（src/core） ===
+src/core	账号、加密存储、切号、MCP 与增强核心层
+src/core/mod.rs	core 核心子模块统一导出
+src/core/models.rs	账号、代理节点、设置与快照数据结构定义
+src/core/storage.rs	SQLite 持久化、本机凭据加密与控制令牌
+src/core/oauth.rs	Google OAuth 登录流、PKCE 与用户信息拉取
+src/core/quota.rs	配额刷新、验封探针与 403 封禁原因分类
+src/core/switcher.rs	桌面端切号流程、出口预检与凭据注入协调
+src/core/autoswitch.rs	低余量候选排序、活跃度探测与自动接力
+src/core/importer.rs	多平台账号、Cockpit 备份与代理批量导入
+src/core/privacy.rs	账号一键隐私遮蔽纯展示层脱敏引擎
+src/core/keyring_win.rs	跨平台系统凭据库读写（DPAPI/Keychain）
+src/core/vscdb.rs	客户端 state.vscdb 凭据与状态注入
+src/core/fingerprint.rs	设备指纹、machineid 与用户态目录清理
+src/core/process.rs	客户端进程托管启停、代理环境变量与清理
+src/core/discovery.rs	Antigravity 双客户端探测与原生文件选择器
+src/core/autostart.rs	Windows/macOS 跨平台开机自启动管理
+src/core/browser.rs	Camoufox 单号隔离浏览器与固定指纹管理
+src/core/gemini_bridge.rs	Gemini Bridge 托管、隧道与 Native 消息桥
+src/core/cdp_client.rs	纯 Rust RFC 6455 本地 CDP WebSocket 客户端
+src/core/ide_ui.rs	纯 Rust 长驻 CDP 前端注入与兼容校验宿主
+src/core/powertools_bundle.rs	编译期内嵌原生前端脚本包与默认设置装配
+src/core/session_telemetry.rs	本地会话库与 transcript 实时遥测只读解析
+src/core/cli_shims.rs	agyr 终端短别名快捷启动脚本自动同步
+src/core/cli_statusline.rs	agy CLI 原生实时双行 statusLine 遥测引擎
+src/core/mcp_server.rs	零依赖 stdio MCP Server（6 大并发工具）
+src/core/mcp_runner.rs	MCP 多账号隔离 agy CLI 并发执行引擎
+src/core/mcp_config.rs	Antigravity/Claude/Codex MCP 一键写入
+
+# === 后台守护与控制面（src/daemon） ===
+src/daemon	后台守护服务、定时任务与控制面目录
+src/daemon/mod.rs	后台守护总控、回环 HTTP API 与子进程监管
+
+# === GPUI 桌面视图与组件（src/ui） ===
+src/ui	GPUI 原生桌面界面视图、主题与组件目录
+src/ui/mod.rs	ui 界面子模块统一导出
+src/ui/workspace.rs	主窗口顶栏外壳、路由状态与快捷键调度
+src/ui/dashboard_view.rs	「总览」页：KPI 指标、启动器与三卡接力链
+src/ui/accounts_view.rs	「账号」页：多号列表、CPA 额度与一键操作
+src/ui/proxies_view.rs	「代理桥」页：节点池、测速与拥挤度治理
+src/ui/routing_view.rs	「出站路由」页：三路分流规则与命中测试
+src/ui/mcp_view.rs	「MCP」页：并发护栏、白名单与一键接入
+src/ui/gemini_bridge_view.rs	「Web 桥接」页：隔离工作台与受控目录管理
+src/ui/ide_enhance_view.rs	「前端注入」页：CDP 增强、接力与双宿主配置
+src/ui/events_settings_view.rs	「日志」与「设置」页：审计追踪与系统配置
+src/ui/modals.rs	全应用弹窗（向导、添加账号、导入、代理等）
+src/ui/widgets.rs	复用 UI 控件（徽标、开关、头像脱敏等）
+src/ui/palette.rs	亮/暗双色板与白色毛玻璃 Design Tokens
+src/ui/theme.rs	毛玻璃主题装载与昼夜模式切换逻辑
+src/ui/assets.rs	内置 SVG 图标与品牌资源加载器
+src/ui/tray.rs	Windows 系统托盘与 macOS 菜单栏常驻控制
+
+# === 静态资源与内嵌原生前端增强（assets） ===
+assets	应用图标、主题配色与内嵌前端增强资源
+assets/theme-light.json	默认白色毛玻璃浅色主题 JSON 配置
+assets/icons	多平台应用图标与菜单栏托盘图标目录
+assets/icons/app.icns	macOS .app 应用包原生矢量图标
+assets/icons/app.ico	Windows 可执行文件与安装器图标
+assets/icons/brand-logo-128.png	128px 品牌徽标 PNG 资源
+assets/icons/tray-64.rgba	64px 托盘/菜单栏原始 RGBA 位图
+assets/native_ui	内嵌原生前端增强脚本（基于 agy-powertools）
+assets/native_ui/LICENSE	agy-powertools MIT 开源合规许可声明
+assets/native_ui/account-helpers.mjs	内嵌前端当前账号与权限能力解析助手
+assets/native_ui/cache.mjs	内嵌前端本地请求缓存观测窗口工具
+assets/native_ui/calendar-vendor.js	内嵌用量统计日历组件依赖打包脚本
+assets/native_ui/dashboard.mjs	内嵌前端模型标识解析与仪表盘逻辑
+assets/native_ui/native-bindings.js	宿主工作台内部 React/状态绑定探测脚本
+assets/native_ui/native-client.js	内嵌前端客户端钩子与消息桥接逻辑
+assets/native_ui/native-fonts.js	跨平台中文字体别名映射配置
+assets/native_ui/native-i18n.js	Antigravity 界面简体中文汉化词条表
+assets/native_ui/native-panels.js	宿主内嵌额度环与统计面板 UI 组件
+assets/native_ui/native-ui.js	CDP 注入入口：初始化内嵌面板与生命周期
+assets/native_ui/zh-tw.mjs	简体到繁体中文（zh-TW）界面转换词典
+
+# === 自动化测试（tests） ===
+tests	Rust 集成测试与 Headless UI 测试目录
+tests/bridge_e2e.rs	真实 TCP 单号代理桥与分流端到端测试
+tests/ui.rs	Headless GPUI 界面渲染与交互自动化测试
+
+# === 跨平台打包与安装器（scripts / installer） ===
+scripts	本地构建与发布打包脚本目录
+scripts/package-macos.sh	macOS .app/.dmg/便携包一键打包与签名脚本
+installer	Windows 安装程序打包配置目录
+installer/agy-route.iss	Windows x64 免 UAC Inno Setup 6 安装脚本
+
+# === 使用手册、审计清单与截图（docs） ===
+docs	项目使用手册、审计清单、截图与研发计划
+docs/bug-checklist.md	全仓 P0–P3 级 BUG 与风控安全实证审计清单
+docs/web-bridge-manual.md	手册 06：Web 桥接（Gemini-Bridge+Camoufox）
+docs/manuals	全功能分模块中文使用手册体系（01–09）
+docs/manuals/README.md	使用手册总目录、架构全景图与阅读导航
+docs/manuals/01-onboarding-and-dashboard.md	手册 01：初始化向导、启动器与总览接力
+docs/manuals/02-accounts-quota-and-privacy.md	手册 02：账号管理、导入、额度与隐私遮蔽
+docs/manuals/03-proxy-bridge-pool.md	手册 03：单号代理桥接池与拥挤度治理
+docs/manuals/04-smart-split-routing.md	手册 04：:18921 三路智能分流路由配置
+docs/manuals/05-concurrent-mcp-server.md	手册 05：多号并发 MCP Server 接入与护栏
+docs/manuals/07-ide-cdp-enhancement.md	手册 07：纯 Rust CDP 前端增强与自动接力
+docs/manuals/08-cli-agyr-and-statusline.md	手册 08：CLI、agyr 隔离启动与 statusLine
+docs/manuals/09-logs-settings-and-baseline-recovery.md	手册 09：审计日志、系统设置与原机基线回滚
+docs/screenshots	README 展示用界面功能截图目录
+docs/screenshots/01-account-verify.png	截图：需验证状态一键拉起过验证
+docs/screenshots/02-account-appeal.png	截图：TOS 封禁拦截与一键去申诉
+docs/screenshots/03-camoufox-appeal.png	截图：Camoufox 同出口隔离申诉页
+docs/screenshots/04-dashboard.png	截图：agy-route 总览与接力主界面
+docs/screenshots/05-accounts.png	截图：账号管理与 CPA 额度明细面板
+docs/screenshots/06-proxies.png	截图：代理桥接池与多号拥挤度管理
+docs/screenshots/07-routing.png	截图：:18921 三路智能分流路由规则
+docs/screenshots/08-mcp.png	截图：MCP 额度保护止损与白名单配置
+
+# === 本地 AI 工程计划与复盘（docs/plans，不入库） ===
+docs/plans	本地 AI 工程实施计划与复盘目录（不提交）
+docs/plans/gemini	按需自增编号的 Plan 001–003 归档目录
+docs/plans/gemini/001-fix-antigravity-naming-and-takeover-preflight	Plan 001：修正客户端命名与接管前出口预检
+docs/plans/gemini/001-fix-antigravity-naming-and-takeover-preflight/implementation_plan.md	Plan 001 实施计划
+docs/plans/gemini/001-fix-antigravity-naming-and-takeover-preflight/walkthrough.md	Plan 001 交付复盘
+docs/plans/gemini/001-fix-antigravity-naming-and-takeover-preflight/001-fix-antigravity-naming-and-takeover-preflight-implementation_plan.md	Plan 001 实施计划（编号版）
+docs/plans/gemini/001-fix-antigravity-naming-and-takeover-preflight/001-fix-antigravity-naming-and-takeover-preflight-walkthrough.md	Plan 001 交付复盘（编号版）
+docs/plans/gemini/002-gemini-bridge-camoufox-isolation	Plan 002：Gemini-Bridge 与 Camoufox 集成
+docs/plans/gemini/002-gemini-bridge-camoufox-isolation/implementation_plan.md	Plan 002 实施计划
+docs/plans/gemini/002-gemini-bridge-camoufox-isolation/walkthrough.md	Plan 002 交付复盘
+docs/plans/gemini/002-gemini-bridge-camoufox-isolation/002-gemini-bridge-camoufox-isolation-implementation_plan.md	Plan 002 实施计划（编号版）
+docs/plans/gemini/002-gemini-bridge-camoufox-isolation/002-gemini-bridge-camoufox-isolation-walkthrough.md	Plan 002 交付复盘（编号版）
+docs/plans/gemini/003-account-one-click-masking	Plan 003：账号一键隐私遮蔽（脱敏模式）
+docs/plans/gemini/003-account-one-click-masking/implementation_plan.md	Plan 003 实施计划
+docs/plans/gemini/003-account-one-click-masking/walkthrough.md	Plan 003 交付复盘
+docs/plans/gemini/003-account-one-click-masking/003-account-one-click-masking-implementation_plan.md	Plan 003 实施计划（编号版）
+docs/plans/gemini/003-account-one-click-masking/003-account-one-click-masking-walkthrough.md	Plan 003 交付复盘（编号版）
+
+# === 本地构建与发行输出目录（Git 忽略） ===
+target	Rust Cargo 本地编译产物目录（Git 忽略）
+dist	本地打包发行产物目录（.app/.dmg，Git 忽略）

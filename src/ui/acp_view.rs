@@ -1018,29 +1018,36 @@ pub fn render(
                     el.child(
                         h_flex()
                             .w_full()
-                            .items_center()
+                            .items_start()
                             .gap(px(8.))
                             .px(px(11.))
                             .py(px(8.))
                             .rounded_xl()
                             .bg(if ok { palette.ok_tint } else { palette.err_tint })
-                            .child(lucide_icon(
-                                if ok {
-                                    CatalogIcon::CircleCheck
-                                } else {
-                                    CatalogIcon::CircleAlert
-                                },
-                                13.5,
-                                if ok {
-                                    palette.status_ok
-                                } else {
-                                    palette.status_err
-                                },
-                            ))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .pt(px(1.5))
+                                    .child(lucide_icon(
+                                        if ok {
+                                            CatalogIcon::CircleCheck
+                                        } else {
+                                            CatalogIcon::CircleAlert
+                                        },
+                                        13.5,
+                                        if ok {
+                                            palette.status_ok
+                                        } else {
+                                            palette.status_err
+                                        },
+                                    )),
+                            )
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_size(px(11.5))
+                                    .line_height(px(17.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if ok {
                                         palette.status_ok

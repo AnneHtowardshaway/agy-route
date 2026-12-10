@@ -1791,12 +1791,15 @@ pub fn render_oauth_modal(
             .when_some(m.error.clone(), |el, err| {
                 el.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .p(px(10.))
                         .rounded_xl()
                         .bg(palette.err_tint)
                         .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(palette.status_err)
-                        .child(err),
+                        .child(ws.display_text_redacted(&err)),
                 )
             })
             .when(is_rt_mode, |el| {
@@ -2289,9 +2292,12 @@ pub fn render_import_modal(
             .when_some(m.error.clone(), |el, err| {
                 el.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(palette.status_err)
-                        .child(err),
+                        .child(ws.display_text_redacted(&err)),
                 )
             }),
         move |_, cx| {
@@ -2562,9 +2568,12 @@ pub fn render_proxy_modal(
             .when_some(m.error.clone(), |el, err| {
                 el.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(palette.status_err)
-                        .child(err),
+                        .child(ws.display_text_redacted(&err)),
                 )
             })
             .child(

@@ -1213,6 +1213,8 @@ fn render_bridge_card(
         .when(!p.notes.is_empty(), |el| {
             el.child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap(px(5.))
                     .px(px(8.))
@@ -1223,17 +1225,23 @@ fn render_bridge_card(
                     } else {
                         palette.subtle_bg
                     })
-                    .child(lucide_icon(
-                        CatalogIcon::CircleAlert,
-                        11.,
-                        if hk_bad || !p.enabled {
-                            palette.status_err
-                        } else {
-                            palette.text_muted
-                        },
-                    ))
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .child(lucide_icon(
+                                CatalogIcon::CircleAlert,
+                                11.,
+                                if hk_bad || !p.enabled {
+                                    palette.status_err
+                                } else {
+                                    palette.text_muted
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(10.5))
                             .text_color(if hk_bad || !p.enabled {
                                 palette.status_err
