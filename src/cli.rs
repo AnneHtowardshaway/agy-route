@@ -3360,8 +3360,8 @@ async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
             let proxy_opt = if hop.is_empty() { None } else { Some(hop) };
             let msg = sup.start(store.data_dir(), &settings, proxy_opt).await?;
             println!("{msg}");
-            println!("按 Ctrl+C 停止受管服务…");
-            let _ = tokio::signal::ctrl_c().await;
+            println!("按 Ctrl+C / SIGTERM 停止受管服务…");
+            wait_for_cli_shutdown_signal().await;
             sup.stop().await;
             println!("已优雅停止 Gemini Bridge 服务。");
             Ok(0)
@@ -3375,6 +3375,30 @@ async fn cmd_gemini_bridge(args: &[String]) -> Result<i32> {
         other => bail!(
             "未知 bridge 子命令: {other}（支持 status / open / tunnel / serve / probe / approve / add-project / remove-project / install / patch / relay）"
         ),
+    }
+}
+
+/// 等待前台 CLI 退出信号：同时响应 Ctrl+C (`SIGINT`) 与 Unix `SIGTERM`，确保受管子进程树在退出前完整回收。
+async fn wait_for_cli_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let term_fut = async {
+            if let Some(ref mut s) = sigterm {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term_fut => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 

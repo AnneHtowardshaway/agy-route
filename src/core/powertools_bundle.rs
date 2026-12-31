@@ -684,6 +684,8 @@ mod tests {
         assert!(!src.contains("function installAutoAllow"));
         assert!(!src.contains("function installSshCommandPaste"));
         assert!(!src.contains("function installSidebarFolderDrop"));
+        // BUG-P1-21：UP 谓词仅匹配箭头函数参数签名头，避免 Antigravity 2.43.1 文本输入包装组件 SJc 误命中
+        assert!(MOD_BINDINGS.contains("find('UP',s=>{const h=s.split(/\\}\\)\\s*=>/)[0];"));
     }
 
     #[test]

@@ -1398,7 +1398,9 @@ async fn install_cloudflared_binary(dest_dir: &Path, proxy_url_opt: Option<&str>
 
 struct SupervisorInner {
     child: Option<Child>,
+    child_tree_guard: Option<crate::core::process::ProcessTreeGuard>,
     ssh_child: Option<Child>,
+    ssh_tree_guard: Option<crate::core::process::ProcessTreeGuard>,
     active_mode: GeminiBridgeTunnelMode,
     active_port: Option<u16>,
     public_origin: Option<String>,
@@ -1423,7 +1425,9 @@ impl GeminiBridgeSupervisor {
         Self {
             inner: Arc::new(Mutex::new(SupervisorInner {
                 child: None,
+                child_tree_guard: None,
                 ssh_child: None,
+                ssh_tree_guard: None,
                 active_mode: GeminiBridgeTunnelMode::CloudflareQuick,
                 active_port: None,
                 public_origin: None,
@@ -1595,6 +1599,8 @@ impl GeminiBridgeSupervisor {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let mut child = cmd.spawn().with_context(|| {
             format!(
@@ -1607,6 +1613,7 @@ impl GeminiBridgeSupervisor {
                 }
             )
         })?;
+        let child_tree_guard = crate::core::process::ProcessTreeGuard::attach(&child);
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -1633,6 +1640,7 @@ impl GeminiBridgeSupervisor {
             };
             Self::push_log(&mut guard, start_banner);
             guard.child = Some(child);
+            guard.child_tree_guard = child_tree_guard;
         }
 
         if let Some(out) = stdout {
@@ -1710,6 +1718,7 @@ impl GeminiBridgeSupervisor {
                         .or_else(|| g.logs.back().cloned())
                         .unwrap_or_else(|| format!("进程提前退出 ({status})"));
                     g.child = None;
+                    g.child_tree_guard = None;
                     g.active_port = None;
                     g.public_origin = None;
                     g.last_error = Some(err_tail.clone());
@@ -1758,6 +1767,8 @@ impl GeminiBridgeSupervisor {
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
+                #[cfg(unix)]
+                scmd.process_group(0);
 
                 let mut ssh_child = match scmd.spawn() {
                     Ok(c) => c,
@@ -1766,6 +1777,7 @@ impl GeminiBridgeSupervisor {
                         bail!("启动本机 SSH 反向隧道失败: {e}");
                     }
                 };
+                let ssh_tree_guard = crate::core::process::ProcessTreeGuard::attach(&ssh_child);
                 let s_out = ssh_child.stdout.take();
                 let s_err = ssh_child.stderr.take();
                 {
@@ -1777,6 +1789,7 @@ impl GeminiBridgeSupervisor {
                         ),
                     );
                     g.ssh_child = Some(ssh_child);
+                    g.ssh_tree_guard = ssh_tree_guard;
                 }
                 if let Some(out) = s_out {
                     let inner_clone = self.inner.clone();
@@ -1820,6 +1833,7 @@ impl GeminiBridgeSupervisor {
                                 .or_else(|| g.logs.back().cloned())
                                 .unwrap_or_else(|| format!("SSH 退出 ({st})"));
                             g.ssh_child = None;
+                            g.ssh_tree_guard = None;
                             Some(detail)
                         } else {
                             None
@@ -1874,6 +1888,7 @@ impl GeminiBridgeSupervisor {
                     .or_else(|| g.logs.back().cloned())
                     .unwrap_or_else(|| format!("进程提前退出 ({status})"));
                 g.child = None;
+                g.child_tree_guard = None;
                 g.active_port = None;
                 g.public_origin = None;
                 g.last_error = Some(err_tail.clone());
@@ -1905,39 +1920,71 @@ impl GeminiBridgeSupervisor {
         }
     }
 
-    /// 优雅停止受管服务（同步停止可能运行的本机 SSH 反向转发进程）。
+    /// 优雅停止受管服务（同步回收 `gemini-bridge` / `cloudflared` 与本机 SSH 反向转发整棵子进程树）。
     pub async fn stop(&self) {
-        let (child_opt, ssh_opt) = {
+        let (child_opt, child_guard_opt, ssh_opt, ssh_guard_opt) = {
             let mut g = self.inner.lock().await;
             g.active_port = None;
             g.public_origin = None;
-            (g.child.take(), g.ssh_child.take())
+            (
+                g.child.take(),
+                g.child_tree_guard.take(),
+                g.ssh_child.take(),
+                g.ssh_tree_guard.take(),
+            )
         };
         if let Some(mut ssh_ch) = ssh_opt {
+            #[cfg(unix)]
+            if let Some(pid) = ssh_ch.id() {
+                unsafe {
+                    libc_sigterm(-(pid as i32));
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), ssh_ch.wait()).await;
+            }
+            if let Some(guard) = ssh_guard_opt {
+                guard.terminate();
+            }
             let _ = ssh_ch.kill().await;
             let _ = ssh_ch.wait().await;
             let mut g = self.inner.lock().await;
             Self::push_log(&mut g, "[ssh] 本机 SSH 反向转发已停止".into());
+        } else {
+            drop(ssh_guard_opt);
         }
         if let Some(mut child) = child_opt {
             #[cfg(unix)]
+            let mut exited_gracefully = false;
+            #[cfg(unix)]
             if let Some(pid) = child.id() {
+                // 向独立进程组（-pgid）广播 SIGTERM，让 gemini-bridge 与派生的 cloudflared 同步优雅退出
                 unsafe {
-                    libc_sigterm(pid as i32);
+                    libc_sigterm(-(pid as i32));
                 }
                 if tokio::time::timeout(Duration::from_secs(4), child.wait())
                     .await
                     .is_ok()
                 {
-                    let mut g = self.inner.lock().await;
-                    Self::push_log(&mut g, "[agy-route] Gemini Bridge 服务已停止".into());
-                    return;
+                    exited_gracefully = true;
+                    tokio::time::sleep(Duration::from_millis(120)).await;
                 }
             }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            if let Some(guard) = child_guard_opt {
+                guard.terminate();
+            }
+            #[cfg(unix)]
+            if !exited_gracefully {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
             let mut g = self.inner.lock().await;
             Self::push_log(&mut g, "[agy-route] Gemini Bridge 服务已停止".into());
+        } else {
+            drop(child_guard_opt);
         }
     }
 
@@ -1967,12 +2014,14 @@ impl GeminiBridgeSupervisor {
                         let msg = format!("[agy-route] 服务进程已退出 ({code})");
                         Self::push_log(&mut g, msg);
                         g.child = None;
+                        g.child_tree_guard = None;
                         g.active_port = None;
                         g.public_origin = None;
                     }
                     Ok(None) => alive = true,
                     Err(_) => {
                         g.child = None;
+                        g.child_tree_guard = None;
                     }
                 }
             }
@@ -1983,10 +2032,12 @@ impl GeminiBridgeSupervisor {
                         let msg = format!("[ssh] 本机 SSH 反向转发已退出 ({code})");
                         Self::push_log(&mut g, msg);
                         g.ssh_child = None;
+                        g.ssh_tree_guard = None;
                     }
                     Ok(None) => s_alive = true,
                     Err(_) => {
                         g.ssh_child = None;
+                        g.ssh_tree_guard = None;
                     }
                 }
             }
@@ -2542,5 +2593,89 @@ mod tests {
         assert!(tpl.ssh_cmd.contains("-p 2222"));
         assert!(tpl.ssh_cmd.contains("-R 127.0.0.1:18888:127.0.0.1:47645 deploy@demo.dev"));
         assert!(tpl.frpc.contains("remotePort = 18888"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_stop_and_drop_reap_entire_unix_process_group_without_orphans() {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+
+        // 1. 验证 stop() 向 -pgid 广播 SIGTERM 并经 ProcessTreeGuard 彻底回收父/孙进程
+        let mut cmd1 = Command::new("/bin/sh");
+        cmd1.args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        cmd1.process_group(0);
+
+        let mut child1 = cmd1.spawn().expect("spawn sh #1 in own process group");
+        let child1_pid = child1.id().expect("child1 pid") as i32;
+        let guard1 = crate::core::process::ProcessTreeGuard::attach(&child1);
+        let stdout1 = child1.stdout.take().unwrap();
+        let mut reader1 = BufReader::new(stdout1).lines();
+        let grandchild1_pid: i32 = tokio::time::timeout(Duration::from_secs(3), reader1.next_line())
+            .await
+            .expect("grandchild1 pid timeout")
+            .expect("read stdout1")
+            .expect("grandchild1 pid line")
+            .trim()
+            .parse()
+            .expect("valid grandchild1 pid");
+        assert_eq!(unsafe { kill(grandchild1_pid, 0) }, 0);
+
+        let sup1 = GeminiBridgeSupervisor::new();
+        {
+            let mut g = sup1.inner.lock().await;
+            g.child = Some(child1);
+            g.child_tree_guard = guard1;
+        }
+        sup1.stop().await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_ne!(unsafe { kill(child1_pid, 0) }, 0, "parent sh #1 should be dead");
+        assert_ne!(
+            unsafe { kill(grandchild1_pid, 0) },
+            0,
+            "grandchild sleep #1 should be reaped by stop()"
+        );
+
+        // 2. 验证未显式调用 stop() 且进程忽略 SIGTERM 时，Drop 仍经 ProcessTreeGuard 强回收整个进程组
+        let mut cmd2 = Command::new("/bin/sh");
+        cmd2.args(["-c", "trap '' TERM; sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        cmd2.process_group(0);
+
+        let mut child2 = cmd2.spawn().expect("spawn sh #2 in own process group");
+        let child2_pid = child2.id().expect("child2 pid") as i32;
+        let guard2 = crate::core::process::ProcessTreeGuard::attach(&child2);
+        let stdout2 = child2.stdout.take().unwrap();
+        let mut reader2 = BufReader::new(stdout2).lines();
+        let grandchild2_pid: i32 = tokio::time::timeout(Duration::from_secs(3), reader2.next_line())
+            .await
+            .expect("grandchild2 pid timeout")
+            .expect("read stdout2")
+            .expect("grandchild2 pid line")
+            .trim()
+            .parse()
+            .expect("valid grandchild2 pid");
+        assert_eq!(unsafe { kill(grandchild2_pid, 0) }, 0);
+
+        let sup2 = GeminiBridgeSupervisor::new();
+        {
+            let mut g = sup2.inner.lock().await;
+            g.child = Some(child2);
+            g.child_tree_guard = guard2;
+        }
+        drop(sup2);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_ne!(unsafe { kill(child2_pid, 0) }, 0, "parent sh #2 should be dead on drop");
+        assert_ne!(
+            unsafe { kill(grandchild2_pid, 0) },
+            0,
+            "grandchild sleep #2 should be reaped on drop"
+        );
     }
 }
