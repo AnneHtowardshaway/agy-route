@@ -12,7 +12,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::core::browser::normalize_profile_dir_key;
+use crate::core::gemini_bridge::{
+    build_reverse_proxy_templates, format_mcp_endpoint, normalize_public_origin,
+};
+use crate::core::models::GeminiBridgeTunnelMode;
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
@@ -26,15 +31,28 @@ pub fn render(
     palette: &Palette,
 ) -> impl IntoElement {
     let gb = &ws.gemini_bridge;
+    let mode = ws.settings.gemini_bridge_tunnel_mode;
     let cfx_ok = ws.camoufox.available;
     let ext_ok = gb.addon_available && gb.native_manifest_installed;
-    let all_ready = cfx_ok && gb.cli_available && ext_ok && gb.cloudflared_available;
+    let transport_ok = match mode {
+        GeminiBridgeTunnelMode::CloudflareQuick | GeminiBridgeTunnelMode::CloudflareNamed => {
+            gb.cloudflared_available
+        }
+        GeminiBridgeTunnelMode::CustomReverseProxy => {
+            if ws.settings.gemini_bridge_ssh_tunnel_enabled {
+                gb.ssh_available
+            } else {
+                true
+            }
+        }
+    };
+    let all_ready = cfx_ok && gb.cli_available && ext_ok && transport_ok;
 
     let card_shell = || {
         v_flex()
             .w_full()
-            .p(px(16.))
-            .gap(px(12.))
+            .p(zpx(16.))
+            .gap(zpx(12.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -45,11 +63,11 @@ pub fn render(
     let section_header = |icon: CatalogIcon, title: &'static str| {
         h_flex()
             .items_center()
-            .gap(px(7.))
+            .gap(zpx(7.))
             .child(lucide_icon(icon, 14., palette.accent_indigo))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(zpx(13.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(palette.text_primary)
                     .child(title),
@@ -61,9 +79,9 @@ pub fn render(
         h_flex()
             .flex_1()
             .min_w_0()
-            .px(px(11.))
-            .py(px(8.5))
-            .gap(px(8.))
+            .px(zpx(11.))
+            .py(zpx(8.5))
+            .gap(zpx(8.))
             .rounded_xl()
             .bg(if ok {
                 palette.card_solid_bg
@@ -90,10 +108,10 @@ pub fn render(
                 v_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(2.))
+                    .gap(zpx(2.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(label),
@@ -102,7 +120,7 @@ pub fn render(
                         div()
                             .w_full()
                             .truncate()
-                            .text_size(px(10.5))
+                            .text_size(zpx(10.5))
                             .text_color(palette.text_muted)
                             .child(detail),
                     ),
@@ -111,7 +129,7 @@ pub fn render(
 
     let components_row = h_flex()
         .w_full()
-        .gap(px(8.))
+        .gap(zpx(8.))
         .child(comp_pill(
             "Camoufox 隔离内核",
             cfx_ok,
@@ -140,24 +158,51 @@ pub fn render(
                 "缺失扩展或 NativeMessaging 清单".into()
             },
         ))
-        .child(comp_pill(
-            "Cloudflared 隧道",
-            gb.cloudflared_available,
-            gb.cloudflared_path
-                .clone()
-                .unwrap_or_else(|| "未安装 cloudflared".into()),
-        ));
+        .child(match mode {
+            GeminiBridgeTunnelMode::CloudflareQuick | GeminiBridgeTunnelMode::CloudflareNamed => {
+                comp_pill(
+                    "Cloudflared 隧道",
+                    gb.cloudflared_available,
+                    gb.cloudflared_path
+                        .clone()
+                        .unwrap_or_else(|| "未安装 cloudflared".into()),
+                )
+            }
+            GeminiBridgeTunnelMode::CustomReverseProxy => {
+                if ws.settings.gemini_bridge_ssh_tunnel_enabled {
+                    comp_pill(
+                        "本机 SSH 反向转发",
+                        gb.ssh_available,
+                        if gb.ssh_tunnel_running {
+                            format!("转发在线 -> {}", ws.settings.gemini_bridge_ssh_target)
+                        } else if gb.ssh_available {
+                            gb.ssh_path
+                                .clone()
+                                .unwrap_or_else(|| "OpenSSH 已就绪".into())
+                        } else {
+                            "未检测到本机 ssh，请安装 OpenSSH".into()
+                        },
+                    )
+                } else {
+                    comp_pill(
+                        "反代通道",
+                        true,
+                        "外部自管反代 · 无需 cloudflared".into(),
+                    )
+                }
+            }
+        });
 
     // 2. 审批同轮等待秒数分段胶囊
     let wait_opts: &[(u32, &str)] = &[(0, "不等待"), (15, "15s"), (30, "30s (推荐)"), (45, "45s")];
     let cur_wait = ws.settings.gemini_bridge_approval_wait_secs;
     let mut wait_pills = h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.));
+        .gap(zpx(2.));
     for (idx, (secs, label)) in wait_opts.iter().enumerate() {
         let active = cur_wait == *secs;
         let this_w = this.clone();
@@ -165,8 +210,8 @@ pub fn render(
         wait_pills = wait_pills.child(
             div()
                 .id(("gb-wait-pill", idx))
-                .px(px(8.5))
-                .py(px(3.5))
+                .px(zpx(8.5))
+                .py(zpx(3.5))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
@@ -175,7 +220,7 @@ pub fn render(
                 })
                 .when(active, |el| el.shadow(palette.button_shadow()))
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -197,22 +242,467 @@ pub fn render(
         );
     }
 
-    // 3. 隧道与配对控制区事件闭包准备
+    // 3. 隧道模式与配对控制区状态准备
     let this_start = this.clone();
     let this_stop = this.clone();
     let this_repair = this.clone();
     let this_refresh = this.clone();
     let this_copy_mcp = this.clone();
+    let this_probe = this.clone();
     let this_approve = this.clone();
     let this_toggle_tun_proxy = this.clone();
     let this_toggle_auto_addon = this.clone();
-    let mcp_url_opt = gb.mcp_endpoint.clone();
+    let configured_fixed_mcp = match mode {
+        GeminiBridgeTunnelMode::CloudflareNamed => {
+            normalize_public_origin(&ws.settings.gemini_bridge_named_origin)
+                .ok()
+                .and_then(|o| format_mcp_endpoint(&o))
+        }
+        GeminiBridgeTunnelMode::CustomReverseProxy => {
+            normalize_public_origin(&ws.settings.gemini_bridge_custom_origin)
+                .ok()
+                .and_then(|o| format_mcp_endpoint(&o))
+        }
+        GeminiBridgeTunnelMode::CloudflareQuick => None,
+    };
+    let mcp_url_opt = gb.mcp_endpoint.clone().or(configured_fixed_mcp);
     let service_running = gb.service_running;
     let gb_refreshing = ws.gb_refreshing;
     let waiting_continue = gb.pending_pairing_waiting_continue;
     let waiting_approve = gb.pending_pairing_waiting_approve;
     let tun_use_proxy = ws.settings.gemini_bridge_use_proxy_for_tunnel;
     let auto_inject_addon = ws.settings.gemini_bridge_auto_inject_addon;
+    let ssh_enabled = ws.settings.gemini_bridge_ssh_tunnel_enabled;
+    let has_saved_token = !ws.settings.gemini_bridge_tunnel_token.trim().is_empty();
+
+    // 3 段公网接入模式胶囊
+    let mode_opts: &[(GeminiBridgeTunnelMode, &str)] = &[
+        (GeminiBridgeTunnelMode::CloudflareQuick, "CF 临时隧道"),
+        (GeminiBridgeTunnelMode::CloudflareNamed, "CF 固定域名"),
+        (GeminiBridgeTunnelMode::CustomReverseProxy, "自定义反代"),
+    ];
+    let mut mode_pills = h_flex()
+        .p(zpx(3.))
+        .rounded_lg()
+        .bg(palette.subtle_bg)
+        .border_1()
+        .border_color(palette.border)
+        .gap(zpx(2.));
+    for (idx, (opt_mode, label)) in mode_opts.iter().enumerate() {
+        let active = mode == *opt_mode;
+        let this_m = this.clone();
+        let next_m = *opt_mode;
+        mode_pills = mode_pills.child(
+            div()
+                .id(("gb-mode-pill", idx))
+                .px(zpx(10.))
+                .py(zpx(4.))
+                .rounded_md()
+                .bg(if active {
+                    palette.card_solid_bg
+                } else {
+                    Hsla::transparent_black()
+                })
+                .when(active, |el| el.shadow(palette.button_shadow()))
+                .cursor_pointer()
+                .text_size(zpx(11.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if active {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = this_m.update(cx, |w, cx| {
+                        w.set_gemini_bridge_mode(next_m, cx);
+                    });
+                })
+                .child(*label),
+        );
+    }
+
+    let mode_hint = match mode {
+        GeminiBridgeTunnelMode::CloudflareQuick => {
+            "零配置免费试用；每次重启会分配新的 *.trycloudflare.com 地址"
+        }
+        GeminiBridgeTunnelMode::CloudflareNamed => {
+            "零 VPS 固定域名；在 Cloudflare Zero Trust 建隧道指向 127.0.0.1:47645，重启免重绑"
+        }
+        GeminiBridgeTunnelMode::CustomReverseProxy => {
+            "完全脱离 Cloudflare；本地仅运行 gemini-bridge serve，由你自己的 VPS/Caddy/frp 反代至固定域名"
+        }
+    };
+
+    // 模式专属配置面板
+    let mode_config_panel: Option<AnyElement> = match mode {
+        GeminiBridgeTunnelMode::CloudflareQuick => None,
+        GeminiBridgeTunnelMode::CloudflareNamed => {
+            let this_save = this.clone();
+            let this_clear_tok = this.clone();
+            Some(
+                v_flex()
+                    .w_full()
+                    .p(zpx(12.))
+                    .gap(zpx(8.))
+                    .rounded_xl()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(zpx(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&ws.gb_named_origin_input)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&ws.gb_tunnel_token_input).mask_toggle()),
+                            )
+                            .child(
+                                pill_btn_base(false, palette)
+                                    .id("gb-btn-save-named")
+                                    .on_click(move |_, window, cx| {
+                                        let _ = this_save.update(cx, |w, cx| {
+                                            w.save_gemini_bridge_config(window, cx, false);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Check,
+                                        12.5,
+                                        palette.accent_indigo,
+                                    ))
+                                    .child("保存配置"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(zpx(8.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(zpx(6.))
+                                    .child(status_dot(
+                                        if has_saved_token {
+                                            palette.status_ok
+                                        } else {
+                                            palette.status_warn
+                                        },
+                                        has_saved_token,
+                                        6.5,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(zpx(11.))
+                                            .text_color(palette.text_muted)
+                                            .child(if has_saved_token {
+                                                "Tunnel Token 已安全保存于本机（留空保持不变，输入新 Token 保存可覆盖）"
+                                            } else {
+                                                "尚未保存 Tunnel Token（仅保存于本机 SQLite，日志自动脱敏）"
+                                            }),
+                                    ),
+                            )
+                            .when(has_saved_token, |el| {
+                                el.child(
+                                    div()
+                                        .id("gb-btn-clear-token")
+                                        .px(zpx(8.))
+                                        .py(zpx(2.5))
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .text_size(zpx(11.))
+                                        .text_color(palette.status_err)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_clear_tok.update(cx, |w, cx| {
+                                                w.settings.gemini_bridge_tunnel_token.clear();
+                                                w.gb_tunnel_token_input.update(cx, |st, cx| {
+                                                    st.set_value(String::new(), window, cx);
+                                                });
+                                                w.send_cmd(BackendCmd::SaveSettings(
+                                                    w.settings.clone(),
+                                                ));
+                                                w.set_toast(ToastKind::Ok, "已清除本地 Tunnel Token");
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child("清除 Token"),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            )
+        }
+        GeminiBridgeTunnelMode::CustomReverseProxy => {
+            let this_save = this.clone();
+            let this_toggle_ssh = this.clone();
+            let this_toggle_tpl = this.clone();
+            let templates = build_reverse_proxy_templates(&ws.settings);
+            let tpl_tabs: &[(&str, &str)] = &[
+                ("Caddyfile (推荐)", &templates.caddy),
+                ("Nginx", &templates.nginx),
+                ("手动 SSH 命令", &templates.ssh_cmd),
+                ("frpc.toml", &templates.frpc),
+            ];
+            let active_tpl_idx = ws.gb_template_tab.min(tpl_tabs.len() - 1);
+            let active_tpl_body = tpl_tabs[active_tpl_idx].1.to_string();
+            let this_copy_tpl = this.clone();
+
+            let mut tpl_tab_bar = h_flex().items_center().gap(zpx(4.));
+            for (idx, (t_label, _)) in tpl_tabs.iter().enumerate() {
+                let active = idx == active_tpl_idx;
+                let this_t = this.clone();
+                tpl_tab_bar = tpl_tab_bar.child(
+                    div()
+                        .id(("gb-tpl-tab", idx))
+                        .px(zpx(8.5))
+                        .py(zpx(3.5))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if active {
+                            palette.card_solid_bg
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            palette.border
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .text_size(zpx(11.))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = this_t.update(cx, |w, cx| {
+                                w.gb_template_tab = idx;
+                                cx.notify();
+                            });
+                        })
+                        .child(*t_label),
+                );
+            }
+
+            Some(
+                v_flex()
+                    .w_full()
+                    .p(zpx(12.))
+                    .gap(zpx(9.))
+                    .rounded_xl()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    // 固定公网 HTTPS 域名行
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(zpx(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&ws.gb_custom_origin_input)),
+                            )
+                            .child(
+                                pill_btn_base(false, palette)
+                                    .id("gb-btn-save-custom")
+                                    .on_click(move |_, window, cx| {
+                                        let _ = this_save.update(cx, |w, cx| {
+                                            w.save_gemini_bridge_config(window, cx, false);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Check,
+                                        12.5,
+                                        palette.accent_indigo,
+                                    ))
+                                    .child("保存配置"),
+                            ),
+                    )
+                    // 可选本机 SSH 转发开关 + 参考配置展开按钮
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(zpx(10.))
+                            .child(
+                                h_flex()
+                                    .id("gb-toggle-ssh-tunnel")
+                                    .items_center()
+                                    .gap(zpx(8.))
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_toggle_ssh.update(cx, |w, cx| {
+                                            w.settings.gemini_bridge_ssh_tunnel_enabled =
+                                                !w.settings.gemini_bridge_ssh_tunnel_enabled;
+                                            w.send_cmd(BackendCmd::SaveSettings(
+                                                w.settings.clone(),
+                                            ));
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(toggle_switch(ssh_enabled, palette))
+                                    .child(
+                                        div()
+                                            .text_size(zpx(11.5))
+                                            .text_color(palette.text_secondary)
+                                            .child("由本机托管 SSH 反向转发 (ssh -N -R，仅客户端转发、不改动 VPS)"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("gb-toggle-templates")
+                                    .px(zpx(9.))
+                                    .py(zpx(3.5))
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(palette.card_solid_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .text_size(zpx(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.accent_indigo)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_toggle_tpl.update(cx, |w, cx| {
+                                            w.gb_templates_expanded = !w.gb_templates_expanded;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(if ws.gb_templates_expanded {
+                                        "收起反代配置参考"
+                                    } else {
+                                        "查看 VPS 反代配置参考"
+                                    }),
+                            ),
+                    )
+                    // 可选 SSH 转发参数行
+                    .when(ssh_enabled, |el| {
+                        el.child(
+                            v_flex()
+                                .w_full()
+                                .gap(zpx(6.))
+                                .pt(zpx(2.))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(zpx(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&ws.gb_ssh_target_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(zpx(76.))
+                                                .child(Input::new(&ws.gb_ssh_port_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(zpx(110.))
+                                                .child(Input::new(&ws.gb_ssh_remote_port_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&ws.gb_ssh_key_input)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(zpx(10.5))
+                                        .text_color(palette.text_muted)
+                                        .child(format!(
+                                            "列顺序：SSH 目标 | SSH 端口 | VPS 回环端口（将映射 VPS 127.0.0.1:{} -> 本机 127.0.0.1:{}）| 私钥路径（可选，需已配 SSH 免密公钥）",
+                                            ws.settings.gemini_bridge_ssh_remote_port,
+                                            ws.settings.gemini_bridge_port
+                                        )),
+                                ),
+                        )
+                    })
+                    // 只读反代参考配置折叠区
+                    .when(ws.gb_templates_expanded, |el| {
+                        let copy_body = active_tpl_body.clone();
+                        el.child(
+                            v_flex()
+                                .w_full()
+                                .p(zpx(10.))
+                                .gap(zpx(8.))
+                                .rounded_lg()
+                                .bg(palette.card_solid_bg)
+                                .border_1()
+                                .border_color(palette.border)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(tpl_tab_bar)
+                                        .child(
+                                            pill_btn_base(false, palette)
+                                                .id("gb-btn-copy-tpl")
+                                                .on_click(move |_, _, cx| {
+                                                    let txt = copy_body.clone();
+                                                    let _ = this_copy_tpl.update(cx, |w, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(txt),
+                                                        );
+                                                        w.set_toast(
+                                                            ToastKind::Ok,
+                                                            "已复制参考配置片段",
+                                                        );
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .child(lucide_icon(
+                                                    CatalogIcon::Copy,
+                                                    12.,
+                                                    palette.accent_indigo,
+                                                ))
+                                                .child("复制片段"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p(zpx(9.))
+                                        .rounded_md()
+                                        .bg(palette.muted_surface_bg)
+                                        .text_size(zpx(11.))
+                                        .text_color(palette.text_primary)
+                                        .child(active_tpl_body),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        }
+    };
 
     // 4. 筛选健康且已绑定出口的账号列表供一键隔离打开 Gemini Web
     let mut ready_accounts: Vec<&crate::core::models::AccountRecord> = ws
@@ -234,25 +724,26 @@ pub fn render(
         rank(a).cmp(&rank(b))
     });
 
-    let mut account_rows = v_flex().w_full().gap(px(8.));
+    let mut account_rows = v_flex().w_full().gap(zpx(8.));
     if ready_accounts.is_empty() {
         account_rows = account_rows.child(
             div()
                 .w_full()
-                .px(px(12.))
-                .py(px(14.))
+                .px(zpx(12.))
+                .py(zpx(14.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_dashed()
                 .border_color(palette.border)
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .text_color(palette.text_muted)
                 .child("暂无已绑定专属出口代理的可用账号。请先在「账号」页为用于 Gemini Web 的账号绑定独立代理节点。"),
         );
     } else {
-        for chunk in ready_accounts.chunks(2) {
-            let mut row = h_flex().w_full().gap(px(8.)).items_stretch();
+        let cols = ws.layout.bridge_account_cols();
+        for chunk in ready_accounts.chunks(cols) {
+            let mut row = h_flex().w_full().gap(zpx(8.)).items_stretch();
             for acc in chunk {
                 let proxy = ws.proxy_for(acc.bound_proxy_id.as_deref());
                 let proxy_desc = proxy
@@ -275,9 +766,9 @@ pub fn render(
                         .id(SharedString::from(format!("gb-open-acc-{}", acc.id)))
                         .flex_1()
                         .min_w_0()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .gap(px(10.))
+                        .px(zpx(12.))
+                        .py(zpx(10.))
+                        .gap(zpx(10.))
                         .rounded_xl()
                         .bg(palette.card_solid_bg)
                         .border_1()
@@ -293,7 +784,7 @@ pub fn render(
                                 .min_w_0()
                                 .flex_1()
                                 .items_center()
-                                .gap(px(9.))
+                                .gap(zpx(9.))
                                 .child(account_avatar_masked(
                                     &acc.email,
                                     acc.tier_label(),
@@ -305,17 +796,17 @@ pub fn render(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
-                                        .gap(px(2.))
+                                        .gap(zpx(2.))
                                         .child(
                                             h_flex()
                                                 .w_full()
                                                 .items_center()
-                                                .gap(px(6.))
+                                                .gap(zpx(6.))
                                                 .child(
                                                     div()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_size(px(12.))
+                                                        .text_size(zpx(12.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
                                                         .child(ws.display_email(&acc.email)),
@@ -324,11 +815,11 @@ pub fn render(
                                                 .when_some(issue_badge, |el, b| {
                                                     el.child(
                                                         div()
-                                                            .px(px(5.))
-                                                            .py(px(1.))
+                                                            .px(zpx(5.))
+                                                            .py(zpx(1.))
                                                             .rounded_sm()
                                                             .bg(palette.warn_tint)
-                                                            .text_size(px(10.))
+                                                            .text_size(zpx(10.))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(palette.status_warn)
                                                             .child(b),
@@ -339,7 +830,7 @@ pub fn render(
                                             div()
                                                 .w_full()
                                                 .truncate()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .child(proxy_desc),
                                         ),
@@ -371,8 +862,8 @@ pub fn render(
                         ),
                 );
             }
-            if chunk.len() == 1 {
-                row = row.child(div().flex_1());
+            for _ in chunk.len()..cols {
+                row = row.child(div().flex_1().min_w_0());
             }
             account_rows = account_rows.child(row);
         }
@@ -381,19 +872,19 @@ pub fn render(
     // 5. 已授权本地项目工作区列表
     let this_pick_folder = this.clone();
     let this_add_typed = this.clone();
-    let mut workspace_list = v_flex().w_full().gap(px(6.));
+    let mut workspace_list = v_flex().w_full().gap(zpx(6.));
     if gb.workspaces.is_empty() {
         workspace_list = workspace_list.child(
             div()
                 .w_full()
-                .px(px(12.))
-                .py(px(12.))
+                .px(zpx(12.))
+                .py(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_dashed()
                 .border_color(palette.border)
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .text_color(palette.text_muted)
                 .child("尚未登记任何本机受控目录。点击右上角「选择文件夹登记」添加允许 Gemini 访问的本地项目（最小权限隔离）。"),
         );
@@ -405,9 +896,9 @@ pub fn render(
                 h_flex()
                     .id(("gb-ws-row", idx))
                     .w_full()
-                    .px(px(12.))
-                    .py(px(8.5))
-                    .gap(px(10.))
+                    .px(zpx(12.))
+                    .py(zpx(8.5))
+                    .gap(zpx(10.))
                     .rounded_xl()
                     .bg(palette.card_solid_bg)
                     .border_1()
@@ -419,7 +910,7 @@ pub fn render(
                             .min_w_0()
                             .flex_1()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(lucide_icon(
                                 CatalogIcon::FolderInput,
                                 14.,
@@ -427,7 +918,7 @@ pub fn render(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(item.id.clone()),
@@ -435,11 +926,11 @@ pub fn render(
                             .when(item.is_default, |el| {
                                 el.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.))
                                         .rounded_full()
                                         .bg(palette.indigo_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.accent_indigo)
                                         .child("默认工作区"),
@@ -450,7 +941,7 @@ pub fn render(
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .text_color(palette.text_muted)
                                     .child(item.path.clone()),
                             ),
@@ -458,12 +949,12 @@ pub fn render(
                     .child(
                         h_flex()
                             .id(("gb-ws-rm", idx))
-                            .px(px(8.))
-                            .py(px(4.))
+                            .px(zpx(8.))
+                            .py(zpx(4.))
                             .rounded_lg()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.subtle_bg))
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.status_err)
                             .on_click(move |_, _, cx| {
                                 let id = pid.clone();
@@ -477,11 +968,23 @@ pub fn render(
         }
     }
 
-    // 最近隧道日志摘要（取末尾 12 行，经统一脱敏处理）
+    // 最近服务日志摘要（取末尾 12 行，经统一脱敏处理）
     let has_recent_logs = !gb.recent_logs.is_empty();
     let tail_logs: String = if !has_recent_logs {
-        "（隧道尚未启动，点击上方「启动隧道与 MCP 服务」即可自动分配免费 Cloudflare HTTPS /mcp 接入地址）"
-            .to_string()
+        match mode {
+            GeminiBridgeTunnelMode::CloudflareQuick => {
+                "（服务尚未启动，点击上方「启动隧道与 MCP 服务」将自动分配临时 Cloudflare HTTPS /mcp 地址）"
+                    .to_string()
+            }
+            GeminiBridgeTunnelMode::CloudflareNamed => {
+                "（服务尚未启动，填好固定域名与 Tunnel Token 后点击「启动隧道与 MCP 服务」）"
+                    .to_string()
+            }
+            GeminiBridgeTunnelMode::CustomReverseProxy => {
+                "（服务尚未启动，填好自建 HTTPS 域名后点击「启动本地 MCP 服务」，本地监听 127.0.0.1 无需 cloudflared）"
+                    .to_string()
+            }
+        }
     } else {
         let len = gb.recent_logs.len();
         let start = len.saturating_sub(12);
@@ -504,31 +1007,31 @@ pub fn render(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
-        .pr(px(4.))
-        .pb(px(16.))
+        .gap(zpx(14.))
+        .pr(zpx(4.))
+        .pb(zpx(16.))
         // 页头
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("Gemini Bridge · Camoufox 物理隔离工作台"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(if service_running && waiting_continue > 0 {
                                     palette.warn_tint
@@ -539,7 +1042,7 @@ pub fn render(
                                 } else {
                                     palette.warn_tint
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if service_running && waiting_continue > 0 {
                                     palette.status_warn
@@ -552,24 +1055,25 @@ pub fn render(
                                 })
                                 .child(if service_running {
                                     let p = gb.active_port.unwrap_or(ws.settings.gemini_bridge_port);
+                                    let ml = gb.active_mode.short_label();
                                     if waiting_continue > 0 {
                                         format!(
-                                            "隧道在线 :{p} · 待网页点 Continue ({waiting_continue}) · 已配对 {} · 待审批 {}",
+                                            "{ml} 在线 :{p} · 待网页点 Continue ({waiting_continue}) · 已配对 {} · 待审批 {}",
                                             gb.paired_connections, gb.pending_approvals
                                         )
                                     } else if waiting_approve > 0 {
                                         format!(
-                                            "隧道在线 :{p} · 待批准配对码 ({waiting_approve}) · 已配对 {} · 待审批 {}",
+                                            "{ml} 在线 :{p} · 待批准配对码 ({waiting_approve}) · 已配对 {} · 待审批 {}",
                                             gb.paired_connections, gb.pending_approvals
                                         )
                                     } else {
                                         format!(
-                                            "隧道在线 :{p} · 已配对 {} · 待审批 {}",
+                                            "{ml} 在线 :{p} · 已配对 {} · 待审批 {}",
                                             gb.paired_connections, gb.pending_approvals
                                         )
                                     }
                                 } else if all_ready {
-                                    "四大组件已就绪 · 隧道待启动".to_string()
+                                    format!("{} · 组件已就绪", mode.short_label())
                                 } else {
                                     "部分组件待安装".to_string()
                                 }),
@@ -578,7 +1082,7 @@ pub fn render(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             pill_btn_base(false, palette)
                                 .id("gb-btn-refresh")
@@ -642,19 +1146,19 @@ pub fn render(
                 .child(
                     div()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.indigo_tint)
                         .border_1()
                         .border_color(palette.accent_indigo.opacity(0.28))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .text_color(palette.text_primary)
                         .child("安全准则：① 每个账号强制走专属 :109XX 出口 + 持久化固定 macOS 指纹（杜绝随机换指纹与跨 OS Canvas 噪点触发盗号风控）；② 严禁开启扩展内「自动跳过网页权限确认」（改在 Gemini 网页「更多 → 自定义」将你的连接器设为官方「始终允许」）；③ 建议使用独立 Google 账号，写入与执行命令保持「每次询问」。"),
                 )
                 .child(components_row),
         )
-        // 卡片 2：隧道服务启停、/mcp 地址复制与配对码批准
+        // 卡片 2：接入模式、服务启停、/mcp 地址自检与配对码批准
         .child(
             card_shell()
                 .child(
@@ -662,22 +1166,22 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(section_header(
                             CatalogIcon::Plug,
-                            "1. 本机 MCP 服务 & Cloudflare HTTPS 隧道控制",
+                            "1. 本机 MCP 服务 & 公网 HTTPS 接入",
                         ))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.))
+                                        .gap(zpx(6.))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(zpx(11.5))
                                                 .text_color(palette.text_muted)
                                                 .child("审批同轮等待"),
                                         )
@@ -687,11 +1191,9 @@ pub fn render(
                                     el.child(
                                         pill_btn_base(true, palette)
                                             .id("gb-btn-start-tunnel")
-                                            .on_click(move |_, _, cx| {
-                                                let _ = this_start.update(cx, |w, _| {
-                                                    w.send_cmd(
-                                                        BackendCmd::StartGeminiBridgeTunnel,
-                                                    );
+                                            .on_click(move |_, window, cx| {
+                                                let _ = this_start.update(cx, |w, cx| {
+                                                    w.start_gemini_bridge_with_save(window, cx);
                                                 });
                                             })
                                             .child(lucide_icon(
@@ -699,7 +1201,11 @@ pub fn render(
                                                 13.,
                                                 palette.primary_fg,
                                             ))
-                                            .child("启动隧道与 MCP 服务"),
+                                            .child(if mode.requires_cloudflared() {
+                                                "启动隧道与 MCP 服务"
+                                            } else {
+                                                "启动本地 MCP 服务"
+                                            }),
                                     )
                                 })
                                 .when(service_running, |el| {
@@ -707,11 +1213,9 @@ pub fn render(
                                     el.child(
                                         pill_btn_base(false, palette)
                                             .id("gb-btn-restart-tunnel")
-                                            .on_click(move |_, _, cx| {
-                                                let _ = this_restart.update(cx, |w, _| {
-                                                    w.send_cmd(
-                                                        BackendCmd::StartGeminiBridgeTunnel,
-                                                    );
+                                            .on_click(move |_, window, cx| {
+                                                let _ = this_restart.update(cx, |w, cx| {
+                                                    w.start_gemini_bridge_with_save(window, cx);
                                                 });
                                             })
                                             .child(lucide_icon(
@@ -719,7 +1223,7 @@ pub fn render(
                                                 13.,
                                                 palette.text_secondary,
                                             ))
-                                            .child("重启隧道"),
+                                            .child("重启服务"),
                                     )
                                     .child(
                                         pill_btn_base(false, palette)
@@ -739,13 +1243,33 @@ pub fn render(
                                 }),
                         ),
                 )
-                // /mcp 接入网址栏
+                // 3 段模式切换栏
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
-                        .gap(px(10.))
+                        .items_center()
+                        .justify_between()
+                        .gap(zpx(10.))
+                        .child(mode_pills)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(zpx(11.))
+                                .text_color(palette.text_muted)
+                                .child(mode_hint),
+                        ),
+                )
+                // 按模式展开的配置面板（CF Named / 自定义反代）
+                .when_some(mode_config_panel, |el, panel| el.child(panel))
+                // /mcp 接入网址栏 + 检测连通按钮
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(zpx(12.))
+                        .py(zpx(9.))
+                        .gap(zpx(10.))
                         .rounded_xl()
                         .bg(palette.muted_surface_bg)
                         .border_1()
@@ -757,16 +1281,16 @@ pub fn render(
                                 .min_w_0()
                                 .flex_1()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(status_dot(
-                                    if mcp_url_opt.is_some() {
+                                    if service_running && mcp_url_opt.is_some() {
                                         palette.status_ok
-                                    } else if service_running {
+                                    } else if service_running || mcp_url_opt.is_some() {
                                         palette.status_warn
                                     } else {
                                         palette.status_idle
                                     },
-                                    mcp_url_opt.is_some(),
+                                    service_running && mcp_url_opt.is_some(),
                                     7.5,
                                 ))
                                 .child(
@@ -774,7 +1298,7 @@ pub fn render(
                                         .min_w_0()
                                         .flex_1()
                                         .truncate()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if mcp_url_opt.is_some() {
                                             palette.accent_indigo
@@ -783,39 +1307,121 @@ pub fn render(
                                         })
                                         .child(mcp_url_opt.clone().unwrap_or_else(|| {
                                             if service_running {
-                                                "正在等待 cloudflared 分配公网 HTTPS /mcp 地址…".into()
+                                                "正在等待分配公网 HTTPS /mcp 地址…".into()
                                             } else {
-                                                "启动隧道后将在此自动生成 https://xxxx.trycloudflare.com/mcp 连接地址".into()
+                                                match mode {
+                                                    GeminiBridgeTunnelMode::CloudflareQuick => {
+                                                        "启动后自动生成 https://xxxx.trycloudflare.com/mcp".into()
+                                                    }
+                                                    GeminiBridgeTunnelMode::CloudflareNamed => {
+                                                        "请先在上方填写 CF 固定 HTTPS 域名与 Token".into()
+                                                    }
+                                                    GeminiBridgeTunnelMode::CustomReverseProxy => {
+                                                        "请先在上方填写自建公网 HTTPS 域名（如 https://mcp.example.com）".into()
+                                                    }
+                                                }
                                             }
                                         })),
                                 ),
                         )
-                        .when_some(mcp_url_opt, |el, mcp_url| {
-                            el.child(
-                                pill_btn_base(false, palette)
-                                    .id("gb-btn-copy-mcp")
-                                    .on_click(move |_, _, cx| {
-                                        let u = mcp_url.clone();
-                                        let _ = this_copy_mcp.update(cx, |w, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                u.clone(),
-                                            ));
-                                            w.set_toast(
-                                                ToastKind::Ok,
-                                                format!("已复制 MCP 接入地址: {u}"),
-                                            );
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(lucide_icon(
-                                        CatalogIcon::Copy,
-                                        12.5,
-                                        palette.accent_indigo,
-                                    ))
-                                    .child("复制 /mcp 地址"),
-                            )
-                        }),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(zpx(6.))
+                                .when_some(mcp_url_opt, |el, mcp_url| {
+                                    el.child(
+                                        pill_btn_base(false, palette)
+                                            .id("gb-btn-copy-mcp")
+                                            .on_click(move |_, _, cx| {
+                                                let u = mcp_url.clone();
+                                                let _ = this_copy_mcp.update(cx, |w, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(u.clone()),
+                                                    );
+                                                    w.set_toast(
+                                                        ToastKind::Ok,
+                                                        format!("已复制 MCP 接入地址: {u}"),
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                CatalogIcon::Copy,
+                                                12.5,
+                                                palette.accent_indigo,
+                                            ))
+                                            .child("复制 /mcp"),
+                                    )
+                                })
+                                .child(
+                                    pill_btn_base(false, palette)
+                                        .id("gb-btn-probe-mcp")
+                                        .on_click(move |_, _, cx| {
+                                            let _ = this_probe.update(cx, |w, cx| {
+                                                w.trigger_gemini_bridge_probe(cx);
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::Activity,
+                                            12.5,
+                                            if ws.gb_probing {
+                                                palette.status_warn
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                        ))
+                                        .child(if ws.gb_probing {
+                                            "检测中…"
+                                        } else {
+                                            "检测连通"
+                                        }),
+                                ),
+                        ),
                 )
+                // 连通性自检结果条（触发检测后显示）
+                .when_some(ws.gb_probe_report.clone(), |el, rep| {
+                    let all_ok = rep.local_port_ok && rep.public_ok;
+                    el.child(
+                        h_flex()
+                            .w_full()
+                            .px(zpx(12.))
+                            .py(zpx(8.))
+                            .gap(zpx(10.))
+                            .rounded_xl()
+                            .bg(if all_ok {
+                                palette.card_solid_bg
+                            } else {
+                                palette.warn_tint
+                            })
+                            .border_1()
+                            .border_color(if all_ok {
+                                palette.status_ok.opacity(0.45)
+                            } else {
+                                palette.status_warn.opacity(0.55)
+                            })
+                            .items_center()
+                            .child(status_dot(
+                                if all_ok {
+                                    palette.status_ok
+                                } else {
+                                    palette.status_warn
+                                },
+                                all_ok,
+                                7.,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(zpx(11.5))
+                                    .text_color(palette.text_primary)
+                                    .child(format!(
+                                        "{} · {}",
+                                        rep.local_detail, rep.public_detail
+                                    )),
+                            ),
+                    )
+                })
                 // 隧道启动失败完整报错提示栏（保留现场、完整折行、支持一键复制与针对性排查提示）
                 .when_some(tunnel_last_error, |el, err_text| {
                     let lower = err_text.to_ascii_lowercase();
@@ -835,9 +1441,9 @@ pub fn render(
                             .id("gb-last-error-banner")
                             .w_full()
                             .min_w_0()
-                            .px(px(12.))
-                            .py(px(10.))
-                            .gap(px(6.))
+                            .px(zpx(12.))
+                            .py(zpx(10.))
+                            .gap(zpx(6.))
                             .rounded_xl()
                             .bg(palette.err_tint)
                             .border_1()
@@ -847,11 +1453,11 @@ pub fn render(
                                     .w_full()
                                     .items_center()
                                     .justify_between()
-                                    .gap(px(8.))
+                                    .gap(zpx(8.))
                                     .child(
                                         h_flex()
                                             .items_center()
-                                            .gap(px(6.))
+                                            .gap(zpx(6.))
                                             .child(lucide_icon(
                                                 CatalogIcon::CircleAlert,
                                                 13.5,
@@ -859,7 +1465,7 @@ pub fn render(
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(zpx(11.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.status_err)
                                                     .child("最近一次隧道启动失败"),
@@ -869,9 +1475,9 @@ pub fn render(
                                         h_flex()
                                             .id("gb-btn-copy-last-error")
                                             .flex_shrink_0()
-                                            .px(px(7.))
-                                            .py(px(2.5))
-                                            .gap(px(4.))
+                                            .px(zpx(7.))
+                                            .py(zpx(2.5))
+                                            .gap(zpx(4.))
                                             .items_center()
                                             .rounded_md()
                                             .bg(palette.card_solid_bg)
@@ -879,7 +1485,7 @@ pub fn render(
                                             .border_color(palette.status_err.opacity(0.35))
                                             .cursor_pointer()
                                             .hover(|s| s.bg(palette.subtle_bg))
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.status_err)
                                             .on_click(move |_, _, cx| {
@@ -906,8 +1512,8 @@ pub fn render(
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.))
+                                    .text_size(zpx(11.5))
+                                    .line_height(zpx(17.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.status_err)
                                     .child(err_text),
@@ -917,8 +1523,8 @@ pub fn render(
                                     div()
                                         .w_full()
                                         .min_w_0()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.5))
+                                        .text_size(zpx(11.))
+                                        .line_height(zpx(16.5))
                                         .text_color(palette.text_secondary)
                                         .child(hint),
                                 )
@@ -930,7 +1536,7 @@ pub fn render(
                     h_flex()
                         .w_full()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
                                 .flex_1()
@@ -971,13 +1577,13 @@ pub fn render(
                     el.child(
                         div()
                             .w_full()
-                            .px(px(12.))
-                            .py(px(8.5))
+                            .px(zpx(12.))
+                            .py(zpx(8.5))
                             .rounded_xl()
                             .bg(palette.warn_tint)
                             .border_1()
                             .border_color(palette.status_warn.opacity(0.45))
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.status_warn)
                             .child(banner_text),
@@ -987,15 +1593,15 @@ pub fn render(
                 .child(
                     h_flex()
                         .w_full()
-                        .pt(px(4.))
+                        .pt(zpx(4.))
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             h_flex()
                                 .id("gb-toggle-auto-addon")
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .cursor_pointer()
                                 .on_click(move |_, _, cx| {
                                     let _ = this_toggle_auto_addon.update(cx, |w, cx| {
@@ -1008,41 +1614,45 @@ pub fn render(
                                 .child(toggle_switch(auto_inject_addon, palette))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .text_color(palette.text_secondary)
                                         .child("启动任意隔离 Camoufox 窗口时默认挂载 Bridge 扩展"),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .id("gb-toggle-tunnel-proxy")
-                                .items_center()
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    let _ = this_toggle_tun_proxy.update(cx, |w, cx| {
-                                        w.settings.gemini_bridge_use_proxy_for_tunnel =
-                                            !w.settings.gemini_bridge_use_proxy_for_tunnel;
-                                        w.send_cmd(BackendCmd::SaveSettings(w.settings.clone()));
-                                        cx.notify();
-                                    });
-                                })
-                                .child(toggle_switch(tun_use_proxy, palette))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(palette.text_secondary)
-                                        .child("Cloudflared 隧道经本机代理出站（直连 Cloudflare 受阻时开启）"),
-                                ),
-                        ),
+                        .when(mode.requires_cloudflared(), |el| {
+                            el.child(
+                                h_flex()
+                                    .id("gb-toggle-tunnel-proxy")
+                                    .items_center()
+                                    .gap(zpx(8.))
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = this_toggle_tun_proxy.update(cx, |w, cx| {
+                                            w.settings.gemini_bridge_use_proxy_for_tunnel =
+                                                !w.settings.gemini_bridge_use_proxy_for_tunnel;
+                                            w.send_cmd(BackendCmd::SaveSettings(
+                                                w.settings.clone(),
+                                            ));
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(toggle_switch(tun_use_proxy, palette))
+                                    .child(
+                                        div()
+                                            .text_size(zpx(11.5))
+                                            .text_color(palette.text_secondary)
+                                            .child("Cloudflared 经本机代理出站（直连受阻时开启）"),
+                                    ),
+                            )
+                        }),
                 )
                 // 紧凑实时日志框（支持纵向滚动与一键脱敏复制）
                 .child(
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .p(px(10.))
-                        .gap(px(6.))
+                        .p(zpx(10.))
+                        .gap(zpx(6.))
                         .rounded_xl()
                         .bg(palette.muted_surface_bg)
                         .border_1()
@@ -1056,7 +1666,7 @@ pub fn render(
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_faint)
                                             .child("最近隧道日志"),
@@ -1064,14 +1674,14 @@ pub fn render(
                                     .child(
                                         h_flex()
                                             .id("gb-btn-copy-tail-logs")
-                                            .px(px(6.5))
-                                            .py(px(2.))
-                                            .gap(px(4.))
+                                            .px(zpx(6.5))
+                                            .py(zpx(2.))
+                                            .gap(zpx(4.))
                                             .items_center()
                                             .rounded_md()
                                             .cursor_pointer()
                                             .hover(|s| s.bg(palette.subtle_bg))
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_muted)
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -1096,10 +1706,10 @@ pub fn render(
                                 .id("gb-tail-logs-scroll")
                                 .w_full()
                                 .min_w_0()
-                                .max_h(px(180.))
+                                .max_h(zpx(180.))
                                 .overflow_y_scroll()
-                                .text_size(px(11.))
-                                .line_height(px(16.5))
+                                .text_size(zpx(11.))
+                                .line_height(zpx(16.5))
                                 .text_color(palette.text_muted)
                                 .child(tail_logs),
                         ),
@@ -1119,7 +1729,7 @@ pub fn render(
                         ))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child("启动前自动执行出口 Google TLS 预检 · Fail-Closed 零串号"),
                         ),
@@ -1134,7 +1744,7 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(section_header(
                             CatalogIcon::FolderInput,
                             "3. 已授权本机受控项目目录（隧道在线也可零停机热增删）",
@@ -1162,7 +1772,7 @@ pub fn render(
                     h_flex()
                         .w_full()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
                                 .flex_1()

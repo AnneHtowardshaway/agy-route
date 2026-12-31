@@ -12,9 +12,55 @@ use crate::core::models::{AccountRecord, OAuthToken};
 
 pub const CRED_TARGET_NAME: &str = "gemini:antigravity";
 pub const CRED_USER_NAME: &str = "antigravity";
+pub const CRED_UNIFIED_TARGET_NAME: &str = "gemini:antigravity-unified";
+pub const CRED_UNIFIED_USER_NAME: &str = "antigravity-unified";
 #[cfg(target_os = "macos")]
 pub const MAC_KEYCHAIN_SERVICE: &str = "gemini";
 const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
+
+/// 系统 Keyring 凭据槽位来源（兼容 Antigravity 2.43+ `antigravity-unified` 与旧版 `antigravity`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyringSource {
+    Unified,
+    Legacy,
+    LegacyCompatTarget,
+}
+
+impl KeyringSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unified => "unified",
+            Self::Legacy => "legacy",
+            Self::LegacyCompatTarget => "legacy_compat",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unified => "antigravity-unified",
+            Self::Legacy => "antigravity",
+            Self::LegacyCompatTarget => "gemini:antigravity",
+        }
+    }
+}
+
+/// 系统 Keyring 读取诊断结果（区分「不存在」「存在但 token=null」「解析异常」）。
+#[derive(Clone, Debug)]
+pub enum KeyringReadStatus {
+    Found {
+        payload: KeyringPayload,
+        source: KeyringSource,
+        raw: String,
+    },
+    NullToken {
+        source: KeyringSource,
+    },
+    Missing,
+    ParseError {
+        source: KeyringSource,
+        message: String,
+    },
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyringTokenDetails {
@@ -34,6 +80,12 @@ pub struct KeyringPayload {
     pub id_token_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
+    /// Antigravity 2.43+ `antigravity-unified` 项标记字段
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unified: Option<bool>,
+    /// Antigravity 2.43+ 可选写入会话标识
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writer_id: Option<String>,
     /// Antigravity 2.37+ 用于标记“已尝试过因缺 aicode 触发自动登出”的时间戳；
     /// 预置当前时间戳可让 2.37 的 `HasAttemptedAICodeScopeSignOut()` 判定已处理并直接降级走 CCPA，避免无 aicode 的存量账号被后台登出并清空 Keyring。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,32 +148,46 @@ pub fn build_keyring_payload(account: &AccountRecord) -> KeyringPayload {
         auth_method: "consumer".to_string(),
         id_token_email: Some(account.email.clone()),
         id_token: account.token.id_token.clone(),
+        unified: None,
+        writer_id: None,
         aicode_scope_sign_out_attempted_at: Some(chrono::Utc::now().timestamp()),
     }
 }
 
-/// 读取当前系统凭据库（Windows Credential Manager 或 macOS Keychain）中生效的原始凭据字符串。
-pub fn read_system_keyring_raw() -> Result<Option<String>> {
-    #[cfg(windows)]
-    {
-        win_cred::read_raw(CRED_TARGET_NAME)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        mac_keychain::read_raw()
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        Ok(None)
+/// 构造对齐 Antigravity `2.43+` `gemini / antigravity-unified` Schema 的统一凭据载荷。
+pub fn build_unified_keyring_payload(account: &AccountRecord) -> KeyringPayload {
+    let expiry_secs = if account.token.expiry_timestamp > 10_000_000_000 {
+        account.token.expiry_timestamp / 1000
+    } else if account.token.expiry_timestamp > 0 {
+        account.token.expiry_timestamp
+    } else {
+        chrono::Utc::now().timestamp() + 3500
+    };
+    let dt = chrono::DateTime::from_timestamp(expiry_secs, 0).unwrap_or_else(chrono::Utc::now);
+    let expiry_str = dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+
+    KeyringPayload {
+        token: KeyringTokenDetails {
+            access_token: account.token.access_token.clone(),
+            token_type: "Bearer".to_string(),
+            refresh_token: account.token.refresh_token.clone(),
+            expiry: expiry_str,
+            expires_in: None,
+        },
+        auth_method: "consumer".to_string(),
+        id_token_email: Some(account.email.clone()),
+        id_token: account.token.id_token.clone(),
+        unified: Some(true),
+        writer_id: None,
+        aicode_scope_sign_out_attempted_at: None,
     }
 }
 
-/// 读取并解析当前系统 Keyring 中生效的账号凭据（自动解包可选 `go-keyring-base64:` 前缀并从 `id_token` 补齐 `id_token_email`）。
-pub fn read_system_keyring() -> Result<Option<KeyringPayload>> {
-    let Some(raw) = read_system_keyring_raw()? else {
-        return Ok(None);
-    };
+fn parse_keyring_payload_str(raw: &str) -> Result<Option<KeyringPayload>> {
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
     let json_text = if let Some(b64) = trimmed.strip_prefix(GO_KEYRING_B64_PREFIX) {
         let bytes = STANDARD
             .decode(b64.trim())
@@ -143,49 +209,246 @@ pub fn read_system_keyring() -> Result<Option<KeyringPayload>> {
     Ok(Some(parsed))
 }
 
-/// 将原始凭据载荷写回系统凭据库（Windows Credential Manager 或 macOS Keychain，支持基线无损回滚）。
-pub fn write_system_keyring_raw(raw_json: &str) -> Result<()> {
+fn select_keyring_read_status(slots: &[(KeyringSource, Option<String>)]) -> KeyringReadStatus {
+    let mut first_null: Option<KeyringSource> = None;
+    let mut first_err: Option<(KeyringSource, String)> = None;
+
+    for (source, raw_opt) in slots {
+        let Some(raw) = raw_opt else {
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        match parse_keyring_payload_str(raw) {
+            Ok(Some(payload)) => {
+                return KeyringReadStatus::Found {
+                    payload,
+                    source: *source,
+                    raw: raw.clone(),
+                };
+            }
+            Ok(None) => {
+                if first_null.is_none() {
+                    first_null = Some(*source);
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some((*source, e.to_string()));
+                }
+            }
+        }
+    }
+
+    if let Some((source, message)) = first_err {
+        KeyringReadStatus::ParseError { source, message }
+    } else if let Some(source) = first_null {
+        KeyringReadStatus::NullToken { source }
+    } else {
+        KeyringReadStatus::Missing
+    }
+}
+
+/// 若原始载荷包含有效非空 `token`，派生 `(legacy_json, unified_json)` 双份字符串以便还原时同步更新双槽位、避免串号残留。
+fn derive_legacy_and_unified_raws(raw: &str) -> Option<(String, String)> {
+    let payload = parse_keyring_payload_str(raw).ok().flatten()?;
+    let mut legacy = payload.clone();
+    legacy.unified = None;
+    if legacy.token.expires_in.is_none() {
+        legacy.token.expires_in = Some(3599);
+    }
+    if legacy.aicode_scope_sign_out_attempted_at.is_none() {
+        legacy.aicode_scope_sign_out_attempted_at = Some(chrono::Utc::now().timestamp());
+    }
+    let mut unified = payload;
+    unified.unified = Some(true);
+    unified.token.expires_in = None;
+    unified.aicode_scope_sign_out_attempted_at = None;
+    let legacy_json = serde_json::to_string(&legacy).ok()?;
+    let unified_json = serde_json::to_string(&unified).ok()?;
+    Some((legacy_json, unified_json))
+}
+
+/// 读取当前系统 Keyring 诊断状态（优先检查 `antigravity-unified`，再回退 `antigravity`）。
+pub fn read_system_keyring_status() -> KeyringReadStatus {
     #[cfg(windows)]
     {
-        win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, raw_json.as_bytes())
+        let unified = win_cred::read_raw(CRED_UNIFIED_TARGET_NAME).ok().flatten();
+        let legacy = win_cred::read_raw(CRED_TARGET_NAME).ok().flatten();
+        select_keyring_read_status(&[
+            (KeyringSource::Unified, unified),
+            (KeyringSource::Legacy, legacy),
+        ])
     }
     #[cfg(target_os = "macos")]
     {
-        mac_keychain::write_raw(raw_json)
+        let unified = mac_keychain::read_account_raw(MAC_KEYCHAIN_SERVICE, CRED_UNIFIED_USER_NAME)
+            .ok()
+            .flatten();
+        let legacy = mac_keychain::read_account_raw(MAC_KEYCHAIN_SERVICE, CRED_USER_NAME)
+            .ok()
+            .flatten();
+        let compat = mac_keychain::read_account_raw(CRED_TARGET_NAME, CRED_USER_NAME)
+            .ok()
+            .flatten();
+        select_keyring_read_status(&[
+            (KeyringSource::Unified, unified),
+            (KeyringSource::Legacy, legacy),
+            (KeyringSource::LegacyCompatTarget, compat),
+        ])
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = raw_json;
+        KeyringReadStatus::Missing
+    }
+}
+
+/// 读取当前系统凭据库（Windows Credential Manager 或 macOS Keychain）中生效的原始凭据字符串。
+/// 优先返回含有有效非空 `token` 的 `antigravity-unified` 槽位，避免读取到已清空的 62B `token: null` 旧槽位。
+pub fn read_system_keyring_raw() -> Result<Option<String>> {
+    match read_system_keyring_status() {
+        KeyringReadStatus::Found { raw, .. } => Ok(Some(raw)),
+        KeyringReadStatus::ParseError { message, .. } => bail!("{message}"),
+        KeyringReadStatus::NullToken { .. } | KeyringReadStatus::Missing => Ok(None),
+    }
+}
+
+/// 读取并解析当前系统 Keyring 中生效的账号凭据（自动优先 `antigravity-unified` 并回退旧版 `antigravity`）。
+pub fn read_system_keyring() -> Result<Option<KeyringPayload>> {
+    match read_system_keyring_status() {
+        KeyringReadStatus::Found { payload, .. } => Ok(Some(payload)),
+        KeyringReadStatus::ParseError { source, message } => {
+            bail!("解析 {} 凭据失败: {message}", source.label())
+        }
+        KeyringReadStatus::NullToken { .. } | KeyringReadStatus::Missing => Ok(None),
+    }
+}
+
+/// 将原始凭据载荷写回系统凭据库（Windows Credential Manager 或 macOS Keychain，支持基线与 MCP 租约无损回滚）。
+/// 若载荷包含有效 `token`，会同步写入 `antigravity` 与 `antigravity-unified` 双槽位防止跨版本串号残留。
+pub fn write_system_keyring_raw(raw_json: &str) -> Result<()> {
+    let pair = derive_legacy_and_unified_raws(raw_json);
+    #[cfg(windows)]
+    {
+        if let Some((legacy_json, unified_json)) = pair {
+            win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, legacy_json.as_bytes())?;
+            win_cred::write_raw(
+                CRED_UNIFIED_TARGET_NAME,
+                CRED_UNIFIED_USER_NAME,
+                unified_json.as_bytes(),
+            )?;
+            Ok(())
+        } else {
+            win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, raw_json.as_bytes())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((legacy_json, unified_json)) = pair {
+            mac_keychain::write_account_raw(MAC_KEYCHAIN_SERVICE, CRED_USER_NAME, &legacy_json)?;
+            mac_keychain::write_account_raw(
+                MAC_KEYCHAIN_SERVICE,
+                CRED_UNIFIED_USER_NAME,
+                &unified_json,
+            )?;
+            Ok(())
+        } else {
+            mac_keychain::write_account_raw(MAC_KEYCHAIN_SERVICE, CRED_USER_NAME, raw_json)
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (raw_json, pair);
         bail!("当前平台暂不支持系统 Keyring 写入")
     }
 }
 
-/// 写入账号凭据到 Windows Credential Manager，并强制执行 `CredReadW` 回读一致性断言。
+/// 写入账号凭据到系统凭据库双槽位（`antigravity` + `antigravity-unified`），并强制执行双槽位回读一致性断言。
 pub fn write_and_verify_system_keyring(account: &AccountRecord) -> Result<()> {
-    let payload = build_keyring_payload(account);
-    let json = serde_json::to_string(&payload).context("序列化 Keyring JSON 失败")?;
-    write_system_keyring_raw(&json)?;
+    let legacy_json =
+        serde_json::to_string(&build_keyring_payload(account)).context("序列化 legacy Keyring JSON 失败")?;
+    let unified_json = serde_json::to_string(&build_unified_keyring_payload(account))
+        .context("序列化 unified Keyring JSON 失败")?;
 
-    let readback = read_system_keyring()?
-        .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity 凭据为空"))?;
-    if readback.token.refresh_token != account.token.refresh_token {
-        bail!("写入后回读校验失败：系统凭据中的 refresh_token 与目标账号不一致");
+    #[cfg(windows)]
+    {
+        win_cred::write_raw(CRED_TARGET_NAME, CRED_USER_NAME, legacy_json.as_bytes())?;
+        win_cred::write_raw(
+            CRED_UNIFIED_TARGET_NAME,
+            CRED_UNIFIED_USER_NAME,
+            unified_json.as_bytes(),
+        )?;
+        let rb_legacy = win_cred::read_raw(CRED_TARGET_NAME)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity 凭据为空"))?;
+        let rb_unified = win_cred::read_raw(CRED_UNIFIED_TARGET_NAME)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity-unified 凭据为空"))?;
+        let p_legacy = parse_keyring_payload_str(&rb_legacy)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity token 为空"))?;
+        let p_unified = parse_keyring_payload_str(&rb_unified)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini:antigravity-unified token 为空"))?;
+        if p_legacy.token.refresh_token != account.token.refresh_token
+            || p_unified.token.refresh_token != account.token.refresh_token
+        {
+            bail!("写入后双槽位回读校验失败：refresh_token 与目标账号不一致");
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        mac_keychain::write_account_raw(MAC_KEYCHAIN_SERVICE, CRED_USER_NAME, &legacy_json)?;
+        mac_keychain::write_account_raw(
+            MAC_KEYCHAIN_SERVICE,
+            CRED_UNIFIED_USER_NAME,
+            &unified_json,
+        )?;
+        let rb_legacy = mac_keychain::read_account_raw(MAC_KEYCHAIN_SERVICE, CRED_USER_NAME)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini/antigravity 凭据为空"))?;
+        let rb_unified =
+            mac_keychain::read_account_raw(MAC_KEYCHAIN_SERVICE, CRED_UNIFIED_USER_NAME)?
+                .ok_or_else(|| anyhow!("写入后回读 gemini/antigravity-unified 凭据为空"))?;
+        let p_legacy = parse_keyring_payload_str(&rb_legacy)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini/antigravity token 为空"))?;
+        let p_unified = parse_keyring_payload_str(&rb_unified)?
+            .ok_or_else(|| anyhow!("写入后回读 gemini/antigravity-unified token 为空"))?;
+        if p_legacy.token.refresh_token != account.token.refresh_token
+            || p_unified.token.refresh_token != account.token.refresh_token
+        {
+            bail!("写入后双槽位回读校验失败：refresh_token 与目标账号不一致");
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (legacy_json, unified_json);
+        bail!("当前平台暂不支持系统 Keyring 写入")
+    }
 }
 
 /// 将当前系统 Keyring 中生效的账号捕获为可导入条目。
 pub fn capture_current_keyring_account() -> Result<ParsedImportAccount> {
-    let payload = read_system_keyring()?.ok_or_else(|| {
-        #[cfg(target_os = "macos")]
-        {
-            anyhow!("当前 macOS 钥匙串 (Keychain) 中未找到 Antigravity 登录凭据 (gemini / antigravity)")
+    let payload = match read_system_keyring_status() {
+        KeyringReadStatus::Found { payload, .. } => payload,
+        KeyringReadStatus::NullToken { source } => {
+            bail!(
+                "当前系统钥匙串 ({}) 存在记录但 token 为空，且未找到有效的 unified 登录凭据",
+                source.label()
+            )
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            anyhow!("当前 Windows 凭据管理器中未找到 gemini:antigravity")
+        KeyringReadStatus::ParseError { source, message } => {
+            bail!("解析系统钥匙串 ({}) 失败: {message}", source.label())
         }
-    })?;
+        KeyringReadStatus::Missing => {
+            #[cfg(target_os = "macos")]
+            {
+                bail!("当前 macOS 钥匙串 (Keychain) 中未找到 Antigravity 登录凭据 (gemini / antigravity-unified 或 antigravity)")
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                bail!("当前 Windows 凭据管理器中未找到 gemini:antigravity-unified 或 gemini:antigravity")
+            }
+        }
+    };
     let email = payload
         .resolve_email()
         .ok_or_else(|| anyhow!("系统凭据既无 id_token_email 也无法从 id_token 解析出邮箱"))?;
@@ -237,6 +500,19 @@ pub fn sync_file_credentials(
         std::fs::create_dir_all(&cli_dir)?;
         let p = cli_dir.join("antigravity-oauth-token");
         atomic_write(&p, pretty.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        }
+        let unified_pretty = serde_json::to_string_pretty(&build_unified_keyring_payload(account))?;
+        let pu = cli_dir.join("antigravity-oauth-token-unified");
+        atomic_write(&pu, unified_pretty.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&pu, std::fs::Permissions::from_mode(0o600));
+        }
     }
     Ok(())
 }
@@ -378,16 +654,9 @@ mod mac_keychain {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
-    fn query_service_secret(service: &str) -> Result<Option<String>> {
+    pub fn read_account_raw(service: &str, account: &str) -> Result<Option<String>> {
         let out = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                service,
-                "-a",
-                CRED_USER_NAME,
-                "-w",
-            ])
+            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
             .stdin(Stdio::null())
             .output()
             .context("调用 macOS /usr/bin/security 读取钥匙串失败")?;
@@ -407,23 +676,15 @@ mod mac_keychain {
             return Ok(None);
         }
         bail!(
-            "读取 macOS 钥匙串 ({service}) 失败: {}",
+            "读取 macOS 钥匙串 ({service} / {account}) 失败: {}",
             stderr.trim()
         )
-    }
-
-    pub fn read_raw() -> Result<Option<String>> {
-        if let Some(primary) = query_service_secret(MAC_KEYCHAIN_SERVICE)? {
-            return Ok(Some(primary));
-        }
-        // 兼容可能由第三方工具按 Windows 名称写入的 gemini:antigravity
-        query_service_secret(CRED_TARGET_NAME)
     }
 
     /// 对齐官方 `zalando/go-keyring` (`keyring_darwin.go`) 写入协议：
     /// 统一编码为 `go-keyring-base64:<base64>` 并经 `/usr/bin/security -i` 标准输入管道执行 `-U` 原子更新，
     /// 避免任何凭据明文或 Base64 出现在进程命令行参数 (`ps aux`) 中。
-    pub fn write_raw(raw_payload: &str) -> Result<()> {
+    pub fn write_account_raw(service: &str, account: &str, raw_payload: &str) -> Result<()> {
         let trimmed = raw_payload.trim();
         let encoded = if let Some(b64) = trimmed.strip_prefix(GO_KEYRING_B64_PREFIX) {
             let clean_b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
@@ -442,7 +703,7 @@ mod mac_keychain {
 
         let cmd_line = format!(
             "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
-            MAC_KEYCHAIN_SERVICE, CRED_USER_NAME, encoded
+            service, account, encoded
         );
         if let Some(mut stdin) = child.stdin.take() {
             stdin
@@ -455,7 +716,7 @@ mod mac_keychain {
             .context("等待 /usr/bin/security -i 完成失败")?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            bail!("写入 macOS 钥匙串失败: {}", err.trim());
+            bail!("写入 macOS 钥匙串 ({service} / {account}) 失败: {}", err.trim());
         }
         Ok(())
     }
@@ -701,4 +962,111 @@ pub fn recover_stale_keyring_lease_if_any(
         );
     }
     restored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::DeviceProfile;
+
+    fn sample_account() -> AccountRecord {
+        AccountRecord {
+            id: "acc-1".into(),
+            email: "demo@example.com".into(),
+            name: None,
+            token: OAuthToken {
+                access_token: "ya29.demo".into(),
+                refresh_token: "1//demo_refresh".into(),
+                expiry_timestamp: 1_800_000_000,
+                id_token: None,
+                project_id: None,
+                oauth_client_key: None,
+            },
+            bound_proxy_id: None,
+            browser_profile_dir: None,
+            device_profile: DeviceProfile::generate(),
+            quota: None,
+            disabled: false,
+            disabled_reason: None,
+            created_at: 1,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: String::new(),
+            starred: false,
+        }
+    }
+
+    #[test]
+    fn unified_slot_wins_over_null_legacy_and_distinguishes_diagnostics() {
+        let null_legacy = format!(
+            "{GO_KEYRING_B64_PREFIX}{}",
+            STANDARD.encode(r#"{"token":null,"aicode_scope_sign_out_attempted_at":1}"#)
+        );
+        let unified_json =
+            serde_json::to_string(&build_unified_keyring_payload(&sample_account())).unwrap();
+        let unified_raw = format!(
+            "{GO_KEYRING_B64_PREFIX}{}",
+            STANDARD.encode(unified_json.as_bytes())
+        );
+
+        match select_keyring_read_status(&[
+            (KeyringSource::Unified, Some(unified_raw.clone())),
+            (KeyringSource::Legacy, Some(null_legacy.clone())),
+        ]) {
+            KeyringReadStatus::Found { payload, source, .. } => {
+                assert_eq!(source, KeyringSource::Unified);
+                assert_eq!(payload.id_token_email.as_deref(), Some("demo@example.com"));
+                assert_eq!(payload.unified, Some(true));
+            }
+            other => panic!("expected Found Unified, got {other:?}"),
+        }
+
+        // Legacy fallback works when Unified absent
+        match select_keyring_read_status(&[
+            (KeyringSource::Unified, None),
+            (KeyringSource::Legacy, Some(unified_raw)),
+        ]) {
+            KeyringReadStatus::Found { source, .. } => assert_eq!(source, KeyringSource::Legacy),
+            other => panic!("expected Found Legacy, got {other:?}"),
+        }
+
+        // NullToken distinguished from Missing and ParseError
+        assert!(matches!(
+            select_keyring_read_status(&[
+                (KeyringSource::Unified, None),
+                (KeyringSource::Legacy, Some(null_legacy)),
+            ]),
+            KeyringReadStatus::NullToken {
+                source: KeyringSource::Legacy
+            }
+        ));
+        assert!(matches!(
+            select_keyring_read_status(&[(KeyringSource::Unified, None)]),
+            KeyringReadStatus::Missing
+        ));
+        assert!(matches!(
+            select_keyring_read_status(&[(KeyringSource::Unified, Some("not-json".into()))]),
+            KeyringReadStatus::ParseError { .. }
+        ));
+    }
+
+    #[test]
+    fn unified_payload_matches_v243_schema_and_dual_raw_derivation_works() {
+        let u = build_unified_keyring_payload(&sample_account());
+        let uv: serde_json::Value = serde_json::to_value(&u).unwrap();
+        assert_eq!(uv["unified"], true);
+        assert_eq!(uv["auth_method"], "consumer");
+        assert!(uv.get("aicode_scope_sign_out_attempted_at").is_none());
+        assert!(uv["token"].get("expires_in").is_none());
+
+        let (legacy_str, unified_str) =
+            derive_legacy_and_unified_raws(&serde_json::to_string(&u).unwrap()).unwrap();
+        let lv: serde_json::Value = serde_json::from_str(&legacy_str).unwrap();
+        let uv2: serde_json::Value = serde_json::from_str(&unified_str).unwrap();
+        assert!(lv.get("unified").is_none());
+        assert!(lv.get("aicode_scope_sign_out_attempted_at").is_some());
+        assert_eq!(uv2["unified"], true);
+        assert_eq!(lv["token"]["refresh_token"], "1//demo_refresh");
+        assert_eq!(uv2["token"]["refresh_token"], "1//demo_refresh");
+    }
 }

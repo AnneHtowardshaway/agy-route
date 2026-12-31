@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use crate::core::bridge_relay::RelayRow;
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{account_avatar_masked, pill_btn_base, tier_badge, toggle_switch};
@@ -27,13 +28,13 @@ fn banner(text: String, palette: &Palette, danger: bool) -> Div {
     };
     div()
         .w_full()
-        .px(px(12.))
-        .py(px(8.))
+        .px(zpx(12.))
+        .py(zpx(8.))
         .rounded_xl()
         .bg(palette.warn_tint)
         .border_1()
         .border_color(color.opacity(0.45))
-        .text_size(px(11.5))
+        .text_size(zpx(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .child(text)
@@ -66,11 +67,11 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(zpx(10.))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(zpx(7.))
                 .child(lucide_icon(
                     CatalogIcon::ShieldCheck,
                     14.,
@@ -78,7 +79,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 ))
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(zpx(13.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(palette.text_primary)
                         .child("4. 多账号接力持棒（同一时刻只有持棒账号能写入 / 执行命令）"),
@@ -88,7 +89,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             h_flex()
                 .id("gb-relay-toggle")
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     this_toggle.update(cx, |w, _| {
@@ -98,7 +99,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .child(toggle_switch(enabled, palette))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .text_color(palette.text_secondary)
                         .child(if enabled {
                             "接力已开启"
@@ -108,20 +109,20 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 ),
         );
 
-    let mut body = v_flex().w_full().gap(px(8.));
+    let mut body = v_flex().w_full().gap(zpx(8.));
 
     if !enabled {
         body = body.child(
             div()
                 .w_full()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child("开启后：Ultra 优先、同档最久未持棒者先上；非持棒账号只读（命令显式禁止），换棒严格「先降旧、再升新」，失败即停在全员只读。关闭时按启用前快照还原策略。"),
         );
         return v_flex()
             .w_full()
-            .p(px(16.))
-            .gap(px(12.))
+            .p(zpx(16.))
+            .gap(zpx(12.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -147,14 +148,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(zpx(10.))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(zpx(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if relay.holder_account_id.is_some() {
                                 palette.status_ok
@@ -165,7 +166,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .text_color(palette.text_muted)
                             .child(next_txt),
                     ),
@@ -174,7 +175,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 h_flex()
                     .id("gb-relay-auto")
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         this_auto.update(cx, |w, _| {
@@ -184,7 +185,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     .child(toggle_switch(auto, palette))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .text_color(palette.text_secondary)
                             .child("封禁 / 需验证 / 断连时自动换棒"),
                     ),
@@ -237,14 +238,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         body = body.child(
             div()
                 .w_full()
-                .px(px(12.))
-                .py(px(12.))
+                .px(zpx(12.))
+                .py(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_dashed()
                 .border_color(palette.border)
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child("暂无已归属的连接：请先在各账号的隔离 Gemini 网页完成配对（批准配对码后记得点 Continue to application）。"),
         );
@@ -276,9 +277,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         body = body.child(
             h_flex()
                 .w_full()
-                .px(px(12.))
-                .py(px(9.))
-                .gap(px(10.))
+                .px(zpx(12.))
+                .py(zpx(9.))
+                .gap(zpx(10.))
                 .rounded_xl()
                 .bg(palette.card_solid_bg)
                 .border_1()
@@ -294,7 +295,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .min_w_0()
                         .flex_1()
                         .items_center()
-                        .gap(px(9.))
+                        .gap(zpx(9.))
                         .child(account_avatar_masked(
                             &email,
                             &tier,
@@ -306,15 +307,15 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.))
+                                        .gap(zpx(6.))
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(label_of(&account_id)),
@@ -322,15 +323,15 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                         .child(tier_badge(&tier, palette))
                                         .child(
                                             div()
-                                                .px(px(6.))
-                                                .py(px(1.))
+                                                .px(zpx(6.))
+                                                .py(zpx(1.))
                                                 .rounded_sm()
                                                 .bg(if is_holder {
                                                     palette.status_ok.opacity(0.15)
                                                 } else {
                                                     palette.muted_surface_bg
                                                 })
-                                                .text_size(px(10.5))
+                                                .text_size(zpx(10.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(if is_holder {
                                                     palette.status_ok
@@ -344,7 +345,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .text_color(palette.text_muted)
                                         .child(link_txt),
                                 ),
@@ -373,13 +374,13 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .text_color(palette.text_muted)
                     .child(relay.last_event.clone().unwrap_or_else(|| {
                         "Gemini 网页额度用尽时，点「交给下一位」：当前持棒者进入冷却，按 Ultra → Pro 顺序交棒".into()
@@ -387,7 +388,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             )
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         pill_btn_base(false, palette)
                             .id("gb-relay-next")
@@ -424,8 +425,8 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
 
     v_flex()
         .w_full()
-        .p(px(16.))
-        .gap(px(12.))
+        .p(zpx(16.))
+        .gap(zpx(12.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()

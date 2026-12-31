@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{AssetSource, Hsla, Result, SharedString, Styled as _, px};
+use gpui_kit::{AssetSource, Hsla, Result, SharedString, Styled as _};
+
+use crate::ui::layout::zpx;
 
 pub use gpui_kit::assets::IconName as CatalogIcon;
 
@@ -29,5 +31,5 @@ impl AssetSource for AppAssets {
 }
 
 pub fn lucide_icon(name: CatalogIcon, size_px: f32, color: Hsla) -> Icon {
-    Icon::new(name).size(px(size_px)).text_color(color)
+    Icon::new(name).size(zpx(size_px)).text_color(color)
 }

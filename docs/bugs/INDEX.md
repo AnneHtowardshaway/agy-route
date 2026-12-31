@@ -7,9 +7,9 @@
 
 | 指标 | `P0` | `P1` | `P2` | `P3` | 合计 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **活跃未解决 (`active/`)** | 2 | 14 | 7 | 2 | **25** |
+| **活跃未解决 (`active/`)** | 2 | 15 | 7 | 2 | **26** |
 | **已解决归档 (`archive/`)** | 0 | 5 | 2 | 0 | **7** |
-| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-20` | `BUG-P2-10` | `BUG-P3-03` | — |
+| **下一可用编号 (`Next ID`)** | `BUG-P0-03` | `BUG-P1-21` | `BUG-P2-10` | `BUG-P3-03` | — |
 
 ---
 
@@ -26,7 +26,7 @@
 | `BUG-P1-05` | **P1** | W1 | `SaveSettings` / `/api/reload` / 换绑节点在不关停桌面端时静默热切 `:18921` 出口导致 IP 瞬移或串号 | [BUG-P1-05](active/proxy-routing/BUG-P1-05-hot-reload-active-ide-route.md) |
 | `BUG-P1-07` | **P1** | W1 | 分流保护域缺失 Google ccTLD / `gmail.com` / `web.app`；桌面端缺 `--host-resolver-rules` 与本机 DNS 泄漏点 | [BUG-P1-07](active/proxy-routing/BUG-P1-07-split-cctld-and-local-dns.md) |
 
-## 3. 桌面端生命周期 / 本地隔离 / `agyr` CLI（`active/desktop-cli/` · 7 项）
+## 3. 桌面端生命周期 / 本地隔离 / `agyr` CLI（`active/desktop-cli/` · 8 项）
 
 | 编号 | 级别 | 波次 | 摘要 | 详情文件 |
 | :--- | :---: | :---: | :--- | :--- |
@@ -36,6 +36,7 @@
 | `BUG-P1-04` | **P1** | W1 | `agyr next` 跳预检并经 `/api/reload` 间接热切 `:18921`；`agyr-<alias>` 2.5s 盲等且 `SIGINT` 跳过还原 | [BUG-P1-04](active/desktop-cli/BUG-P1-04-agyr-next-reload-and-blind-wait.md) |
 | `BUG-P1-06` | **P1** | W1 | macOS `close_desktop_processes` 在 `SIGKILL` 兜底阶段遗漏 Helper 与 Extension Host 孤儿子进程 | [BUG-P1-06](active/desktop-cli/BUG-P1-06-macos-sigkill-orphan-helpers.md) |
 | `BUG-P1-17` | **P1** | W2 | 三端产品（`Antigravity` 2.x / `Antigravity IDE` / `agy` CLI）切号全局强耦合，GUI 缺 `Ide` 托管且新版 IDE `agy --hub` 进程识别失配 | [BUG-P1-17](active/desktop-cli/BUG-P1-17-tri-product-switch-coupling-and-ide-hub.md) |
+| `BUG-P1-20` | **P1** | W2 | macOS Keychain 新增 `antigravity-unified` 项，`agy-route` 仅读写旧项 `antigravity` 导致误判「未登录」与 `:18921` 断连 | [BUG-P1-20](active/desktop-cli/BUG-P1-20-antigravity-unified-keychain-account.md) |
 | `BUG-P3-01` | **P3** | W4 | `agy-route-cli`（`ls` / `current` / `bridge status`）终端表格输出尚未联动账号一键隐私遮蔽 | [BUG-P3-01](active/desktop-cli/BUG-P3-01-cli-privacy-mask-unlinked.md) |
 
 ## 4. MCP 多号并发调度与配置（`active/mcp-concurrency/` · 3 项）

@@ -1,64 +1,77 @@
-//! 亮/暗双色板与白色毛玻璃设计 token（对齐 vps-switch 视觉规范）。
+//! 多预设亮/暗双色板与设计 token（支持 Zinc 玻璃 / 石墨暗夜 / 靛蓝晴空 / 护眼暖纸 + 强调色 + 密度）。
 //!
-//! 极度克制的单色 Zinc 灰白玻璃层次：
-//! - 亮色：`#f9fafb → #f1f3f6` 柔和渐变底 + `white/82` 毛玻璃卡片 + `zinc-200/85` 1px 细边 + 炭黑 `#18181b` 主按钮；
-//! - 暗色：`#111215 → #090a0c` 深炭底 + `#18181b/78` 磨砂卡片 + 纯白 `#f4f4f5` 反相主按钮；
-//! - 全屏仅通过发光小状态灯（翡翠绿/琥珀/红）与右上角唯一橙色 `#f97316` 加号圆钮表达高饱和重点。
+//! - 保持默认 Zinc 预设的极简灰白/深炭磨砂玻璃层次；
+//! - 语义状态色（翡翠绿 / 琥珀 / 红 / 灰）独立于强调色，确保告警语义始终清晰一致；
+//! - 向后兼容 `Palette::for_mode(is_dark)`、`Palette::light()` 与 `Palette::dark()`。
 
 use gpui_kit::*;
+
+use crate::ui::theme::{
+    QuotaBarStyle, QuotaColorMode, QuotaResetFormat, ThemeAccent, ThemePreset, UiDensity,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub is_dark: bool,
-    /// 页面顶部渐变起色（亮 `#f9fafb` / 暗 `#111215`）
+    pub preset: ThemePreset,
+    pub accent: ThemeAccent,
+    pub density: UiDensity,
+    pub quota_bar_style: QuotaBarStyle,
+    pub quota_color_mode: QuotaColorMode,
+    pub quota_reset_format: QuotaResetFormat,
+    /// 页面顶部渐变起色
     pub page_grad_start: Hsla,
-    /// 页面底部渐变止色（亮 `#f1f3f6` / 暗 `#090a0c`）
+    /// 页面底部渐变止色
     pub page_grad_end: Hsla,
     pub page_bg: Hsla,
     pub sidebar_bg: Hsla,
-    /// 顶栏毛玻璃底（亮 `white/92` / 暗 `#11131a/90`）
+    /// 顶栏毛玻璃底
     pub topbar_bg: Hsla,
     pub topbar_border: Hsla,
-    /// 顶栏统一导航轨道底槽（亮冷雾灰蓝 / 暗深蓝炭）
+    /// 顶栏统一导航轨道底槽
     pub nav_track_bg: Hsla,
-    /// 卡片默认毛玻璃底（亮 `white/82` / 暗 `#18181b/78`）
+    /// 卡片默认毛玻璃底
     pub card_bg: Hsla,
-    /// 纯色卡片底（亮 `#ffffff` / 暗 `#18181b`）
+    /// 纯色卡片底
     pub card_solid_bg: Hsla,
-    /// 卡片悬停底（亮 `white/95` / 暗 `#27272a/92`）
+    /// 卡片悬停底
     pub card_hover_bg: Hsla,
-    /// 卡片选中/激活底（亮 `#ffffff` / 暗 `#27272a`）
+    /// 卡片选中/激活底
     pub card_active_bg: Hsla,
-    /// 浮层/抽屉/弹窗毛玻璃底（亮 `white/90` / 暗 `#18181b/92`）
+    /// 浮层/抽屉/弹窗毛玻璃底
     pub panel_bg: Hsla,
-    /// 次级浅底（胶囊/代码块/进度条轨道，亮 `#f4f4f5` / 暗 `#27272a`）
+    /// 次级浅底（胶囊/代码块/进度条轨道）
     pub subtle_bg: Hsla,
-    /// 更浅块底（亮 `#fafafa` / 暗 `#141417`）
+    /// 更浅块底
     pub muted_surface_bg: Hsla,
-    /// 常规细边框（亮 `zinc-200/85` / 暗 `zinc-800`）
+    /// 常规细边框
     pub border: Hsla,
-    /// 弱分隔线（亮 `#f1f2f4` / 暗 `zinc-800/70`）
+    /// 弱分隔线
     pub divider: Hsla,
-    /// 选中态锐利边框（亮 `zinc-900/25` / 暗 `zinc-100/25`）
+    /// 选中态锐利边框
     pub border_strong: Hsla,
-    /// 主文字（亮 `zinc-900` `#18181b` / 暗 `zinc-100` `#f4f4f5`）
+    /// 主文字
     pub text_primary: Hsla,
-    /// 次文字（亮 `zinc-600` `#52525b` / 暗 `zinc-300` `#d4d4d8`）
+    /// 次文字
     pub text_secondary: Hsla,
-    /// 灰文字（亮 `zinc-500` `#71717a` / 暗 `zinc-400` `#a1a1aa`）
+    /// 灰文字
     pub text_muted: Hsla,
-    /// 弱文字（亮 `zinc-400` `#a1a1aa` / 暗 `zinc-500` `#71717a`）
+    /// 弱文字
     pub text_faint: Hsla,
-    /// 主按钮底（亮炭黑 `#18181b` / 暗纯白 `#f4f4f5`）
+    /// 主按钮底（默认炭黑/反白，选中强调色时切换对应主题色）
     pub primary_bg: Hsla,
     pub primary_grad_end: Hsla,
-    /// 主按钮文字（亮纯白 `#ffffff` / 暗炭黑 `#18181b`）
+    /// 主按钮文字
     pub primary_fg: Hsla,
-    /// 新增圆钮橙色 `#f97316`
+    /// 主题强调色主值/轻底/描边（Neutral 时收敛为中性炭灰/白）
+    pub accent_primary: Hsla,
+    pub accent_tint: Hsla,
+    pub accent_border: Hsla,
+    /// 新增圆钮橙色
     pub accent_orange: Hsla,
-    /// 收藏/星标琥珀 `#f59e0b`
+    /// 收藏/星标琥珀
     pub accent_amber: Hsla,
-    /// 兼容旧字段：收敛为克制中性炭灰或微蓝
+    /// 兼容旧字段：收敛为中性色或随强调色微调
     pub accent_indigo: Hsla,
     pub accent_blue: Hsla,
     pub accent_cyan: Hsla,
@@ -68,7 +81,7 @@ pub struct Palette {
     pub status_warn: Hsla,
     pub status_err: Hsla,
     pub status_idle: Hsla,
-    /// 克制轻底色（极低透明度，告别彩色药丸堆砌）
+    /// 轻底色
     pub ok_tint: Hsla,
     pub warn_tint: Hsla,
     pub err_tint: Hsla,
@@ -80,12 +93,242 @@ pub struct Palette {
 
 impl Palette {
     pub fn for_mode(is_dark: bool) -> Self {
-        if is_dark { Self::dark() } else { Self::light() }
+        Self::for_theme(
+            is_dark,
+            ThemePreset::Zinc,
+            ThemeAccent::Neutral,
+            UiDensity::Comfortable,
+        )
     }
 
     pub fn light() -> Self {
+        Self::for_mode(false)
+    }
+
+    pub fn dark() -> Self {
+        Self::for_mode(true)
+    }
+
+    /// 按 `(is_dark, preset, accent, density)` 生成完整设计 Token 色板。
+    pub fn for_theme(
+        is_dark: bool,
+        preset: ThemePreset,
+        accent: ThemeAccent,
+        density: UiDensity,
+    ) -> Self {
+        let mut p = match (preset, is_dark) {
+            (ThemePreset::Zinc, false) => Self::base_light(),
+            (ThemePreset::Zinc, true) => Self::base_dark(),
+            (ThemePreset::Graphite, false) => Self {
+                page_grad_start: Hsla::from(rgb(0xeef2f6)),
+                page_grad_end: Hsla::from(rgb(0xe3e9f1)),
+                page_bg: Hsla::from(rgb(0xe9edf3)),
+                sidebar_bg: Hsla::from(rgb(0xfcfdfe)).opacity(0.90),
+                topbar_bg: Hsla::from(rgb(0xfcfdfe)).opacity(0.94),
+                topbar_border: Hsla::from(rgb(0xcbd5e1)).opacity(0.90),
+                nav_track_bg: Hsla::from(rgb(0xe6ebf2)),
+                card_bg: Hsla::from(rgb(0xfcfdfe)).opacity(0.96),
+                card_solid_bg: Hsla::from(rgb(0xfcfdfe)),
+                card_hover_bg: Hsla::from(rgb(0xffffff)),
+                card_active_bg: Hsla::from(rgb(0xf8fafc)),
+                panel_bg: Hsla::from(rgb(0xfcfdfe)).opacity(0.98),
+                subtle_bg: Hsla::from(rgb(0xe8edf4)),
+                muted_surface_bg: Hsla::from(rgb(0xf2f5f9)),
+                border: Hsla::from(rgb(0xd4dce6)).opacity(0.95),
+                divider: Hsla::from(rgb(0xe2e8f0)),
+                border_strong: Hsla::from(rgb(0x0f172a)).opacity(0.24),
+                text_primary: Hsla::from(rgb(0x0f172a)),
+                text_secondary: Hsla::from(rgb(0x334155)),
+                text_muted: Hsla::from(rgb(0x64748b)),
+                text_faint: Hsla::from(rgb(0x94a3b8)),
+                primary_bg: Hsla::from(rgb(0x1e293b)),
+                primary_grad_end: Hsla::from(rgb(0x0f172a)),
+                primary_fg: Hsla::from(rgb(0xffffff)),
+                ..Self::base_light()
+            },
+            (ThemePreset::Graphite, true) => Self {
+                page_grad_start: Hsla::from(rgb(0x090c12)),
+                page_grad_end: Hsla::from(rgb(0x05070b)),
+                page_bg: Hsla::from(rgb(0x080a0f)),
+                sidebar_bg: Hsla::from(rgb(0x0d1119)).opacity(0.92),
+                topbar_bg: Hsla::from(rgb(0x0f141e)).opacity(0.94),
+                topbar_border: Hsla::from(rgb(0x222b3a)).opacity(0.92),
+                nav_track_bg: Hsla::from(rgb(0x141b27)),
+                card_bg: Hsla::from(rgb(0x11161f)).opacity(0.92),
+                card_solid_bg: Hsla::from(rgb(0x141a24)),
+                card_hover_bg: Hsla::from(rgb(0x1c2433)).opacity(0.96),
+                card_active_bg: Hsla::from(rgb(0x18202d)),
+                panel_bg: Hsla::from(rgb(0x11161f)).opacity(0.98),
+                subtle_bg: Hsla::from(rgb(0x1a2230)),
+                muted_surface_bg: Hsla::from(rgb(0x0e131c)),
+                border: Hsla::from(rgb(0x242e3f)),
+                divider: Hsla::from(rgb(0x1e2736)),
+                border_strong: Hsla::from(rgb(0xe2e8f0)).opacity(0.28),
+                text_primary: Hsla::from(rgb(0xeef2f7)),
+                text_secondary: Hsla::from(rgb(0xcbd5e1)),
+                text_muted: Hsla::from(rgb(0x94a3b8)),
+                text_faint: Hsla::from(rgb(0x64748b)),
+                primary_bg: Hsla::from(rgb(0xe2e8f0)),
+                primary_grad_end: Hsla::from(rgb(0xcbd5e1)),
+                primary_fg: Hsla::from(rgb(0x0f172a)),
+                ..Self::base_dark()
+            },
+            (ThemePreset::Indigo, false) => Self {
+                page_grad_start: Hsla::from(rgb(0xf2f5fd)),
+                page_grad_end: Hsla::from(rgb(0xe7ecf8)),
+                page_bg: Hsla::from(rgb(0xedf1fa)),
+                sidebar_bg: Hsla::from(rgb(0xffffff)).opacity(0.86),
+                topbar_bg: Hsla::from(rgb(0xffffff)).opacity(0.92),
+                topbar_border: Hsla::from(rgb(0xdbe2f4)).opacity(0.92),
+                nav_track_bg: Hsla::from(rgb(0xe6ebf8)),
+                card_bg: Hsla::from(rgb(0xffffff)).opacity(0.94),
+                card_solid_bg: Hsla::from(rgb(0xffffff)),
+                card_hover_bg: Hsla::from(rgb(0xfafcff)),
+                card_active_bg: Hsla::from(rgb(0xf4f7ff)),
+                panel_bg: Hsla::from(rgb(0xffffff)).opacity(0.96),
+                subtle_bg: Hsla::from(rgb(0xecf0fa)),
+                muted_surface_bg: Hsla::from(rgb(0xf5f7fd)),
+                border: Hsla::from(rgb(0xdbe2f4)).opacity(0.95),
+                divider: Hsla::from(rgb(0xe8edf9)),
+                border_strong: Hsla::from(rgb(0x4f46e5)).opacity(0.32),
+                text_primary: Hsla::from(rgb(0x171b2e)),
+                text_secondary: Hsla::from(rgb(0x3f4866)),
+                text_muted: Hsla::from(rgb(0x5c6684)),
+                text_faint: Hsla::from(rgb(0x949eb8)),
+                primary_bg: Hsla::from(rgb(0x312e81)),
+                primary_grad_end: Hsla::from(rgb(0x1e1b4b)),
+                primary_fg: Hsla::from(rgb(0xffffff)),
+                ..Self::base_light()
+            },
+            (ThemePreset::Indigo, true) => Self {
+                page_grad_start: Hsla::from(rgb(0x0c1224)),
+                page_grad_end: Hsla::from(rgb(0x070b18)),
+                page_bg: Hsla::from(rgb(0x0a0f1f)),
+                sidebar_bg: Hsla::from(rgb(0x10172b)).opacity(0.90),
+                topbar_bg: Hsla::from(rgb(0x111930)).opacity(0.93),
+                topbar_border: Hsla::from(rgb(0x283354)).opacity(0.92),
+                nav_track_bg: Hsla::from(rgb(0x19223d)),
+                card_bg: Hsla::from(rgb(0x151c33)).opacity(0.90),
+                card_solid_bg: Hsla::from(rgb(0x17203a)),
+                card_hover_bg: Hsla::from(rgb(0x202b4b)).opacity(0.95),
+                card_active_bg: Hsla::from(rgb(0x1d2745)),
+                panel_bg: Hsla::from(rgb(0x151c33)).opacity(0.97),
+                subtle_bg: Hsla::from(rgb(0x1f2a47)),
+                muted_surface_bg: Hsla::from(rgb(0x11182c)),
+                border: Hsla::from(rgb(0x283354)),
+                divider: Hsla::from(rgb(0x222c49)),
+                border_strong: Hsla::from(rgb(0x818cf8)).opacity(0.38),
+                text_primary: Hsla::from(rgb(0xeef2ff)),
+                text_secondary: Hsla::from(rgb(0xc7d2fe)),
+                text_muted: Hsla::from(rgb(0x94a3c7)),
+                text_faint: Hsla::from(rgb(0x647296)),
+                primary_bg: Hsla::from(rgb(0xe0e7ff)),
+                primary_grad_end: Hsla::from(rgb(0xc7d2fe)),
+                primary_fg: Hsla::from(rgb(0x1e1b4b)),
+                ..Self::base_dark()
+            },
+            (ThemePreset::Paper, false) => Self {
+                page_grad_start: Hsla::from(rgb(0xf6f3ec)),
+                page_grad_end: Hsla::from(rgb(0xede8de)),
+                page_bg: Hsla::from(rgb(0xf2eee6)),
+                sidebar_bg: Hsla::from(rgb(0xfcfaf6)).opacity(0.90),
+                topbar_bg: Hsla::from(rgb(0xfcfaf6)).opacity(0.94),
+                topbar_border: Hsla::from(rgb(0xdfd7ca)).opacity(0.95),
+                nav_track_bg: Hsla::from(rgb(0xeae4d9)),
+                card_bg: Hsla::from(rgb(0xfcfaf6)).opacity(0.96),
+                card_solid_bg: Hsla::from(rgb(0xfefcf9)),
+                card_hover_bg: Hsla::from(rgb(0xffffff)),
+                card_active_bg: Hsla::from(rgb(0xf7f3ec)),
+                panel_bg: Hsla::from(rgb(0xfcfaf6)).opacity(0.98),
+                subtle_bg: Hsla::from(rgb(0xeee9df)),
+                muted_surface_bg: Hsla::from(rgb(0xf6f2ea)),
+                border: Hsla::from(rgb(0xe1dacf)),
+                divider: Hsla::from(rgb(0xebe5da)),
+                border_strong: Hsla::from(rgb(0x44403c)).opacity(0.26),
+                text_primary: Hsla::from(rgb(0x292524)),
+                text_secondary: Hsla::from(rgb(0x57534e)),
+                text_muted: Hsla::from(rgb(0x78716c)),
+                text_faint: Hsla::from(rgb(0xa8a29e)),
+                primary_bg: Hsla::from(rgb(0x292524)),
+                primary_grad_end: Hsla::from(rgb(0x1c1917)),
+                primary_fg: Hsla::from(rgb(0xfafaf9)),
+                ..Self::base_light()
+            },
+            (ThemePreset::Paper, true) => Self {
+                page_grad_start: Hsla::from(rgb(0x171412)),
+                page_grad_end: Hsla::from(rgb(0x100e0c)),
+                page_bg: Hsla::from(rgb(0x141210)),
+                sidebar_bg: Hsla::from(rgb(0x1c1916)).opacity(0.92),
+                topbar_bg: Hsla::from(rgb(0x1d1916)).opacity(0.94),
+                topbar_border: Hsla::from(rgb(0x38312b)),
+                nav_track_bg: Hsla::from(rgb(0x26211d)),
+                card_bg: Hsla::from(rgb(0x201c18)).opacity(0.92),
+                card_solid_bg: Hsla::from(rgb(0x241f1b)),
+                card_hover_bg: Hsla::from(rgb(0x2d2722)).opacity(0.96),
+                card_active_bg: Hsla::from(rgb(0x2a241f)),
+                panel_bg: Hsla::from(rgb(0x201c18)).opacity(0.98),
+                subtle_bg: Hsla::from(rgb(0x2c2621)),
+                muted_surface_bg: Hsla::from(rgb(0x191613)),
+                border: Hsla::from(rgb(0x38312b)),
+                divider: Hsla::from(rgb(0x302a25)),
+                border_strong: Hsla::from(rgb(0xe7dfd4)).opacity(0.28),
+                text_primary: Hsla::from(rgb(0xf5f0e8)),
+                text_secondary: Hsla::from(rgb(0xd6cfc5)),
+                text_muted: Hsla::from(rgb(0xa8a29e)),
+                text_faint: Hsla::from(rgb(0x78716c)),
+                primary_bg: Hsla::from(rgb(0xf5f0e8)),
+                primary_grad_end: Hsla::from(rgb(0xe7dfd4)),
+                primary_fg: Hsla::from(rgb(0x1c1917)),
+                ..Self::base_dark()
+            },
+        };
+
+        p.preset = preset;
+        p.accent = accent;
+        p.density = density;
+
+        // 强调色覆盖（Neutral 保留默认克制炭黑/反白美学）
+        if accent != ThemeAccent::Neutral {
+            let (main_rgb, end_rgb, fg_rgb) = match (accent, is_dark) {
+                (ThemeAccent::Indigo, false) => (0x4f46e5, 0x4338ca, 0xffffff),
+                (ThemeAccent::Indigo, true) => (0x6366f1, 0x4f46e5, 0xffffff),
+                (ThemeAccent::Emerald, false) => (0x059669, 0x047857, 0xffffff),
+                (ThemeAccent::Emerald, true) => (0x10b981, 0x059669, 0x052e16),
+                (ThemeAccent::Amber, false) => (0xd97706, 0xb45309, 0xffffff),
+                (ThemeAccent::Amber, true) => (0xf59e0b, 0xd97706, 0x1c1917),
+                (ThemeAccent::Orange, false) => (0xea580c, 0xc2410c, 0xffffff),
+                (ThemeAccent::Orange, true) => (0xf97316, 0xea580c, 0x1c1917),
+                (ThemeAccent::Sky, false) => (0x0284c7, 0x0369a1, 0xffffff),
+                (ThemeAccent::Sky, true) => (0x0ea5e9, 0x0284c7, 0x082f49),
+                (ThemeAccent::Neutral, _) => unreachable!(),
+            };
+            let swatch = Hsla::from(rgb(accent.swatch_rgb(is_dark)));
+            p.accent_primary = swatch;
+            p.accent_tint = swatch.opacity(if is_dark { 0.16 } else { 0.10 });
+            p.accent_border = swatch.opacity(if is_dark { 0.42 } else { 0.30 });
+            p.primary_bg = Hsla::from(rgb(main_rgb));
+            p.primary_grad_end = Hsla::from(rgb(end_rgb));
+            p.primary_fg = Hsla::from(rgb(fg_rgb));
+            p.accent_indigo = swatch;
+            p.indigo_tint = p.accent_tint;
+        } else {
+            p.accent_primary = p.primary_bg;
+            p.accent_tint = p.indigo_tint;
+            p.accent_border = p.border_strong;
+        }
+
+        p
+    }
+
+    fn base_light() -> Self {
         Self {
             is_dark: false,
+            preset: ThemePreset::Zinc,
+            accent: ThemeAccent::Neutral,
+            density: UiDensity::Comfortable,
+            quota_bar_style: QuotaBarStyle::Continuous,
+            quota_color_mode: QuotaColorMode::Status,
+            quota_reset_format: QuotaResetFormat::Countdown,
             page_grad_start: Hsla::from(rgb(0xf3f5f9)),
             page_grad_end: Hsla::from(rgb(0xeaedf4)),
             page_bg: Hsla::from(rgb(0xf0f2f7)),
@@ -110,6 +353,9 @@ impl Palette {
             primary_bg: Hsla::from(rgb(0x18181b)),
             primary_grad_end: Hsla::from(rgb(0x09090b)),
             primary_fg: Hsla::from(rgb(0xffffff)),
+            accent_primary: Hsla::from(rgb(0x18181b)),
+            accent_tint: Hsla::from(rgb(0x18181b)).opacity(0.06),
+            accent_border: Hsla::from(rgb(0x18181b)).opacity(0.22),
             accent_orange: Hsla::from(rgb(0xea580c)),
             accent_amber: Hsla::from(rgb(0xd97706)),
             accent_indigo: Hsla::from(rgb(0x27272a)),
@@ -130,9 +376,15 @@ impl Palette {
         }
     }
 
-    pub fn dark() -> Self {
+    fn base_dark() -> Self {
         Self {
             is_dark: true,
+            preset: ThemePreset::Zinc,
+            accent: ThemeAccent::Neutral,
+            density: UiDensity::Comfortable,
+            quota_bar_style: QuotaBarStyle::Continuous,
+            quota_color_mode: QuotaColorMode::Status,
+            quota_reset_format: QuotaResetFormat::Countdown,
             page_grad_start: Hsla::from(rgb(0x0f1117)),
             page_grad_end: Hsla::from(rgb(0x090b10)),
             page_bg: Hsla::from(rgb(0x0c0e14)),
@@ -157,6 +409,9 @@ impl Palette {
             primary_bg: Hsla::from(rgb(0xf4f4f5)),
             primary_grad_end: Hsla::from(rgb(0xe4e4e7)),
             primary_fg: Hsla::from(rgb(0x18181b)),
+            accent_primary: Hsla::from(rgb(0xf4f4f5)),
+            accent_tint: Hsla::from(rgb(0xffffff)).opacity(0.08),
+            accent_border: Hsla::from(rgb(0xf4f4f5)).opacity(0.24),
             accent_orange: Hsla::from(rgb(0xf97316)),
             accent_amber: Hsla::from(rgb(0xfbbf24)),
             accent_indigo: Hsla::from(rgb(0xf4f4f5)),
@@ -177,7 +432,20 @@ impl Palette {
         }
     }
 
-    /// 页面主背景柔和线性渐变（亮 `#f9fafb → #f1f3f6` / 暗 `#111215 → #090a0c`）。
+    pub fn is_compact(&self) -> bool {
+        self.density == UiDensity::Compact
+    }
+
+    /// 密度留白缩放（保持字号可读，仅微调间距）。
+    pub fn scale(&self, comfortable_px: f32) -> f32 {
+        if self.is_compact() {
+            (comfortable_px * 0.82).max(2.0)
+        } else {
+            comfortable_px
+        }
+    }
+
+    /// 页面主背景柔和线性渐变。
     pub fn page_background(&self) -> Background {
         linear_gradient(
             180.,
@@ -186,7 +454,7 @@ impl Palette {
         )
     }
 
-    /// 主按钮纯炭黑/反白高级填充（取代旧蓝青渐变）。
+    /// 主按钮高级渐变填充（随强调色自动联动）。
     pub fn brand_gradient(&self) -> Background {
         linear_gradient(
             180.,
@@ -195,24 +463,16 @@ impl Palette {
         )
     }
 
-    /// 顶栏激活导航项的宝石靛蓝渐变。
+    /// 顶栏激活导航项的渐变（兼容旧调用）。
     pub fn nav_active_gradient(&self) -> Background {
-        if self.is_dark {
-            linear_gradient(
-                135.,
-                linear_color_stop(Hsla::from(rgb(0x4f46e5)), 0.),
-                linear_color_stop(Hsla::from(rgb(0x3b82f6)), 1.),
-            )
-        } else {
-            linear_gradient(
-                135.,
-                linear_color_stop(Hsla::from(rgb(0x4f46e5)), 0.),
-                linear_color_stop(Hsla::from(rgb(0x2563eb)), 1.),
-            )
-        }
+        linear_gradient(
+            135.,
+            linear_color_stop(self.primary_bg, 0.),
+            linear_color_stop(self.primary_grad_end, 1.),
+        )
     }
 
-    /// 顶栏激活胶囊克制中性阴影（不再发蓝紫光）。
+    /// 顶栏激活胶囊克制阴影。
     pub fn nav_active_shadow(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
             color: Hsla::from(rgb(0x000000)).opacity(if self.is_dark { 0.32 } else { 0.08 }),
@@ -241,7 +501,7 @@ impl Palette {
         )
     }
 
-    /// 卡片阴影（对齐 vps-switch：默认极淡 0 1px 4px，强调态柔和 0 4px 18px）。
+    /// 卡片阴影。
     pub fn card_shadow(&self, emphasized: bool) -> Vec<BoxShadow> {
         let alpha = if self.is_dark { 0.42 } else { 0.10 };
         let base_alpha = if self.is_dark { 0.18 } else { 0.02 };
@@ -276,23 +536,67 @@ impl Palette {
         }]
     }
 
+    pub fn with_quota_prefs(
+        mut self,
+        bar_style: QuotaBarStyle,
+        color_mode: QuotaColorMode,
+        reset_format: QuotaResetFormat,
+    ) -> Self {
+        self.quota_bar_style = bar_style;
+        self.quota_color_mode = color_mode;
+        self.quota_reset_format = reset_format;
+        self
+    }
+
     pub fn quota_color(&self, pct: i32) -> Hsla {
-        if pct >= 50 {
-            self.status_ok
-        } else if pct >= 20 {
-            self.status_warn
-        } else {
-            self.status_err
+        match self.quota_color_mode {
+            QuotaColorMode::Status => {
+                if pct >= 50 {
+                    self.status_ok
+                } else if pct >= 20 {
+                    self.status_warn
+                } else {
+                    self.status_err
+                }
+            }
+            QuotaColorMode::Accent => {
+                if pct <= 10 {
+                    self.status_err
+                } else {
+                    self.accent_primary
+                }
+            }
+            QuotaColorMode::Mono => {
+                if pct >= 50 {
+                    self.text_primary
+                } else if pct >= 20 {
+                    self.text_secondary
+                } else {
+                    self.text_muted
+                }
+            }
         }
     }
 
     pub fn quota_tint(&self, pct: i32) -> Hsla {
-        if pct >= 50 {
-            self.ok_tint
-        } else if pct >= 20 {
-            self.warn_tint
-        } else {
-            self.err_tint
+        match self.quota_color_mode {
+            QuotaColorMode::Status => {
+                if pct >= 50 {
+                    self.ok_tint
+                } else if pct >= 20 {
+                    self.warn_tint
+                } else {
+                    self.err_tint
+                }
+            }
+            QuotaColorMode::Accent => {
+                if pct <= 10 {
+                    self.err_tint
+                } else {
+                    self.accent_tint
+                }
+            }
+            QuotaColorMode::Mono => self.subtle_bg,
         }
     }
 }

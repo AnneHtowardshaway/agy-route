@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{section_card, section_title, status_dot, toggle_switch};
@@ -17,10 +18,10 @@ use crate::ui::workspace::Workspace;
 fn path_field(label: &'static str, input: Input, palette: &Palette) -> impl IntoElement {
     v_flex()
         .w_full()
-        .gap(px(5.))
+        .gap(zpx(5.))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
                 .child(label),
@@ -32,15 +33,15 @@ fn action_btn(id: &'static str, label: &'static str, palette: &Palette) -> State
     div()
         .id(id)
         .flex_shrink_0()
-        .px(px(10.))
-        .py(px(5.))
+        .px(zpx(10.))
+        .py(zpx(5.))
         .rounded_lg()
         .bg(palette.card_solid_bg)
         .border_1()
         .border_color(palette.border)
         .cursor_pointer()
         .hover(|s| s.bg(palette.subtle_bg).border_color(palette.border_strong))
-        .text_size(px(11.5))
+        .text_size(zpx(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.text_primary)
         .child(label)
@@ -55,15 +56,15 @@ fn save_paths_btn(
     h_flex()
         .id(id)
         .items_center()
-        .gap(px(5.))
-        .px(px(12.))
-        .py(px(6.))
+        .gap(zpx(5.))
+        .px(zpx(12.))
+        .py(zpx(6.))
         .rounded_xl()
         .bg(palette.primary_bg)
         .shadow(palette.button_shadow())
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .text_size(px(11.5))
+        .text_size(zpx(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.primary_fg)
         .on_click(move |_, _, cx| {
@@ -98,38 +99,39 @@ pub fn render_ide(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
-        .pr(px(4.))
-        .pb(px(16.))
+        .gap(zpx(14.))
+        .pr(zpx(4.))
+        .pb(zpx(16.))
         // 页头：标题 + 探测状态 + 保存路径按钮
         .child(
             h_flex()
                 .w_full()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("Antigravity IDE"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(if ag_ok {
                                     palette.ok_tint
                                 } else {
                                     palette.warn_tint
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if ag_ok {
                                     palette.status_ok
@@ -152,7 +154,7 @@ pub fn render_ide(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("启用原生界面增强"),
@@ -179,7 +181,7 @@ pub fn render_ide(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("中文汉化"),
@@ -205,7 +207,7 @@ pub fn render_ide(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("紧凑排版"),
@@ -233,24 +235,24 @@ pub fn render_ide(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(zpx(7.))
                                         .child(status_dot(
                                             if ag_ok {
                                                 palette.status_ok
@@ -262,7 +264,7 @@ pub fn render_ide(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(if ag_ok {
@@ -274,7 +276,7 @@ pub fn render_ide(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .text_color(palette.text_muted)
                                         .truncate()
                                         .child(ag_path_hint),
@@ -284,7 +286,7 @@ pub fn render_ide(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(action_btn("btn-detect-ag-ide", "重新探测", palette).on_click(
                                     move |_, _, cx| {
                                         let _ = this_detect.update(cx, |w, _| {
@@ -306,19 +308,19 @@ pub fn render_ide(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(zpx(7.))
                                 .child(status_dot(
                                     if ws.ide_shortcut_installed {
                                         palette.status_ok
@@ -330,7 +332,7 @@ pub fn render_ide(
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(if ws.ide_shortcut_installed {
@@ -350,12 +352,12 @@ pub fn render_ide(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
                                         .id("btn-install-ide-shortcut")
-                                        .px(px(10.))
-                                        .py(px(5.))
+                                        .px(zpx(10.))
+                                        .py(zpx(5.))
                                         .rounded_lg()
                                         .bg(if ws.ide_shortcut_installed {
                                             palette.card_solid_bg
@@ -370,7 +372,7 @@ pub fn render_ide(
                                         })
                                         .cursor_pointer()
                                         .hover(|s| s.opacity(0.9))
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if ws.ide_shortcut_installed {
                                             palette.text_primary
@@ -392,15 +394,15 @@ pub fn render_ide(
                                     el.child(
                                         div()
                                             .id("btn-remove-ide-shortcut")
-                                            .px(px(9.))
-                                            .py(px(5.))
+                                            .px(zpx(9.))
+                                            .py(zpx(5.))
                                             .rounded_lg()
                                             .bg(palette.card_solid_bg)
                                             .border_1()
                                             .border_color(palette.border)
                                             .cursor_pointer()
                                             .hover(|s| s.border_color(palette.status_err))
-                                            .text_size(px(11.5))
+                                            .text_size(zpx(11.5))
                                             .text_color(palette.text_muted)
                                             .on_click(move |_, _, cx| {
                                                 let _ = this_remove_shortcut.update(cx, |w, _| {
@@ -415,7 +417,7 @@ pub fn render_ide(
                 .child(
                     h_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(div().flex_1().child(path_field(
                             "Antigravity 桌面端路径",
                             Input::new(&ws.settings_form.antigravity_classic_executable),
@@ -454,17 +456,17 @@ pub fn render_cli(
     let this_install_cli = this.clone();
     let this_sync_file = this.clone();
 
-    let mut cmd_chips = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut cmd_chips = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for cmd in &ws.cli_shims.generated_commands {
         cmd_chips = cmd_chips.child(
             div()
-                .px(px(8.))
-                .py(px(2.5))
+                .px(zpx(8.))
+                .py(zpx(2.5))
                 .rounded_md()
                 .bg(palette.subtle_bg)
                 .border_1()
                 .border_color(palette.border)
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .child(cmd.clone()),
@@ -476,38 +478,39 @@ pub fn render_cli(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
-        .pr(px(4.))
-        .pb(px(16.))
+        .gap(zpx(14.))
+        .pr(zpx(4.))
+        .pb(zpx(16.))
         // 页头：标题 + 状态 + 保存路径按钮
         .child(
             h_flex()
                 .w_full()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("Antigravity CLI"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(if cli_ok {
                                     palette.ok_tint
                                 } else {
                                     palette.warn_tint
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if cli_ok {
                                     palette.status_ok
@@ -526,24 +529,24 @@ pub fn render_cli(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(zpx(7.))
                                         .child(status_dot(
                                             if shims_installed {
                                                 palette.status_ok
@@ -555,7 +558,7 @@ pub fn render_cli(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(if shims_installed {
@@ -568,7 +571,7 @@ pub fn render_cli(
                                 .when(!ws.cli_shims.shims_dir.is_empty(), |el| {
                                     el.child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_muted)
                                             .truncate()
                                             .child(ws.cli_shims.shims_dir.clone()),
@@ -579,8 +582,8 @@ pub fn render_cli(
                             div()
                                 .id("btn-toggle-cli-shims")
                                 .flex_shrink_0()
-                                .px(px(11.))
-                                .py(px(5.5))
+                                .px(zpx(11.))
+                                .py(zpx(5.5))
                                 .rounded_lg()
                                 .bg(if shims_installed {
                                     palette.card_solid_bg
@@ -595,7 +598,7 @@ pub fn render_cli(
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if shims_installed {
                                     palette.text_primary
@@ -625,7 +628,7 @@ pub fn render_cli(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("将原命令 agy 托管指向 agyr"),
@@ -653,30 +656,30 @@ pub fn render_cli(
                         el.child(
                             h_flex()
                                 .w_full()
-                                .px(px(12.))
-                                .py(px(9.))
+                                .px(zpx(12.))
+                                .py(zpx(9.))
                                 .rounded_xl()
                                 .bg(palette.warn_tint)
                                 .border_1()
                                 .border_color(palette.status_warn)
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.))
+                                .gap(zpx(10.))
                                 .child(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
-                                        .gap(px(2.))
+                                        .gap(zpx(2.))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.status_warn)
                                                 .child("检测到旧版 PowerShell 包装函数冲突"),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(10.5))
+                                                .text_size(zpx(10.5))
                                                 .text_color(palette.text_secondary)
                                                 .truncate()
                                                 .child(conflict_path),
@@ -686,14 +689,14 @@ pub fn render_cli(
                                     div()
                                         .id("btn-clean-legacy-ps-profile")
                                         .flex_shrink_0()
-                                        .px(px(10.))
-                                        .py(px(5.))
+                                        .px(zpx(10.))
+                                        .py(zpx(5.))
                                         .rounded_lg()
                                         .bg(palette.card_solid_bg)
                                         .border_1()
                                         .border_color(palette.status_warn)
                                         .cursor_pointer()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.status_warn)
                                         .on_click(move |_, _, cx| {
@@ -718,24 +721,24 @@ pub fn render_cli(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(zpx(7.))
                                         .child(status_dot(
                                             if sl_enabled {
                                                 palette.status_ok
@@ -749,7 +752,7 @@ pub fn render_cli(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(if sl_enabled {
@@ -764,7 +767,7 @@ pub fn render_cli(
                                 .when(!ws.cli_statusline.settings_path.is_empty(), |el| {
                                     el.child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_muted)
                                             .truncate()
                                             .child(ws.cli_statusline.settings_path.clone()),
@@ -775,8 +778,8 @@ pub fn render_cli(
                             div()
                                 .id("btn-toggle-cli-statusline")
                                 .flex_shrink_0()
-                                .px(px(11.))
-                                .py(px(5.5))
+                                .px(zpx(11.))
+                                .py(zpx(5.5))
                                 .rounded_lg()
                                 .bg(if sl_enabled {
                                     palette.card_solid_bg
@@ -791,7 +794,7 @@ pub fn render_cli(
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if sl_enabled {
                                     palette.text_primary
@@ -826,24 +829,24 @@ pub fn render_cli(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(zpx(12.))
+                        .py(zpx(9.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(zpx(7.))
                                         .child(status_dot(
                                             if cli_ok {
                                                 palette.status_ok
@@ -855,7 +858,7 @@ pub fn render_cli(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(if cli_ok {
@@ -867,7 +870,7 @@ pub fn render_cli(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .text_color(palette.text_muted)
                                         .truncate()
                                         .child(cli_path_hint),
@@ -877,18 +880,18 @@ pub fn render_cli(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .when(!cli_ok, |el| {
                                     el.child(
                                         div()
                                             .id("btn-install-agy-cli")
-                                            .px(px(10.))
-                                            .py(px(5.))
+                                            .px(zpx(10.))
+                                            .py(zpx(5.))
                                             .rounded_lg()
                                             .bg(palette.primary_bg)
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.9))
-                                            .text_size(px(11.5))
+                                            .text_size(zpx(11.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.primary_fg)
                                             .on_click(move |_, _, cx| {
@@ -922,7 +925,7 @@ pub fn render_cli(
                 .child(
                     h_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(div().flex_1().child(path_field(
                             "agy.exe 路径",
                             Input::new(&ws.settings_form.agy_executable),
@@ -939,10 +942,10 @@ pub fn render_cli(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .pt(px(4.))
+                        .pt(zpx(4.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("同步写入 CLI 凭据回退文件"),

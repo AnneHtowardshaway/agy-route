@@ -6,9 +6,15 @@ use gpui_kit::*;
 use crate::core::models::{AccountRecord, BridgeMode, ProxyNode};
 use crate::daemon::BackendCmd;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
+use crate::ui::layout::zpx;
 use crate::ui::palette::Palette;
-use crate::ui::widgets::{format_bytes, status_dot, tier_badge};
-use crate::ui::workspace::{AccountViewMode, ProxyFilter, ToastKind, Workspace};
+use crate::ui::widgets::{
+    card_menu_item, format_bytes, render_inline_note_slot, status_dot, tier_badge,
+};
+use crate::ui::workspace::{
+    AccountViewMode, CardMenuTarget, InlineNoteTarget, ProxyBindStats, ProxyFilter, ToastKind,
+    Workspace,
+};
 
 /// 代理桥接控制台：双列紧凑卡片网格 + 紧凑表格视图 + 多号拥挤风控预警 + 卡片内一键展开改绑。
 pub fn render(
@@ -32,20 +38,22 @@ pub fn render(
     let count_bound = ws
         .proxies
         .iter()
-        .filter(|p| ws.proxy_bind_count(&p.id) > 0)
+        .filter(|p| ws.proxy_bind_stats(&p.id).active > 0)
         .count();
     let count_crowded = ws
         .proxies
         .iter()
         .filter(|p| {
             !(p.source == "local_proxy" || p.nature.contains("本机代理"))
-                && ws.proxy_bind_count(&p.id) >= 3
+                && ws.proxy_bind_stats(&p.id).active >= 3
         })
         .count();
     let count_free = ws
         .proxies
         .iter()
-        .filter(|p| p.enabled && p.hk_redirected != Some(true) && ws.proxy_bind_count(&p.id) == 0)
+        .filter(|p| {
+            p.enabled && p.hk_redirected != Some(true) && ws.proxy_bind_stats(&p.id).active == 0
+        })
         .count();
     let count_risky = ws
         .proxies
@@ -57,15 +65,18 @@ pub fn render(
         .proxies
         .iter()
         .filter(|p| {
-            let bind_cnt = ws.proxy_bind_count(&p.id);
+            let bind_stats = ws.proxy_bind_stats(&p.id);
             let match_filter = match ws.proxy_filter {
                 ProxyFilter::All => true,
                 ProxyFilter::Healthy => p.enabled && p.hk_redirected != Some(true),
-                ProxyFilter::Bound => bind_cnt > 0,
+                ProxyFilter::Bound => bind_stats.active > 0,
                 ProxyFilter::Crowded => {
-                    !(p.source == "local_proxy" || p.nature.contains("本机代理")) && bind_cnt >= 3
+                    !(p.source == "local_proxy" || p.nature.contains("本机代理"))
+                        && bind_stats.active >= 3
                 }
-                ProxyFilter::Free => p.enabled && p.hk_redirected != Some(true) && bind_cnt == 0,
+                ProxyFilter::Free => {
+                    p.enabled && p.hk_redirected != Some(true) && bind_stats.active == 0
+                }
                 ProxyFilter::Risky => !p.enabled || p.hk_redirected == Some(true),
             };
             if !match_filter {
@@ -75,58 +86,60 @@ pub fn render(
                 return true;
             }
             let q = &ws.search_query;
-            p.name.to_ascii_lowercase().contains(q)
-                || p.nature.to_ascii_lowercase().contains(q)
+            p.name.to_lowercase().contains(q)
+                || p.nature.to_lowercase().contains(q)
+                || p.notes.to_lowercase().contains(q)
                 || p.effective_port().to_string().contains(q)
-                || p.masked_upstream().to_ascii_lowercase().contains(q)
+                || p.masked_upstream().to_lowercase().contains(q)
                 || p.last_egress_ip
                     .as_deref()
-                    .map(|ip| ip.to_ascii_lowercase().contains(q))
+                    .map(|ip| ip.to_lowercase().contains(q))
                     .unwrap_or(false)
                 || p.country_code
                     .as_deref()
-                    .map(|cc| cc.to_ascii_lowercase().contains(q))
+                    .map(|cc| cc.to_lowercase().contains(q))
                     .unwrap_or(false)
                 || p.isp
                     .as_deref()
-                    .map(|isp| isp.to_ascii_lowercase().contains(q))
+                    .map(|isp| isp.to_lowercase().contains(q))
                     .unwrap_or(false)
                 || ws
                     .occupants_for_proxy(&p.id)
                     .iter()
-                    .any(|a| a.email.to_ascii_lowercase().contains(q))
+                    .any(|a| a.email.to_lowercase().contains(q))
         })
         .collect();
 
-    // 1. 页面主标题行（对齐账号页：左侧标题 + 计数 + 卡片/列表切换；右侧操作按钮）
+    // 1. 页面主标题行（支持窄屏自动换行）
     let header = h_flex()
         .w_full()
-        .mb(px(10.))
+        .flex_wrap()
+        .mb(zpx(palette.scale(10.)))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(zpx(palette.scale(12.)))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(zpx(10.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("代理桥接"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(palette.subtle_bg)
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_muted)
                                 .child(format!("{} / {}", filtered_proxies.len(), count_all)),
@@ -134,19 +147,19 @@ pub fn render(
                 )
                 .child(
                     h_flex()
-                        .p(px(3.))
+                        .p(zpx(3.))
                         .rounded_lg()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
-                        .gap(px(2.))
+                        .gap(zpx(2.))
                         .child(
                             h_flex()
                                 .id("btn-proxy-view-grid")
                                 .items_center()
-                                .gap(px(4.))
-                                .px(px(8.))
-                                .py(px(4.))
+                                .gap(zpx(4.))
+                                .px(zpx(8.))
+                                .py(zpx(4.))
                                 .rounded_md()
                                 .cursor_pointer()
                                 .bg(if ws.proxy_view_mode == AccountViewMode::Grid {
@@ -154,7 +167,7 @@ pub fn render(
                                 } else {
                                     Hsla::transparent_black()
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if ws.proxy_view_mode == AccountViewMode::Grid {
                                     palette.text_primary
@@ -182,9 +195,9 @@ pub fn render(
                             h_flex()
                                 .id("btn-proxy-view-table")
                                 .items_center()
-                                .gap(px(4.))
-                                .px(px(8.))
-                                .py(px(4.))
+                                .gap(zpx(4.))
+                                .px(zpx(8.))
+                                .py(zpx(4.))
                                 .rounded_md()
                                 .cursor_pointer()
                                 .bg(if ws.proxy_view_mode == AccountViewMode::Table {
@@ -192,7 +205,7 @@ pub fn render(
                                 } else {
                                     Hsla::transparent_black()
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if ws.proxy_view_mode == AccountViewMode::Table {
                                     palette.text_primary
@@ -220,14 +233,14 @@ pub fn render(
         )
         .child(
             h_flex()
-                .gap(px(7.))
+                .gap(zpx(7.))
                 .child(
                     h_flex()
                         .id("btn-proxy-sync")
                         .test_support()
                         .items_center()
                         .justify_center()
-                        .size(px(30.))
+                        .size(zpx(30.))
                         .rounded_lg()
                         .border_1()
                         .border_color(palette.border)
@@ -246,16 +259,16 @@ pub fn render(
                         .id("btn-proxy-local-quick")
                         .test_support()
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(6.))
+                        .gap(zpx(5.))
+                        .px(zpx(10.))
+                        .py(zpx(6.))
                         .rounded_lg()
                         .border_1()
                         .border_color(palette.border)
                         .bg(palette.card_solid_bg)
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
                         .on_click(move |_, _, cx| {
@@ -274,16 +287,16 @@ pub fn render(
                         .id("btn-proxy-batch")
                         .test_support()
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(6.))
+                        .gap(zpx(5.))
+                        .px(zpx(10.))
+                        .py(zpx(6.))
                         .rounded_lg()
                         .border_1()
                         .border_color(palette.border)
                         .bg(palette.card_solid_bg)
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(palette.text_primary)
                         .on_click(move |_, window, cx| {
                             let _ = this_batch.update(cx, |w, cx| {
@@ -298,14 +311,14 @@ pub fn render(
                         .id("btn-proxy-add")
                         .test_support()
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(12.))
-                        .py(px(6.))
+                        .gap(zpx(5.))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
                         .rounded_lg()
                         .bg(palette.brand_gradient())
                         .cursor_pointer()
                         .shadow(palette.button_shadow())
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, window, cx| {
@@ -324,9 +337,9 @@ pub fn render(
     let this_free = this.clone();
     let free_quick_btn = h_flex()
         .id("px-flt-quick-free")
-        .h(px(30.))
-        .px(px(10.))
-        .gap(px(5.))
+        .h(zpx(30.))
+        .px(zpx(10.))
+        .gap(zpx(5.))
         .items_center()
         .rounded_lg()
         .border_1()
@@ -364,7 +377,7 @@ pub fn render(
         })
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .font_weight(if free_active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -379,15 +392,15 @@ pub fn render(
         )
         .child(
             div()
-                .px(px(5.5))
-                .py(px(0.5))
+                .px(zpx(5.5))
+                .py(zpx(0.5))
                 .rounded_full()
                 .bg(if free_active {
                     palette.status_ok.opacity(0.14)
                 } else {
                     palette.subtle_bg
                 })
-                .text_size(px(10.))
+                .text_size(zpx(10.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(if free_active {
                     palette.status_ok
@@ -400,8 +413,8 @@ pub fn render(
     let filter_label = match cur_filter {
         ProxyFilter::All => "全部",
         ProxyFilter::Healthy => "可用健康",
-        ProxyFilter::Bound => "已绑定",
-        ProxyFilter::Crowded => "多号拥挤 (≥3)",
+        ProxyFilter::Bound => "在用已绑",
+        ProxyFilter::Crowded => "在用拥挤 (≥3)",
         ProxyFilter::Free => "空闲可绑",
         ProxyFilter::Risky => "已拦截 / 停用",
     };
@@ -415,12 +428,12 @@ pub fn render(
         h_flex()
             .id(id)
             .w_full()
-            .h(px(30.))
-            .px(px(8.))
+            .h(zpx(30.))
+            .px(zpx(8.))
             .rounded_lg()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(zpx(10.))
             .cursor_pointer()
             .bg(if selected {
                 palette.subtle_bg
@@ -441,16 +454,16 @@ pub fn render(
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(if selected {
                         lucide_icon(CatalogIcon::Check, 12., palette.text_primary)
                             .into_any_element()
                     } else {
-                        div().w(px(12.)).into_any_element()
+                        div().w(zpx(12.)).into_any_element()
                     })
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -466,7 +479,7 @@ pub fn render(
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -486,9 +499,9 @@ pub fn render(
         .child(
             h_flex()
                 .id("px-flt-menu-trigger")
-                .h(px(30.))
-                .px(px(10.))
-                .gap(px(5.))
+                .h(zpx(30.))
+                .px(zpx(10.))
+                .gap(zpx(5.))
                 .items_center()
                 .rounded_lg()
                 .border_1()
@@ -515,13 +528,13 @@ pub fn render(
                 })
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .text_color(palette.text_muted)
                         .child("状态"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(if cur_filter != ProxyFilter::All {
                             FontWeight::SEMIBOLD
                         } else {
@@ -546,9 +559,9 @@ pub fn render(
         )
         .when(is_menu_open, |el| {
             let panel = v_flex()
-                .w(px(196.))
-                .p(px(5.))
-                .gap(px(2.))
+                .w(zpx(196.))
+                .p(zpx(5.))
+                .gap(zpx(2.))
                 .rounded_xl()
                 .bg(palette.card_solid_bg)
                 .border_1()
@@ -567,13 +580,13 @@ pub fn render(
                 ))
                 .child(px_menu_item(
                     "px-flt-bound",
-                    "已绑定",
+                    "在用已绑",
                     count_bound,
                     ProxyFilter::Bound,
                 ))
                 .child(px_menu_item(
                     "px-flt-crowded",
-                    "多号拥挤 (≥3)",
+                    "在用拥挤 (≥3)",
                     count_crowded,
                     ProxyFilter::Crowded,
                 ))
@@ -594,7 +607,7 @@ pub fn render(
                     .absolute()
                     .top_full()
                     .left_0()
-                    .mt(px(5.))
+                    .mt(zpx(5.))
                     .child(deferred(panel).with_priority(10)),
             )
         });
@@ -603,16 +616,16 @@ pub fn render(
     let this_px_reset = this.clone();
     let filter_bar = h_flex()
         .w_full()
-        .mb(px(10.))
+        .mb(zpx(10.))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(zpx(10.))
         .child(
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(7.))
+                .gap(zpx(7.))
                 .child(free_quick_btn)
                 .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(palette.border))
                 .child(status_dropdown)
@@ -620,14 +633,14 @@ pub fn render(
                     el.child(
                         h_flex()
                             .id("px-flt-reset-inline")
-                            .h(px(28.))
-                            .px(px(8.))
-                            .gap(px(4.))
+                            .h(zpx(28.))
+                            .px(zpx(8.))
+                            .gap(zpx(4.))
                             .items_center()
                             .rounded_lg()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.subtle_bg))
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .text_color(palette.text_muted)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
@@ -662,8 +675,8 @@ pub fn render(
             .id("proxies-empty-state")
             .test_support()
             .w_full()
-            .p(px(40.))
-            .gap(px(10.))
+            .p(zpx(40.))
+            .gap(zpx(10.))
             .rounded_2xl()
             .border_1()
             .border_dashed()
@@ -673,7 +686,7 @@ pub fn render(
             .justify_center()
             .child(
                 div()
-                    .size(px(46.))
+                    .size(zpx(46.))
                     .rounded_2xl()
                     .bg(palette.indigo_tint)
                     .flex()
@@ -683,14 +696,14 @@ pub fn render(
             )
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(zpx(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("暂无匹配的代理节点"),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(palette.text_muted)
                     .child("点击「新增节点」或「批量导入」添加代理"),
             )
@@ -699,16 +712,16 @@ pub fn render(
                 el.child(
                     h_flex()
                         .id("empty-sync-registry")
-                        .mt(px(4.))
+                        .mt(zpx(4.))
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(14.))
-                        .py(px(8.))
+                        .gap(zpx(6.))
+                        .px(zpx(14.))
+                        .py(zpx(8.))
                         .rounded_xl()
                         .bg(palette.primary_bg)
                         .cursor_pointer()
                         .shadow(palette.button_shadow())
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, _, cx| {
@@ -726,23 +739,22 @@ pub fn render(
     } else if ws.proxy_view_mode == AccountViewMode::Table {
         render_table_view(ws, &filtered_proxies, this, palette).into_any_element()
     } else {
-        let mut grid = v_flex().w_full().gap(px(10.)).pb(px(12.));
-        for pair in filtered_proxies.chunks(2) {
-            let mut row = h_flex().w_full().gap(px(10.)).items_stretch();
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(render_bridge_card(ws, pair[0], this, palette)),
-            );
-            if pair.len() == 2 {
+        let cols = ws.layout.proxy_cols();
+        let mut grid = v_flex().w_full().gap(zpx(palette.scale(10.))).pb(zpx(12.));
+        for chunk in filtered_proxies.chunks(cols) {
+            let mut row = h_flex()
+                .w_full()
+                .gap(zpx(palette.scale(10.)))
+                .items_stretch();
+            for p in chunk {
                 row = row.child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(render_bridge_card(ws, pair[1], this, palette)),
+                        .child(render_bridge_card(ws, p, this, palette)),
                 );
-            } else {
+            }
+            for _ in chunk.len()..cols {
                 row = row.child(div().flex_1().min_w_0());
             }
             grid = grid.child(row);
@@ -762,30 +774,37 @@ pub fn render(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .pr(px(4.))
+                .pr(zpx(4.))
                 .child(content),
         )
 }
 
-/// 渲染极简绑定数胶囊：统一中性浅灰，仅在拥挤 ≥3 号时点缀一颗 5.5px 小提示点，告别满屏红黄药丸。
+/// 渲染极简绑定数胶囊：仅按「有效在用号」判断拥挤（≥3 黄点、≥5 红点），若含历史封禁/停用号则以 `在用 X / Y` 区分展示。
 fn render_bind_count_badge(
     proxy_id: &str,
-    bind_cnt: usize,
+    stats: ProxyBindStats,
     is_local_shared: bool,
     expanded: bool,
     this: &Entity<Workspace>,
     palette: &Palette,
 ) -> AnyElement {
-    let label = if bind_cnt == 0 {
+    let arrow = if expanded { "▴" } else { "▾" };
+    let label = if stats.total == 0 {
         "空闲".to_string()
     } else if is_local_shared {
-        format!("共用 {bind_cnt} {}", if expanded { "▴" } else { "▾" })
+        if stats.active == stats.total {
+            format!("共用 {} {arrow}", stats.active)
+        } else {
+            format!("共用 {} / {} {arrow}", stats.active, stats.total)
+        }
+    } else if stats.active == stats.total {
+        format!("在用 {} {arrow}", stats.active)
     } else {
-        format!("已绑 {bind_cnt} {}", if expanded { "▴" } else { "▾" })
+        format!("在用 {} / {} {arrow}", stats.active, stats.total)
     };
-    let dot_opt = if is_local_shared || bind_cnt < 3 {
+    let dot_opt = if is_local_shared || stats.active < 3 {
         None
-    } else if bind_cnt < 5 {
+    } else if stats.active < 5 {
         Some(palette.status_warn)
     } else {
         Some(palette.status_err)
@@ -797,16 +816,16 @@ fn render_bind_count_badge(
         .id(SharedString::from(format!("px-bind-toggle-{proxy_id}")))
         .flex_shrink_0()
         .items_center()
-        .gap(px(5.))
-        .px(px(8.))
-        .py(px(2.5))
+        .gap(zpx(5.))
+        .px(zpx(8.))
+        .py(zpx(2.5))
         .rounded_full()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .text_size(px(10.5))
+        .text_size(zpx(10.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if bind_cnt == 0 {
+        .text_color(if stats.active == 0 {
             palette.text_faint
         } else {
             palette.text_secondary
@@ -814,7 +833,7 @@ fn render_bind_count_badge(
         .when_some(dot_opt, |el, c| el.child(status_dot(c, false, 5.5)))
         .child(label);
 
-    if bind_cnt > 0 {
+    if stats.total > 0 {
         pill = pill
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
@@ -831,18 +850,31 @@ fn render_bind_count_badge(
     pill.into_any_element()
 }
 
-/// 展开后的已绑账号明细面板：列出全部绑定到此节点的账号，点任意账号直达管理弹窗改绑出口。
+/// 展开后的已绑账号明细面板：在用账号排前、异常/封禁/停用排后，支持一键解绑已封禁/停用账号。
 fn render_expanded_occupants(
     ws: &Workspace,
     proxy_id: &str,
+    stats: ProxyBindStats,
     occupants: &[&AccountRecord],
     this: &Entity<Workspace>,
     palette: &Palette,
 ) -> AnyElement {
+    let summary_text = if stats.inactive() == 0 {
+        format!("在用 {} 个账号", stats.active)
+    } else {
+        format!(
+            "在用 {} · 停用/异常 {}（共 {}）",
+            stats.active,
+            stats.inactive(),
+            stats.total
+        )
+    };
+    let pid_clean = proxy_id.to_string();
+    let this_clean = this.clone();
     let mut panel = v_flex()
         .w_full()
-        .p(px(8.))
-        .gap(px(5.))
+        .p(zpx(8.))
+        .gap(zpx(5.))
         .rounded_xl()
         .bg(palette.subtle_bg)
         .border_1()
@@ -852,32 +884,63 @@ fn render_expanded_occupants(
                 .w_full()
                 .items_center()
                 .justify_between()
+                .gap(zpx(8.))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_secondary)
-                        .child(format!("已绑定 {} 个账号", occupants.len())),
-                ),
+                        .child(summary_text),
+                )
+                .when(stats.cleanable_dead > 0, |el| {
+                    let dead_n = stats.cleanable_dead;
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("px-clean-dead-{proxy_id}")))
+                            .flex_shrink_0()
+                            .px(zpx(7.))
+                            .py(zpx(2.))
+                            .rounded_md()
+                            .bg(palette.card_solid_bg)
+                            .border_1()
+                            .border_color(palette.border)
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.border_color(palette.border_strong).bg(palette.subtle_bg)
+                            })
+                            .text_size(zpx(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_secondary)
+                            .on_click(move |_, _, cx| {
+                                let p = pid_clean.clone();
+                                let _ = this_clean.update(cx, |w, _| {
+                                    w.send_cmd(BackendCmd::UnbindDeadAccountsOnProxy(p));
+                                });
+                            })
+                            .child(format!("解绑封禁/停用 ({dead_n})")),
+                    )
+                }),
         );
 
     for acc in occupants {
         let aid = acc.id.clone();
         let this_open = this.clone();
         let issue = acc.quota.as_ref().and_then(|q| q.short_issue_badge());
+        let is_dead = acc.disabled || acc.quota.as_ref().is_some_and(|q| q.is_banned());
         panel = panel.child(
             h_flex()
                 .id(SharedString::from(format!("px-occ-{proxy_id}-{}", acc.id)))
                 .w_full()
-                .px(px(8.))
-                .py(px(5.))
+                .px(zpx(8.))
+                .py(zpx(5.))
                 .rounded_lg()
                 .bg(palette.card_solid_bg)
                 .border_1()
                 .border_color(palette.border)
+                .when(is_dead, |el| el.opacity(0.68))
                 .items_center()
                 .justify_between()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .cursor_pointer()
                 .hover(|s| s.border_color(palette.accent_indigo))
                 .on_click(move |_, window, cx| {
@@ -889,15 +952,15 @@ fn render_expanded_occupants(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .min_w_0()
                         .flex_1()
                         .child(tier_badge(acc.tier_label(), palette))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if acc.disabled {
+                                .text_color(if is_dead {
                                     palette.text_faint
                                 } else {
                                     palette.text_primary
@@ -909,25 +972,34 @@ fn render_expanded_occupants(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(5.))
-                                    .py(px(1.))
+                                    .px(zpx(5.))
+                                    .py(zpx(1.))
                                     .rounded_full()
                                     .bg(palette.subtle_bg)
-                                    .text_size(px(9.5))
+                                    .text_size(zpx(9.5))
                                     .text_color(palette.text_faint)
                                     .child("已停用"),
                             )
                         })
                         .when_some(issue, |el, badge| {
+                            let is_warn = badge == "需验证" || badge == "地区受限";
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(5.))
-                                    .py(px(1.))
+                                    .px(zpx(5.))
+                                    .py(zpx(1.))
                                     .rounded_full()
-                                    .bg(palette.err_tint)
-                                    .text_size(px(9.5))
-                                    .text_color(palette.status_err)
+                                    .bg(if is_warn {
+                                        palette.warn_tint
+                                    } else {
+                                        palette.err_tint
+                                    })
+                                    .text_size(zpx(9.5))
+                                    .text_color(if is_warn {
+                                        palette.status_warn
+                                    } else {
+                                        palette.status_err
+                                    })
                                     .child(badge),
                             )
                         }),
@@ -935,7 +1007,7 @@ fn render_expanded_occupants(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.accent_indigo)
                         .child("改绑 →"),
@@ -957,8 +1029,8 @@ fn render_bridge_card(
     let listening = snap.map(|s| s.listening).unwrap_or(false);
     let probing = ws.probing_proxies.contains(&p.id);
     let occupants = ws.occupants_for_proxy(&p.id);
-    let bind_cnt = occupants.len();
-    let expanded = ws.expanded_proxy_bindings.contains(&p.id) && bind_cnt > 0;
+    let bind_stats = ws.proxy_bind_stats(&p.id);
+    let expanded = ws.expanded_proxy_bindings.contains(&p.id) && bind_stats.total > 0;
 
     let hk_bad = p.hk_redirected == Some(true);
     let is_hk_cc = p
@@ -978,16 +1050,21 @@ fn render_bridge_card(
     let pid_probe = p.id.clone();
     let pid_toggle = p.id.clone();
     let pid_del = p.id.clone();
+    let pid_menu = p.id.clone();
+    let pid_note_menu = p.id.clone();
     let p_edit = p.clone();
     let p_toggle = p.clone();
     let socks_url = p.local_socks5h_url();
     let del_armed = ws.is_delete_proxy_armed(&p.id);
+    let menu_open = ws.open_card_menu.as_ref() == Some(&CardMenuTarget::Proxy(p.id.clone()));
 
     let this_probe = this.clone();
     let this_edit = this.clone();
     let this_toggle = this.clone();
     let this_del = this.clone();
     let this_copy_socks = this.clone();
+    let this_menu = this.clone();
+    let this_note_menu = this.clone();
 
     let ip_disp = p.last_egress_ip.as_deref().unwrap_or("待实测公网出口");
     let latency_opt = p.last_latency_ms;
@@ -1039,12 +1116,111 @@ fn render_bridge_card(
         "端口未监听".to_string()
     };
 
+    let more_menu = if menu_open {
+        Some(
+            v_flex()
+                .id(SharedString::from(format!("proxy-more-menu-{}", p.id)))
+                .test_support()
+                .occlude()
+                .absolute()
+                .right(zpx(12.))
+                .bottom(zpx(46.))
+                .w(zpx(164.))
+                .p(zpx(5.))
+                .gap(zpx(2.))
+                .rounded_xl()
+                .bg(palette.panel_bg)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow(palette.card_shadow(true))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(card_menu_item(
+                    SharedString::from(format!("proxy-edit-{}", p.id)),
+                    CatalogIcon::Settings,
+                    "编辑节点参数",
+                    palette.text_primary,
+                    None,
+                    true,
+                    Box::new(move |_, window, cx| {
+                        let node_c = p_edit.clone();
+                        let _ = this_edit.update(cx, |w, cx| {
+                            w.open_card_menu = None;
+                            w.open_proxy_modal(Some(&node_c), false, window, cx);
+                        });
+                    }),
+                ))
+                .child(card_menu_item(
+                    SharedString::from(format!("proxy-note-menu-{}", p.id)),
+                    CatalogIcon::Pencil,
+                    "编辑备注",
+                    palette.text_secondary,
+                    None,
+                    true,
+                    Box::new(move |_, window, cx| {
+                        let id_c = pid_note_menu.clone();
+                        let _ = this_note_menu.update(cx, |w, cx| {
+                            w.open_inline_note_editor(InlineNoteTarget::Proxy(id_c), window, cx);
+                        });
+                    }),
+                ))
+                .child(card_menu_item(
+                    SharedString::from(format!("proxy-toggle-{}", pid_toggle)),
+                    CatalogIcon::Power,
+                    if p.enabled { "停用节点" } else { "启用节点" },
+                    if p.enabled {
+                        palette.text_secondary
+                    } else {
+                        palette.status_ok
+                    },
+                    None,
+                    true,
+                    Box::new(move |_, _, cx| {
+                        let mut n = p_toggle.clone();
+                        n.enabled = !n.enabled;
+                        let _ = this_toggle.update(cx, |w, cx| {
+                            w.open_card_menu = None;
+                            w.send_cmd(BackendCmd::UpsertProxy(n));
+                            cx.notify();
+                        });
+                    }),
+                ))
+                .child(div().w_full().h(px(1.)).my(zpx(2.)).bg(palette.divider))
+                .child(card_menu_item(
+                    SharedString::from(format!("proxy-del-{}", pid_del)),
+                    CatalogIcon::X,
+                    if del_armed {
+                        "再点确认删除"
+                    } else {
+                        "删除节点"
+                    },
+                    palette.status_err,
+                    if del_armed {
+                        Some(palette.err_tint)
+                    } else {
+                        None
+                    },
+                    true,
+                    Box::new(move |_, _, cx| {
+                        let id_c = pid_del.clone();
+                        let _ = this_del.update(cx, |w, cx| {
+                            w.request_delete_proxy_with_confirm(id_c, cx);
+                        });
+                    }),
+                )),
+        )
+    } else {
+        None
+    };
+
     v_flex()
         .id(SharedString::from(format!("proxy-card-{}", p.id)))
+        .relative()
         .w_full()
         .h_full()
-        .p(px(13.))
-        .gap(px(9.))
+        .p(zpx(14.))
+        .gap(zpx(9.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -1060,11 +1236,11 @@ fn render_bridge_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .min_w_0()
                         .flex_1()
                         .child(status_dot(
@@ -1074,7 +1250,7 @@ fn render_bridge_card(
                         ))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(zpx(13.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if p.enabled {
                                     palette.text_primary
@@ -1087,8 +1263,8 @@ fn render_bridge_card(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(6.))
-                                .py(px(1.5))
+                                .px(zpx(6.))
+                                .py(zpx(1.5))
                                 .rounded_md()
                                 .bg(if p.bridge_mode == BridgeMode::External {
                                     palette.cyan_tint
@@ -1097,7 +1273,7 @@ fn render_bridge_card(
                                 })
                                 .border_1()
                                 .border_color(palette.border)
-                                .text_size(px(10.))
+                                .text_size(zpx(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if p.bridge_mode == BridgeMode::External {
                                     palette.accent_cyan
@@ -1110,11 +1286,11 @@ fn render_bridge_card(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(6.))
-                                    .py(px(1.5))
+                                    .px(zpx(6.))
+                                    .py(zpx(1.5))
                                     .rounded_full()
                                     .bg(palette.err_tint)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.status_err)
                                     .child("送中拦截"),
@@ -1125,11 +1301,11 @@ fn render_bridge_card(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(5.5))
-                                    .py(px(1.))
+                                    .px(zpx(5.5))
+                                    .py(zpx(1.))
                                     .rounded_md()
                                     .bg(palette.subtle_bg)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if is_hk_cc {
                                         palette.status_warn
@@ -1142,7 +1318,7 @@ fn render_bridge_card(
                 )
                 .child(render_bind_count_badge(
                     &p.id,
-                    bind_cnt,
+                    bind_stats,
                     p.source == "local_proxy" || p.nature.contains("本机代理"),
                     expanded,
                     this,
@@ -1157,19 +1333,19 @@ fn render_bridge_card(
             };
             v_flex()
                 .w_full()
-                .px(px(2.))
-                .gap(px(3.))
+                .px(zpx(2.))
+                .gap(zpx(3.))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if hk_bad {
                                     palette.status_err
@@ -1190,7 +1366,7 @@ fn render_bridge_card(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(lat_color)
                                     .child(format!("{ms}ms")),
@@ -1199,7 +1375,7 @@ fn render_bridge_card(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .text_color(palette.text_muted)
                         .truncate()
                         .child(detail_line),
@@ -1207,68 +1383,85 @@ fn render_bridge_card(
         })
         // 按需展开的全部已绑账号清单（点击绑定胶囊触发）
         .when(expanded, |el| {
-            el.child(render_expanded_occupants(ws, &p.id, &occupants, this, palette))
+            el.child(render_expanded_occupants(
+                ws,
+                &p.id,
+                bind_stats,
+                &occupants,
+                this,
+                palette,
+            ))
         })
-        // 备注/异常提示
-        .when(!p.notes.is_empty(), |el| {
-            el.child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(5.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded_lg()
-                    .bg(if hk_bad || !p.enabled {
-                        palette.err_tint
-                    } else {
-                        palette.subtle_bg
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .child(lucide_icon(
-                                CatalogIcon::CircleAlert,
-                                11.,
-                                if hk_bad || !p.enabled {
-                                    palette.status_err
-                                } else {
-                                    palette.text_muted
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(10.5))
-                            .text_color(if hk_bad || !p.enabled {
-                                palette.status_err
-                            } else {
-                                palette.text_muted
-                            })
-                            .truncate()
-                            .child(p.notes.clone()),
-                    ),
+        // 独立节点备注槽位（点击原地编辑；送中/停用异常时保留醒目状态）
+        .child(if hk_bad && !p.notes.trim().is_empty() && !ws.inline_note_editor.as_ref().is_some_and(|e| e.target == InlineNoteTarget::Proxy(p.id.clone())) {
+            let pid_alert_note = p.id.clone();
+            let this_alert_note = this.clone();
+            h_flex()
+                .id(SharedString::from(format!("note-chip-proxy-{}", p.id)))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(zpx(5.))
+                .px(zpx(8.5))
+                .py(zpx(4.5))
+                .rounded_lg()
+                .bg(palette.err_tint)
+                .border_1()
+                .border_color(palette.status_err.opacity(0.32))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    let id_c = pid_alert_note.clone();
+                    let _ = this_alert_note.update(cx, |w, cx| {
+                        w.open_inline_note_editor(InlineNoteTarget::Proxy(id_c), window, cx);
+                    });
+                })
+                .child(lucide_icon(
+                    CatalogIcon::CircleAlert,
+                    11.,
+                    palette.status_err,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(zpx(10.5))
+                        .text_color(palette.status_err)
+                        .truncate()
+                        .child(p.notes.clone()),
+                )
+                .child(lucide_icon(
+                    CatalogIcon::Pencil,
+                    10.,
+                    palette.status_err.opacity(0.7),
+                ))
+                .into_any_element()
+        } else {
+            render_inline_note_slot(
+                ws,
+                InlineNoteTarget::Proxy(p.id.clone()),
+                &p.notes,
+                "添加备注",
+                this,
+                palette,
             )
         })
-        // 3. 底部：极简流量统计 + 紧凑操作栏
+        // 3. 底部：极简流量统计 + 精简主操作 + `··· 更多` 菜单
         .child(
             h_flex()
                 .mt_auto()
-                .pt(px(4.))
+                .pt(zpx(8.))
                 .border_t_1()
                 .border_color(palette.divider)
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .text_color(if !listening && p.enabled {
                             palette.status_warn
                         } else {
@@ -1281,21 +1474,21 @@ fn render_bridge_card(
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(zpx(5.))
                         .child(
                             h_flex()
                                 .id(SharedString::from(format!("proxy-probe-{}", p.id)))
                                 .items_center()
-                                .gap(px(3.5))
-                                .px(px(8.))
-                                .py(px(4.))
+                                .gap(zpx(3.5))
+                                .h(zpx(27.))
+                                .px(zpx(9.))
                                 .rounded_lg()
                                 .bg(palette.indigo_tint)
                                 .border_1()
                                 .border_color(palette.accent_indigo.opacity(0.24))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.blue_tint))
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_indigo)
                                 .on_click(move |_, _, cx| {
@@ -1315,7 +1508,7 @@ fn render_bridge_card(
                                 .id(SharedString::from(format!("copy-socks-{}", p.id)))
                                 .items_center()
                                 .justify_center()
-                                .size(px(24.))
+                                .size(zpx(27.))
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(palette.border)
@@ -1331,119 +1524,55 @@ fn render_bridge_card(
                                         cx.notify();
                                     });
                                 })
-                                .child(lucide_icon(CatalogIcon::Copy, 11.5, palette.text_secondary)),
-                        )
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("proxy-edit-{}", p.id)))
-                                .items_center()
-                                .justify_center()
-                                .size(px(24.))
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(palette.border)
-                                .bg(palette.card_solid_bg)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .on_click(move |_, window, cx| {
-                                    let node_c = p_edit.clone();
-                                    let _ = this_edit.update(cx, |w, cx| {
-                                        w.open_proxy_modal(Some(&node_c), false, window, cx);
-                                    });
-                                })
                                 .child(lucide_icon(
-                                    CatalogIcon::Pencil,
+                                    CatalogIcon::Copy,
                                     11.5,
                                     palette.text_secondary,
                                 )),
                         )
                         .child(
                             h_flex()
-                                .id(SharedString::from(format!("proxy-toggle-{}", pid_toggle)))
-                                .items_center()
-                                .gap(px(3.))
-                                .px(px(7.))
-                                .py(px(4.))
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(palette.border)
-                                .bg(palette.card_solid_bg)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(10.5))
-                                .text_color(if p.enabled {
-                                    palette.text_secondary
-                                } else {
-                                    palette.status_ok
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let mut n = p_toggle.clone();
-                                    n.enabled = !n.enabled;
-                                    let _ = this_toggle.update(cx, |w, _| {
-                                        w.send_cmd(BackendCmd::UpsertProxy(n));
-                                    });
-                                })
-                                .child(lucide_icon(
-                                    CatalogIcon::Power,
-                                    11.,
-                                    if p.enabled {
-                                        palette.text_secondary
-                                    } else {
-                                        palette.status_ok
-                                    },
-                                ))
-                                .child(if p.enabled { "停用" } else { "启用" }),
-                        )
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("proxy-del-{}", pid_del)))
+                                .id(SharedString::from(format!("proxy-more-{}", p.id)))
+                                .test_support()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(3.))
-                                .px(px(if del_armed { 7. } else { 6. }))
-                                .py(px(4.))
+                                .size(zpx(27.))
                                 .rounded_lg()
                                 .border_1()
-                                .border_color(if del_armed {
-                                    palette.status_err
+                                .border_color(if menu_open || del_armed {
+                                    palette.border_strong
                                 } else {
                                     palette.border
                                 })
-                                .bg(if del_armed {
-                                    palette.status_err
+                                .bg(if menu_open {
+                                    palette.accent_tint
                                 } else {
                                     palette.card_solid_bg
                                 })
                                 .cursor_pointer()
-                                .hover(|s| {
-                                    s.bg(if del_armed {
-                                        palette.status_err
-                                    } else {
-                                        palette.err_tint
-                                    })
+                                .hover(|s| s.bg(palette.subtle_bg))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
                                 })
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Hsla::from(rgb(0xffffff)))
                                 .on_click(move |_, _, cx| {
-                                    let id_c = pid_del.clone();
-                                    let _ = this_del.update(cx, |w, cx| {
-                                        w.request_delete_proxy_with_confirm(id_c, cx);
+                                    let id_c = pid_menu.clone();
+                                    let _ = this_menu.update(cx, |w, cx| {
+                                        w.toggle_card_menu(CardMenuTarget::Proxy(id_c), cx);
                                     });
                                 })
                                 .child(lucide_icon(
-                                    CatalogIcon::X,
-                                    11.5,
-                                    if del_armed {
-                                        Hsla::from(rgb(0xffffff))
+                                    CatalogIcon::Ellipsis,
+                                    13.,
+                                    if menu_open {
+                                        palette.accent_primary
                                     } else {
-                                        palette.text_muted
+                                        palette.text_secondary
                                     },
-                                ))
-                                .when(del_armed, |el| el.child("删?")),
+                                )),
                         ),
                 ),
         )
+        .when_some(more_menu, |el, m| el.child(m))
 }
 
 /// 紧凑 7 列严格垂直对齐表格视图：节点/端口 | 地区 | 公网 IP | ISP | 延迟 | 绑定 | 操作。
@@ -1455,6 +1584,7 @@ fn render_table_view(
 ) -> impl IntoElement {
     let mut table = v_flex()
         .w_full()
+        .min_w(zpx(900.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -1463,31 +1593,31 @@ fn render_table_view(
         .child(
             h_flex()
                 .w_full()
-                .px(px(14.))
-                .py(px(8.5))
+                .px(zpx(14.))
+                .py(zpx(8.5))
                 .bg(palette.subtle_bg)
                 .border_b_1()
                 .border_color(palette.divider)
-                .gap(px(10.))
-                .text_size(px(11.))
+                .gap(zpx(10.))
+                .text_size(zpx(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_muted)
-                .child(div().w(px(195.)).flex_shrink_0().child("节点 / 端口"))
-                .child(div().w(px(52.)).flex_shrink_0().child("地区"))
-                .child(div().w(px(185.)).flex_shrink_0().child("公网 IP"))
+                .child(div().w(zpx(195.)).flex_shrink_0().child("节点 / 端口"))
+                .child(div().w(zpx(52.)).flex_shrink_0().child("地区"))
+                .child(div().w(zpx(185.)).flex_shrink_0().child("公网 IP"))
                 .child(div().flex_1().min_w_0().child("ISP / 运营商"))
                 .child(
                     div()
-                        .w(px(62.))
+                        .w(zpx(62.))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
                         .child("延迟"),
                 )
-                .child(div().w(px(88.)).flex_shrink_0().child("绑定"))
+                .child(div().w(zpx(88.)).flex_shrink_0().child("绑定"))
                 .child(
                     div()
-                        .w(px(210.))
+                        .w(zpx(210.))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
@@ -1500,8 +1630,8 @@ fn render_table_view(
         let listening = snap.map(|s| s.listening).unwrap_or(false);
         let probing = ws.probing_proxies.contains(&p.id);
         let occupants = ws.occupants_for_proxy(&p.id);
-        let bind_cnt = occupants.len();
-        let expanded = ws.expanded_proxy_bindings.contains(&p.id) && bind_cnt > 0;
+        let bind_stats = ws.proxy_bind_stats(&p.id);
+        let expanded = ws.expanded_proxy_bindings.contains(&p.id) && bind_stats.total > 0;
         let hk_bad = p.hk_redirected == Some(true);
         let is_hk_cc = p
             .country_code
@@ -1554,18 +1684,18 @@ fn render_table_view(
                 .child(
                     h_flex()
                         .w_full()
-                        .px(px(14.))
-                        .py(px(8.5))
-                        .gap(px(10.))
+                        .px(zpx(14.))
+                        .py(zpx(8.5))
+                        .gap(zpx(10.))
                         .items_center()
                         .hover(|s| s.bg(palette.subtle_bg.opacity(0.6)))
                         // 列 1：节点 / 端口
                         .child(
                             h_flex()
-                                .w(px(195.))
+                                .w(zpx(195.))
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(zpx(7.))
                                 .min_w_0()
                                 .child(status_dot(
                                     dot_color,
@@ -1576,7 +1706,7 @@ fn render_table_view(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if p.enabled {
                                             palette.text_primary
@@ -1589,11 +1719,11 @@ fn render_table_view(
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .px(px(5.))
-                                        .py(px(1.))
+                                        .px(zpx(5.))
+                                        .py(zpx(1.))
                                         .rounded_md()
                                         .bg(palette.subtle_bg)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .text_color(palette.text_muted)
                                         .child(format!(":{eff_port}")),
                                 ),
@@ -1601,13 +1731,13 @@ fn render_table_view(
                         // 列 2：地区（严格对齐）
                         .child(
                             h_flex()
-                                .w(px(52.))
+                                .w(zpx(52.))
                                 .flex_shrink_0()
                                 .items_center()
                                 .child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.))
                                         .rounded_md()
                                         .bg(if hk_bad {
                                             palette.err_tint
@@ -1616,7 +1746,7 @@ fn render_table_view(
                                         } else {
                                             palette.subtle_bg
                                         })
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if hk_bad {
                                             palette.status_err
@@ -1633,9 +1763,9 @@ fn render_table_view(
                         // 列 3：公网 IP（严格对齐）
                         .child(
                             div()
-                                .w(px(185.))
+                                .w(zpx(185.))
                                 .flex_shrink_0()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(if p.last_egress_ip.is_some() {
                                     FontWeight::MEDIUM
                                 } else {
@@ -1656,7 +1786,7 @@ fn render_table_view(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .text_color(if isp_text == "—" {
                                     palette.text_faint
                                 } else {
@@ -1668,11 +1798,11 @@ fn render_table_view(
                         // 列 5：延迟（右对齐）
                         .child(
                             div()
-                                .w(px(62.))
+                                .w(zpx(62.))
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_end()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(match lat_opt {
                                     Some(ms) if ms >= 2500 => palette.status_warn,
@@ -1688,12 +1818,12 @@ fn render_table_view(
                         // 列 6：绑定（自然宽紧凑胶囊，不再被 120px 拉长变形）
                         .child(
                             h_flex()
-                                .w(px(88.))
+                                .w(zpx(88.))
                                 .flex_shrink_0()
                                 .items_center()
                                 .child(render_bind_count_badge(
                                     &p.id,
-                                    bind_cnt,
+                                    bind_stats,
                                     p.source == "local_proxy" || p.nature.contains("本机代理"),
                                     expanded,
                                     this,
@@ -1703,22 +1833,22 @@ fn render_table_view(
                         // 列 7：操作（右对齐）
                         .child(
                             h_flex()
-                                .w(px(210.))
+                                .w(zpx(210.))
                                 .flex_shrink_0()
                                 .justify_end()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(zpx(4.))
                                 .child(
                                     h_flex()
                                         .id(SharedString::from(format!("tbl-px-probe-{}", p.id)))
                                         .items_center()
-                                        .gap(px(3.))
-                                        .px(px(7.))
-                                        .py(px(3.5))
+                                        .gap(zpx(3.))
+                                        .px(zpx(7.))
+                                        .py(zpx(3.5))
                                         .rounded_lg()
                                         .bg(palette.indigo_tint)
                                         .cursor_pointer()
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.accent_indigo)
                                         .on_click(move |_, _, cx| {
@@ -1737,7 +1867,7 @@ fn render_table_view(
                                         .id(SharedString::from(format!("tbl-px-copy-{pid_copy}")))
                                         .items_center()
                                         .justify_center()
-                                        .size(px(24.))
+                                        .size(zpx(24.))
                                         .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
@@ -1765,7 +1895,7 @@ fn render_table_view(
                                         .id(SharedString::from(format!("tbl-px-edit-{}", p.id)))
                                         .items_center()
                                         .justify_center()
-                                        .size(px(24.))
+                                        .size(zpx(24.))
                                         .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
@@ -1788,15 +1918,15 @@ fn render_table_view(
                                     h_flex()
                                         .id(SharedString::from(format!("tbl-px-tog-{pid_toggle}")))
                                         .items_center()
-                                        .px(px(6.5))
-                                        .py(px(3.5))
+                                        .px(zpx(6.5))
+                                        .py(zpx(3.5))
                                         .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
                                         .bg(palette.card_solid_bg)
                                         .cursor_pointer()
                                         .hover(|s| s.bg(palette.subtle_bg))
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .text_color(if p.enabled {
                                             palette.text_secondary
                                         } else {
@@ -1816,9 +1946,9 @@ fn render_table_view(
                                         .id(SharedString::from(format!("tbl-px-del-{pid_del}")))
                                         .items_center()
                                         .justify_center()
-                                        .gap(px(2.5))
-                                        .px(px(6.))
-                                        .py(px(3.5))
+                                        .gap(zpx(2.5))
+                                        .px(zpx(6.))
+                                        .py(zpx(3.5))
                                         .rounded_lg()
                                         .border_1()
                                         .border_color(if del_armed {
@@ -1857,7 +1987,7 @@ fn render_table_view(
                                         .when(del_armed, |el| {
                                             el.child(
                                                 div()
-                                                    .text_size(px(10.5))
+                                                    .text_size(zpx(10.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(0xffffff))
                                                     .child("删?"),
@@ -1869,13 +1999,24 @@ fn render_table_view(
                 .when(expanded, |el| {
                     el.child(
                         div()
-                            .px(px(14.))
-                            .pb(px(10.))
-                            .child(render_expanded_occupants(ws, &p.id, &occupants, this, palette)),
+                            .px(zpx(14.))
+                            .pb(zpx(10.))
+                            .child(render_expanded_occupants(
+                                ws,
+                                &p.id,
+                                bind_stats,
+                                &occupants,
+                                this,
+                                palette,
+                            )),
                     )
                 }),
         );
     }
 
-    table
+    div()
+        .id("proxies-table-xscroll")
+        .w_full()
+        .overflow_x_scroll()
+        .child(table)
 }

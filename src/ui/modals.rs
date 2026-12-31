@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::core::models::BridgeMode;
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{account_avatar_masked, status_dot, tier_badge, toggle_switch};
@@ -85,21 +86,21 @@ pub fn render_account_manage_modal(
     let confirm_ban = ws.ban_probe_confirm_account_id.as_deref() == Some(&acc.id);
     let delete_armed = ws.is_delete_account_armed(&acc.id);
 
-    let mut proxy_choices = v_flex().w_full().gap(px(5.));
+    let mut proxy_choices = v_flex().w_full().gap(zpx(5.));
     if total_free_proxies == 0 {
         let this_local_px = this.clone();
         proxy_choices = proxy_choices.child(
             h_flex()
                 .w_full()
-                .p(px(10.))
+                .p(zpx(10.))
                 .rounded_xl()
                 .bg(palette.warn_tint)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .text_color(palette.status_warn)
                         .child("暂无可用代理节点，可直接复用本机代理或前往「代理桥」添加。"),
                 )
@@ -107,14 +108,14 @@ pub fn render_account_manage_modal(
                     div()
                         .id("manage-create-local-proxy")
                         .flex_shrink_0()
-                        .px(px(10.))
-                        .py(px(5.))
+                        .px(zpx(10.))
+                        .py(zpx(5.))
                         .rounded_lg()
                         .bg(palette.primary_bg)
                         .text_color(palette.primary_fg)
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .on_click(move |_, _, cx| {
                             let _ = this_local_px.update(cx, |w, _| {
@@ -130,10 +131,10 @@ pub fn render_account_manage_modal(
     } else if filtered_manage_proxies.is_empty() {
         proxy_choices = proxy_choices.child(
             div()
-                .p(px(10.))
+                .p(zpx(10.))
                 .rounded_xl()
                 .bg(palette.subtle_bg)
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child(format!("未找到匹配「{}」的代理节点", m.proxy_search_query)),
         );
@@ -149,18 +150,20 @@ pub fn render_account_manage_modal(
                 .map(|c| format!("[{c}] "))
                 .unwrap_or_default();
             let ip = p.last_egress_ip.as_deref().unwrap_or("待实测");
-            let bind_cnt = ws.proxy_bind_count(&p.id);
-            let bind_tag = if bind_cnt == 0 {
+            let st = ws.proxy_bind_stats(&p.id);
+            let bind_tag = if st.total == 0 {
                 "空闲".to_string()
+            } else if st.active == st.total {
+                format!("在用 {} 号", st.active)
             } else {
-                format!("已绑 {bind_cnt} 号")
+                format!("在用 {} / 共 {} 号", st.active, st.total)
             };
             proxy_choices = proxy_choices.child(
                 h_flex()
                     .id(SharedString::from(format!("bind-{}-{}", acc.id, p.id)))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
+                    .px(zpx(10.))
+                    .py(zpx(7.))
                     .rounded_xl()
                     .border_1()
                     .border_color(if is_bound {
@@ -175,7 +178,7 @@ pub fn render_account_manage_modal(
                     })
                     .justify_between()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(palette.subtle_bg))
                     .on_click(move |_, _, cx| {
@@ -192,10 +195,10 @@ pub fn render_account_manage_modal(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(1.))
+                            .gap(zpx(1.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .truncate()
@@ -203,7 +206,7 @@ pub fn render_account_manage_modal(
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .text_color(palette.text_faint)
                                     .truncate()
                                     .child(format!("{} · {ip} · {bind_tag}", p.bridge_mode.label())),
@@ -212,15 +215,15 @@ pub fn render_account_manage_modal(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .px(px(7.))
-                            .py(px(2.))
+                            .px(zpx(7.))
+                            .py(zpx(2.))
                             .rounded_full()
                             .bg(if is_bound {
                                 palette.brand_gradient()
                             } else {
                                 palette.subtle_bg.into()
                             })
-                            .text_size(px(10.5))
+                            .text_size(zpx(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_bound {
                                 palette.primary_fg
@@ -245,7 +248,12 @@ pub fn render_account_manage_modal(
     let is_validation_acc = acc
         .quota
         .as_ref()
-        .is_some_and(|q| q.validation_required || q.short_issue_badge() == Some("需验证"));
+        .is_some_and(|q| q.is_validation_required());
+    let is_location_acc = acc
+        .quota
+        .as_ref()
+        .is_some_and(|q| q.is_location_restricted());
+    let is_starred_acc = acc.starred;
     let profile_dir_opt = acc
         .browser_profile_dir
         .as_deref()
@@ -272,22 +280,28 @@ pub fn render_account_manage_modal(
         .unwrap_or(false);
     let aid_open_browser = acc.id.clone();
     let aid_verify_browser = acc.id.clone();
+    let aid_region_browser = acc.id.clone();
     let aid_appeal_browser = acc.id.clone();
+    let aid_star_modal = acc.id.clone();
+    let aid_export_modal = acc.id.clone();
     let aid_unbind_profile = acc.id.clone();
     let this_open_browser = this.clone();
     let this_verify_browser = this.clone();
+    let this_region_browser = this.clone();
     let this_appeal_browser = this.clone();
+    let this_star_modal = this.clone();
+    let this_export_modal = this.clone();
     let this_unbind_profile = this.clone();
 
     modal_backdrop(
         "account-manage-backdrop",
         v_flex()
             .id("account-manage-card")
-            .w(px(560.))
-            .max_h(px(640.))
+            .w(zpx(ws.layout.modal_w(560.)))
+            .max_h(zpx(ws.layout.modal_max_h(640.)))
             .overflow_y_scroll()
-            .p(px(20.))
-            .gap(px(14.))
+            .p(zpx(20.))
+            .gap(zpx(14.))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
@@ -298,11 +312,11 @@ pub fn render_account_manage_modal(
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(zpx(10.))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(lucide_icon(
                                 CatalogIcon::SlidersHorizontal,
                                 16.,
@@ -310,7 +324,7 @@ pub fn render_account_manage_modal(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(15.))
+                                    .text_size(zpx(15.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .child("账号管理"),
@@ -319,14 +333,94 @@ pub fn render_account_manage_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
+                            .child(
+                                h_flex()
+                                    .id("drawer-export-cred")
+                                    .items_center()
+                                    .gap(zpx(5.))
+                                    .px(zpx(10.))
+                                    .py(zpx(5.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.card_solid_bg)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(zpx(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_secondary)
+                                    .on_click(move |_, _, cx| {
+                                        let a = aid_export_modal.clone();
+                                        let _ = this_export_modal.update(cx, |w, cx| {
+                                            w.open_export_single_modal(a, cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        12.,
+                                        palette.text_secondary,
+                                    ))
+                                    .child("导出"),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("drawer-toggle-star")
+                                    .items_center()
+                                    .gap(zpx(5.))
+                                    .px(zpx(10.))
+                                    .py(zpx(5.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(if is_starred_acc {
+                                        palette.status_warn.opacity(0.55)
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(if is_starred_acc {
+                                        palette.warn_tint
+                                    } else {
+                                        palette.card_solid_bg
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(if is_starred_acc {
+                                            palette.warn_tint
+                                        } else {
+                                            palette.subtle_bg
+                                        })
+                                    })
+                                    .text_size(zpx(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_starred_acc {
+                                        palette.status_warn
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        let a = aid_star_modal.clone();
+                                        let _ = this_star_modal.update(cx, |w, cx| {
+                                            w.toggle_account_starred(a, cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Star,
+                                        12.,
+                                        if is_starred_acc {
+                                            palette.status_warn
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ))
+                                    .child(if is_starred_acc { "已收藏" } else { "收藏" }),
+                            )
                             .child(
                                 h_flex()
                                     .id("drawer-toggle-disable")
                                     .items_center()
-                                    .gap(px(5.))
-                                    .px(px(10.))
-                                    .py(px(5.))
+                                    .gap(zpx(5.))
+                                    .px(zpx(10.))
+                                    .py(zpx(5.))
                                     .rounded_lg()
                                     .border_1()
                                     .border_color(if currently_disabled {
@@ -347,7 +441,7 @@ pub fn render_account_manage_modal(
                                             palette.subtle_bg
                                         })
                                     })
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if currently_disabled {
                                         palette.status_ok
@@ -377,7 +471,7 @@ pub fn render_account_manage_modal(
                             .child(
                                 div()
                                     .id("drawer-close")
-                                    .size(px(28.))
+                                    .size(zpx(28.))
                                     .rounded_lg()
                                     .flex()
                                     .items_center()
@@ -395,13 +489,13 @@ pub fn render_account_manage_modal(
             )
             .child(
                 h_flex()
-                    .p(px(12.))
+                    .p(zpx(12.))
                     .rounded_xl()
                     .bg(palette.muted_surface_bg)
                     .border_1()
                     .border_color(palette.border)
                     .items_center()
-                    .gap(px(10.))
+                    .gap(zpx(10.))
                     .child(account_avatar_masked(
                         &acc.email,
                         acc.tier_label(),
@@ -413,10 +507,10 @@ pub fn render_account_manage_modal(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(3.))
+                            .gap(zpx(3.))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(zpx(13.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .truncate()
@@ -425,24 +519,24 @@ pub fn render_account_manage_modal(
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(zpx(6.))
                                     .flex_wrap()
                                     .child(tier_badge(acc.tier_label(), palette))
                                     .when(currently_disabled, |el| {
                                         el.child(
                                             div()
-                                                .px(px(6.))
-                                                .py(px(1.))
+                                                .px(zpx(6.))
+                                                .py(zpx(1.))
                                                 .rounded_full()
                                                 .bg(palette.err_tint)
-                                                .text_size(px(10.))
+                                                .text_size(zpx(10.))
                                                 .text_color(palette.status_err)
                                                 .child("已停用"),
                                         )
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_muted)
                                             .truncate()
                                             .child(format!(
@@ -456,7 +550,7 @@ pub fn render_account_manage_modal(
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_faint)
                                             .child(format!("· 探活: {ban_status}")),
                                     ),
@@ -466,10 +560,10 @@ pub fn render_account_manage_modal(
             // 备注编辑（记录到期日 / 主力标签等）
             .child(
                 v_flex()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(palette.text_primary)
                             .child("账号备注"),
@@ -478,18 +572,18 @@ pub fn render_account_manage_modal(
                         // 隐私遮蔽态隐藏原备注并禁用写入，杜绝将脱敏字符误保存覆盖真实数据
                         h_flex()
                             .w_full()
-                            .px(px(10.))
-                            .py(px(7.))
+                            .px(zpx(10.))
+                            .py(zpx(7.))
                             .rounded_lg()
                             .bg(palette.muted_surface_bg)
                             .border_1()
                             .border_color(palette.border)
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .text_color(palette.text_muted)
                                     .child("隐私遮蔽已开启 · 账号备注已隐藏"),
                             )
@@ -497,15 +591,15 @@ pub fn render_account_manage_modal(
                                 div()
                                     .id("drawer-unmask-notes")
                                     .flex_shrink_0()
-                                    .px(px(9.))
-                                    .py(px(3.5))
+                                    .px(zpx(9.))
+                                    .py(zpx(3.5))
                                     .rounded_md()
                                     .bg(palette.card_solid_bg)
                                     .border_1()
                                     .border_color(palette.border)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(palette.subtle_bg))
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.accent_indigo)
                                     .on_click(move |_, _, cx| {
@@ -519,22 +613,22 @@ pub fn render_account_manage_modal(
                     } else {
                         h_flex()
                             .w_full()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .items_center()
                             .child(div().flex_1().child(Input::new(&m.notes_input)))
                             .child(
                                 div()
                                     .id("drawer-save-notes")
                                     .flex_shrink_0()
-                                    .px(px(12.))
-                                    .py(px(6.5))
+                                    .px(zpx(12.))
+                                    .py(zpx(6.5))
                                     .rounded_lg()
                                     .bg(palette.card_solid_bg)
                                     .border_1()
                                     .border_color(palette.border)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(palette.subtle_bg))
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .on_click(move |_, _, cx| {
@@ -558,7 +652,7 @@ pub fn render_account_manage_modal(
             // 终端短别名（agyr-<别名> / 可选 agy-<别名>）
             .child(
                 v_flex()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         h_flex()
                             .w_full()
@@ -566,7 +660,7 @@ pub fn render_account_manage_modal(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .child("终端短别名（agyr）"),
@@ -579,11 +673,11 @@ pub fn render_account_manage_modal(
                                 };
                                 el.child(
                                     div()
-                                        .px(px(7.))
-                                        .py(px(1.5))
+                                        .px(zpx(7.))
+                                        .py(zpx(1.5))
                                         .rounded_full()
                                         .bg(palette.indigo_tint)
-                                        .text_size(px(10.5))
+                                        .text_size(zpx(10.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.accent_indigo)
                                         .child(preview),
@@ -593,22 +687,22 @@ pub fn render_account_manage_modal(
                     .child(
                         h_flex()
                             .w_full()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .items_center()
                             .child(div().flex_1().child(Input::new(&m.cli_alias_input)))
                             .child(
                                 div()
                                     .id("drawer-save-cli-alias")
                                     .flex_shrink_0()
-                                    .px(px(12.))
-                                    .py(px(6.5))
+                                    .px(zpx(12.))
+                                    .py(zpx(6.5))
                                     .rounded_lg()
                                     .bg(palette.card_solid_bg)
                                     .border_1()
                                     .border_color(palette.border)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(palette.subtle_bg))
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .on_click(move |_, _, cx| {
@@ -641,13 +735,15 @@ pub fn render_account_manage_modal(
             let this_cv = this_copy_val.clone();
             let this_vb = this_verify_browser.clone();
             let aid_vb = aid_verify_browser.clone();
+            let this_rb = this_region_browser.clone();
+            let aid_rb = aid_region_browser.clone();
             let this_ab = this_appeal_browser.clone();
             let aid_ab = aid_appeal_browser.clone();
             el.child(
                 v_flex()
                     .w_full()
-                    .p(px(10.))
-                    .gap(px(6.))
+                    .p(zpx(10.))
+                    .gap(zpx(6.))
                     .rounded_xl()
                     .bg(if is_warn {
                         palette.warn_tint
@@ -663,7 +759,7 @@ pub fn render_account_manage_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .child(lucide_icon(
                                 CatalogIcon::ShieldAlert,
                                 13.,
@@ -675,7 +771,7 @@ pub fn render_account_manage_modal(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if is_warn {
                                         palette.status_warn
@@ -687,7 +783,7 @@ pub fn render_account_manage_modal(
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.text_secondary)
                             .child(summary_txt),
                     )
@@ -696,15 +792,15 @@ pub fn render_account_manage_modal(
                             h_flex()
                                 .id("drawer-verify-in-browser")
                                 .w_full()
-                                .py(px(6.5))
-                                .px(px(8.))
-                                .gap(px(5.))
+                                .py(zpx(6.5))
+                                .px(zpx(8.))
+                                .gap(zpx(5.))
                                 .rounded_lg()
                                 .bg(palette.brand_gradient())
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.primary_fg)
                                 .on_click(move |_, _, cx| {
@@ -717,20 +813,53 @@ pub fn render_account_manage_modal(
                                 .child("一键过验证（刷最新链接并打开）"),
                         )
                     })
+                    .when(is_location_acc && has_valid_proxy, |box_el| {
+                        box_el.child(
+                            h_flex()
+                                .id("drawer-region-in-browser")
+                                .w_full()
+                                .py(zpx(6.5))
+                                .px(zpx(8.))
+                                .gap(zpx(5.))
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(palette.status_warn.opacity(0.55))
+                                .bg(palette.card_solid_bg)
+                                .hover(|s| s.bg(palette.warn_tint))
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(zpx(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.status_warn)
+                                .on_click(move |_, _, cx| {
+                                    let a = aid_rb.clone();
+                                    let _ = this_rb.update(cx, |w, cx| {
+                                        w.trigger_change_region_in_browser(a, cx);
+                                    });
+                                })
+                                .child(lucide_icon(
+                                    CatalogIcon::ExternalLink,
+                                    12.,
+                                    palette.status_warn,
+                                ))
+                                .child("一键去改区（Google 地区关联表单）"),
+                        )
+                    })
                     .when(is_banned_acc && has_valid_proxy, |box_el| {
                         box_el.child(
                             h_flex()
                                 .id("drawer-appeal-in-browser")
                                 .w_full()
-                                .py(px(6.5))
-                                .px(px(8.))
-                                .gap(px(5.))
+                                .py(zpx(6.5))
+                                .px(zpx(8.))
+                                .gap(zpx(5.))
                                 .rounded_lg()
                                 .bg(palette.brand_gradient())
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.primary_fg)
                                 .on_click(move |_, _, cx| {
@@ -756,9 +885,9 @@ pub fn render_account_manage_modal(
                             h_flex()
                                 .id("drawer-copy-validation-url")
                                 .w_full()
-                                .py(px(6.))
-                                .px(px(8.))
-                                .gap(px(5.))
+                                .py(zpx(6.))
+                                .px(zpx(8.))
+                                .gap(zpx(5.))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
@@ -767,7 +896,7 @@ pub fn render_account_manage_modal(
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .on_click(move |_, _, cx| {
@@ -788,7 +917,7 @@ pub fn render_account_manage_modal(
         })
         .child(
             v_flex()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     h_flex()
                         .w_full()
@@ -797,10 +926,10 @@ pub fn render_account_manage_modal(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("绑定代理出口"),
@@ -808,7 +937,7 @@ pub fn render_account_manage_modal(
                                 .when(total_free_proxies > 0, |el| {
                                     el.child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(zpx(10.5))
                                             .text_color(palette.text_muted)
                                             .child(if m.proxy_search_query.is_empty() {
                                                 format!("共 {total_free_proxies} 个")
@@ -823,7 +952,7 @@ pub fn render_account_manage_modal(
                                 div()
                                     .id("drawer-unbind")
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.status_err)
                                     .on_click(move |_, _, cx| {
                                         let a = aid_unbind.clone();
@@ -843,22 +972,22 @@ pub fn render_account_manage_modal(
                         h_flex()
                             .w_full()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .child(div().flex_1().child(Input::new(&m.proxy_search_input)))
                             .when(!m.proxy_search_query.is_empty(), |el| {
                                 el.child(
                                     div()
                                         .id("manage-proxy-search-clear")
                                         .flex_shrink_0()
-                                        .px(px(8.))
-                                        .py(px(5.))
+                                        .px(zpx(8.))
+                                        .py(zpx(5.))
                                         .rounded_lg()
                                         .border_1()
                                         .border_color(palette.border)
                                         .bg(palette.card_solid_bg)
                                         .cursor_pointer()
                                         .hover(|s| s.bg(palette.subtle_bg))
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .text_color(palette.text_secondary)
                                         .on_click(move |_, window, cx| {
                                             let _ = this_clear_manage_search.update(cx, |w, cx| {
@@ -885,17 +1014,17 @@ pub fn render_account_manage_modal(
                         .child(
                             div()
                                 .id("drawer-proxy-list")
-                                .max_h(px(230.))
+                                .max_h(zpx(230.))
                                 .overflow_y_scroll()
-                                .pr(px(2.))
+                                .pr(zpx(2.))
                                 .child(proxy_choices),
                         ),
                 ),
         )
         .child(
             v_flex()
-                .gap(px(7.))
-                .p(px(12.))
+                .gap(zpx(7.))
+                .p(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
@@ -908,7 +1037,7 @@ pub fn render_account_manage_modal(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(status_dot(
                                     if profile_exists {
                                         palette.status_ok
@@ -920,7 +1049,7 @@ pub fn render_account_manage_modal(
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("隔离浏览器（Camoufox）"),
@@ -931,7 +1060,7 @@ pub fn render_account_manage_modal(
                                 div()
                                     .id("drawer-unbind-profile")
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.status_err)
                                     .on_click(move |_, _, cx| {
                                         let a = aid_unbind_profile.clone();
@@ -948,7 +1077,7 @@ pub fn render_account_manage_modal(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_muted)
                         .truncate()
                         .child(match (&profile_short_name, profile_exists) {
@@ -961,18 +1090,18 @@ pub fn render_account_manage_modal(
                     // 浏览器目录名常含邮箱 slug，遮蔽态隐藏输入框避免泄露路径或误覆盖
                     h_flex()
                         .w_full()
-                        .px(px(10.))
-                        .py(px(6.5))
+                        .px(zpx(10.))
+                        .py(zpx(6.5))
                         .rounded_lg()
                         .bg(palette.card_solid_bg)
                         .border_1()
                         .border_color(palette.border)
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child("隐私遮蔽已开启 · Profile 路径已隐藏"),
                         )
@@ -980,13 +1109,13 @@ pub fn render_account_manage_modal(
                             div()
                                 .id("drawer-unmask-profile")
                                 .flex_shrink_0()
-                                .px(px(8.))
-                                .py(px(3.))
+                                .px(zpx(8.))
+                                .py(zpx(3.))
                                 .rounded_md()
                                 .bg(palette.subtle_bg)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.card_solid_bg))
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_indigo)
                                 .on_click(move |_, _, cx| {
@@ -1000,22 +1129,22 @@ pub fn render_account_manage_modal(
                 } else {
                     h_flex()
                         .w_full()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .items_center()
                         .child(div().flex_1().child(Input::new(&m.profile_dir_input)))
                         .child(
                             div()
                                 .id("drawer-save-profile-dir")
                                 .flex_shrink_0()
-                                .px(px(10.))
-                                .py(px(6.5))
+                                .px(zpx(10.))
+                                .py(zpx(6.5))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .on_click(move |_, _, cx| {
@@ -1044,9 +1173,9 @@ pub fn render_account_manage_modal(
                     h_flex()
                         .id("drawer-open-camoufox")
                         .w_full()
-                        .py(px(7.))
-                        .px(px(10.))
-                        .gap(px(6.))
+                        .py(zpx(7.))
+                        .px(zpx(10.))
+                        .gap(zpx(6.))
                         .rounded_lg()
                         .bg(if has_valid_proxy {
                             palette.card_solid_bg
@@ -1064,7 +1193,7 @@ pub fn render_account_manage_modal(
                         })
                         .opacity(if has_valid_proxy { 1.0 } else { 0.45 })
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
                         .on_click(move |_, _, cx| {
@@ -1082,8 +1211,8 @@ pub fn render_account_manage_modal(
         )
         .child(
             v_flex()
-                .gap(px(6.))
-                .p(px(12.))
+                .gap(zpx(6.))
+                .p(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
@@ -1096,11 +1225,11 @@ pub fn render_account_manage_modal(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(zpx(5.))
                                 .child(lucide_icon(CatalogIcon::Cpu, 13., palette.accent_indigo))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("双层设备指纹"),
@@ -1113,7 +1242,7 @@ pub fn render_account_manage_modal(
                             div()
                                 .id("drawer-regen-fp")
                                 .cursor_pointer()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if fp_armed {
                                     palette.status_err
@@ -1141,10 +1270,10 @@ pub fn render_account_manage_modal(
                         .w_full()
                         .justify_between()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .text_color(palette.text_muted)
                                 .truncate()
                                 .child(format!(
@@ -1170,7 +1299,7 @@ pub fn render_account_manage_modal(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .text_color(palette.text_faint)
                         .truncate()
                         .child(format!(
@@ -1182,15 +1311,15 @@ pub fn render_account_manage_modal(
         .child(
             h_flex()
                 .w_full()
-                .gap(px(8.))
-                .pt(px(2.))
+                .gap(zpx(8.))
+                .pt(zpx(2.))
                 .child(
                     h_flex()
                         .id("drawer-ban-probe")
                         .flex_1()
-                        .py(px(7.5))
-                        .px(px(10.))
-                        .gap(px(6.))
+                        .py(zpx(7.5))
+                        .px(zpx(10.))
+                        .gap(zpx(6.))
                         .rounded_xl()
                         .border_1()
                         .border_color(if confirm_ban {
@@ -1206,7 +1335,7 @@ pub fn render_account_manage_modal(
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if confirm_ban {
                             palette.status_warn
@@ -1243,8 +1372,8 @@ pub fn render_account_manage_modal(
                 .child(
                     div()
                         .id("drawer-delete-acc")
-                        .px(px(16.))
-                        .py(px(7.5))
+                        .px(zpx(16.))
+                        .py(zpx(7.5))
                         .rounded_xl()
                         .border_1()
                         .border_color(if delete_armed {
@@ -1259,7 +1388,7 @@ pub fn render_account_manage_modal(
                         })
                         .text_center()
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(if delete_armed {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1321,26 +1450,26 @@ pub fn render_oauth_modal(
     let is_rt_mode = m.mode == AddAccountMode::RefreshToken;
     let in_progress = m.in_progress;
 
-    let mut proxy_list = v_flex().w_full().gap(px(5.));
+    let mut proxy_list = v_flex().w_full().gap(zpx(5.));
     if total_free == 0 {
         let this_go_px = this.clone();
         let this_local_px = this.clone();
         proxy_list = proxy_list.child(
             h_flex()
                 .w_full()
-                .p(px(12.))
+                .p(zpx(12.))
                 .rounded_xl()
                 .bg(palette.warn_tint)
                 .border_1()
                 .border_color(palette.status_warn.opacity(0.3))
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(zpx(10.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(palette.text_primary)
                         .child("还没有代理节点：可直接一键复用本机代理（Clash/v2rayN）快速上手，或前往代理桥导入独立 IP。"),
                 )
@@ -1348,18 +1477,18 @@ pub fn render_oauth_modal(
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .child(
                             div()
                                 .id("oauth-create-local-proxy")
-                                .px(px(10.))
-                                .py(px(5.5))
+                                .px(zpx(10.))
+                                .py(zpx(5.5))
                                 .rounded_lg()
                                 .bg(palette.primary_bg)
                                 .text_color(palette.primary_fg)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .on_click(move |_, _, cx| {
                                     let _ = this_local_px.update(cx, |w, _| {
@@ -1374,14 +1503,14 @@ pub fn render_oauth_modal(
                         .child(
                             div()
                                 .id("oauth-go-proxies")
-                                .px(px(10.))
-                                .py(px(5.5))
+                                .px(zpx(10.))
+                                .py(zpx(5.5))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_indigo)
                                 .on_click(move |_, window, cx| {
@@ -1397,10 +1526,10 @@ pub fn render_oauth_modal(
     } else if filtered_free.is_empty() {
         proxy_list = proxy_list.child(
             div()
-                .p(px(12.))
+                .p(zpx(12.))
                 .rounded_xl()
                 .bg(palette.subtle_bg)
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .text_color(palette.text_muted)
                 .child(format!("未找到匹配「{}」的代理节点，可清空搜索重试。", m.proxy_search_query)),
         );
@@ -1410,11 +1539,13 @@ pub fn render_oauth_modal(
             let pid = p.id.clone();
             let this_sel = this.clone();
             let up = ws.is_bridge_listening(&p.id);
-            let bind_cnt = ws.proxy_bind_count(&p.id);
-            let bind_tag = if bind_cnt == 0 {
+            let st = ws.proxy_bind_stats(&p.id);
+            let bind_tag = if st.total == 0 {
                 "空闲".to_string()
+            } else if st.active == st.total {
+                format!("在用 {} 号", st.active)
             } else {
-                format!("已绑 {bind_cnt} 号")
+                format!("在用 {} / 共 {} 号", st.active, st.total)
             };
             let cc = p
                 .country_code
@@ -1425,8 +1556,8 @@ pub fn render_oauth_modal(
                 h_flex()
                     .id(SharedString::from(format!("oauth-pick-{}", p.id)))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
+                    .px(zpx(10.))
+                    .py(zpx(7.))
                     .rounded_xl()
                     .border_1()
                     .border_color(if selected {
@@ -1456,7 +1587,7 @@ pub fn render_oauth_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(zpx(7.))
                             .min_w_0()
                             .child(status_dot(
                                 if up { palette.status_ok } else { palette.status_warn },
@@ -1465,7 +1596,7 @@ pub fn render_oauth_modal(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .truncate()
@@ -1480,7 +1611,7 @@ pub fn render_oauth_modal(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if selected {
                                 palette.accent_indigo
@@ -1500,11 +1631,11 @@ pub fn render_oauth_modal(
         "oauth-modal-backdrop",
         v_flex()
             .id("oauth-modal-card")
-            .w(px(580.))
-            .max_h(px(640.))
+            .w(zpx(ws.layout.modal_w(580.)))
+            .max_h(zpx(ws.layout.modal_max_h(640.)))
             .overflow_y_scroll()
-            .p(px(22.))
-            .gap(px(14.))
+            .p(zpx(22.))
+            .gap(zpx(14.))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
@@ -1518,7 +1649,7 @@ pub fn render_oauth_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(lucide_icon(
                                 CatalogIcon::ShieldCheck,
                                 17.,
@@ -1526,7 +1657,7 @@ pub fn render_oauth_modal(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(15.5))
+                                    .text_size(zpx(15.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .child("添加账号"),
@@ -1546,8 +1677,8 @@ pub fn render_oauth_modal(
             .child(
                 h_flex()
                     .w_full()
-                    .p(px(3.))
-                    .gap(px(4.))
+                    .p(zpx(3.))
+                    .gap(zpx(4.))
                     .rounded_xl()
                     .bg(palette.subtle_bg)
                     .border_1()
@@ -1556,8 +1687,8 @@ pub fn render_oauth_modal(
                         h_flex()
                             .id("add-mode-oauth")
                             .flex_1()
-                            .py(px(6.5))
-                            .gap(px(5.))
+                            .py(zpx(6.5))
+                            .gap(zpx(5.))
                             .rounded_lg()
                             .items_center()
                             .justify_center()
@@ -1568,7 +1699,7 @@ pub fn render_oauth_modal(
                                 Hsla::transparent_black()
                             })
                             .when(!is_rt_mode, |el| el.shadow(palette.card_shadow(false)))
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(if !is_rt_mode {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1606,8 +1737,8 @@ pub fn render_oauth_modal(
                         h_flex()
                             .id("add-mode-rt")
                             .flex_1()
-                            .py(px(6.5))
-                            .gap(px(5.))
+                            .py(zpx(6.5))
+                            .gap(zpx(5.))
                             .rounded_lg()
                             .items_center()
                             .justify_center()
@@ -1618,7 +1749,7 @@ pub fn render_oauth_modal(
                                 Hsla::transparent_black()
                             })
                             .when(is_rt_mode, |el| el.shadow(palette.card_shadow(false)))
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(if is_rt_mode {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1656,15 +1787,15 @@ pub fn render_oauth_modal(
                         let this_to_import = this.clone();
                         h_flex()
                             .id("add-mode-batch-import")
-                            .px(px(10.))
-                            .py(px(6.5))
-                            .gap(px(4.))
+                            .px(zpx(10.))
+                            .py(zpx(6.5))
+                            .gap(zpx(4.))
                             .rounded_lg()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.card_solid_bg))
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .text_color(palette.text_muted)
                             .on_click(move |_, window, cx| {
                                 let _ = this_to_import.update(cx, |w, cx| {
@@ -1681,17 +1812,17 @@ pub fn render_oauth_modal(
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .text_color(palette.text_secondary)
                             .child("选择此账号绑定的代理出口（支持多号共用）："),
                     )
                     .when(total_free > 0, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(if m.proxy_search_query.is_empty() {
                                     format!("共 {total_free} 个")
@@ -1706,22 +1837,22 @@ pub fn render_oauth_modal(
                     h_flex()
                         .w_full()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .child(div().flex_1().child(Input::new(&m.proxy_search_input)))
                         .when(!m.proxy_search_query.is_empty(), |el| {
                             el.child(
                                 div()
                                     .id("oauth-proxy-search-clear")
                                     .flex_shrink_0()
-                                    .px(px(9.))
-                                    .py(px(5.5))
+                                    .px(zpx(9.))
+                                    .py(zpx(5.5))
                                     .rounded_lg()
                                     .border_1()
                                     .border_color(palette.border)
                                     .bg(palette.card_solid_bg)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(palette.subtle_bg))
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .text_color(palette.text_secondary)
                                     .on_click(move |_, window, cx| {
                                         let _ = this_clear_oauth_search.update(cx, |w, cx| {
@@ -1744,7 +1875,7 @@ pub fn render_oauth_modal(
                 |el, lbl| {
                     el.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.accent_indigo)
                             .child(format!("当前已选出口：{lbl}")),
                     )
@@ -1759,19 +1890,19 @@ pub fn render_oauth_modal(
                     .child(
                         div()
                             .id("oauth-proxy-scroll")
-                            .max_h(px(195.))
+                            .max_h(zpx(195.))
                             .overflow_y_scroll()
-                            .pr(px(3.))
+                            .pr(zpx(3.))
                             .child(proxy_list),
                     ),
             )
             .when(is_rt_mode, |el| {
                 el.child(
                     v_flex()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_secondary)
                                 .child("Refresh Token 或含 refresh_token 的 JSON（无需手填邮箱）："),
@@ -1781,10 +1912,10 @@ pub fn render_oauth_modal(
             })
             .child(
                 div()
-                    .p(px(10.))
+                    .p(zpx(10.))
                     .rounded_xl()
                     .bg(palette.subtle_bg)
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(palette.text_secondary)
                     .child(m.status_text.clone()),
             )
@@ -1793,11 +1924,11 @@ pub fn render_oauth_modal(
                     div()
                         .w_full()
                         .min_w_0()
-                        .p(px(10.))
+                        .p(zpx(10.))
                         .rounded_xl()
                         .bg(palette.err_tint)
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(zpx(12.))
+                        .line_height(zpx(18.))
                         .text_color(palette.status_err)
                         .child(ws.display_text_redacted(&err)),
                 )
@@ -1808,9 +1939,9 @@ pub fn render_oauth_modal(
                         h_flex()
                             .id("rt-submit-btn")
                             .items_center()
-                            .gap(px(6.))
-                            .px(px(16.))
-                            .py(px(8.))
+                            .gap(zpx(6.))
+                            .px(zpx(16.))
+                            .py(zpx(8.))
                             .rounded_lg()
                             .bg(palette.brand_gradient())
                             .shadow(palette.button_shadow())
@@ -1820,7 +1951,7 @@ pub fn render_oauth_modal(
                                 CursorStyle::PointingHand
                             })
                             .opacity(if in_progress { 0.55 } else { 1.0 })
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.primary_fg)
                             .on_click(move |_, _, cx| {
@@ -1844,15 +1975,15 @@ pub fn render_oauth_modal(
                 el.when_some(m.auth_url.clone(), |el, url| {
                     el.child(
                         v_flex()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
-                                    .p(px(9.))
+                                    .p(zpx(9.))
                                     .rounded_xl()
                                     .border_1()
                                     .border_color(palette.border)
                                     .bg(palette.muted_surface_bg)
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .child(if url.chars().count() > 120 {
                                         let prefix: String = url.chars().take(120).collect();
@@ -1863,20 +1994,20 @@ pub fn render_oauth_modal(
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(7.))
+                                    .gap(zpx(7.))
                                     .flex_wrap()
                                     .child(
                                         h_flex()
                                             .id("oauth-open-camoufox")
                                             .items_center()
-                                            .gap(px(5.))
-                                            .px(px(12.))
-                                            .py(px(7.))
+                                            .gap(zpx(5.))
+                                            .px(zpx(12.))
+                                            .py(zpx(7.))
                                             .rounded_lg()
                                             .bg(palette.brand_gradient())
                                             .when(camoufox_ready, |el| el.cursor_pointer())
                                             .opacity(if camoufox_ready { 1.0 } else { 0.5 })
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.primary_fg)
                                             .on_click(move |_, _, cx| {
@@ -1902,16 +2033,16 @@ pub fn render_oauth_modal(
                                         h_flex()
                                             .id("oauth-copy-url")
                                             .items_center()
-                                            .gap(px(5.))
-                                            .px(px(11.))
-                                            .py(px(7.))
+                                            .gap(zpx(5.))
+                                            .px(zpx(11.))
+                                            .py(zpx(7.))
                                             .rounded_lg()
                                             .border_1()
                                             .border_color(palette.border)
                                             .bg(palette.card_solid_bg)
                                             .cursor_pointer()
                                             .hover(|s| s.bg(palette.subtle_bg))
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .text_color(palette.text_primary)
                                             .on_click(move |_, _, cx| {
                                                 if let Some(ref u) = auth_url_copy {
@@ -1935,16 +2066,16 @@ pub fn render_oauth_modal(
                                         h_flex()
                                             .id("oauth-open-browser")
                                             .items_center()
-                                            .gap(px(5.))
-                                            .px(px(11.))
-                                            .py(px(7.))
+                                            .gap(zpx(5.))
+                                            .px(zpx(11.))
+                                            .py(zpx(7.))
                                             .rounded_lg()
                                             .border_1()
                                             .border_color(palette.border)
                                             .bg(palette.card_solid_bg)
                                             .cursor_pointer()
                                             .hover(|s| s.bg(palette.subtle_bg))
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .text_color(palette.text_secondary)
                                             .on_click(move |_, _, cx| {
                                                 let _ = this_open.update(cx, |w, cx| {
@@ -1967,14 +2098,14 @@ pub fn render_oauth_modal(
                             h_flex()
                                 .id("oauth-start-btn")
                                 .items_center()
-                                .gap(px(6.))
-                                .px(px(16.))
-                                .py(px(8.))
+                                .gap(zpx(6.))
+                                .px(zpx(16.))
+                                .py(zpx(8.))
                                 .rounded_lg()
                                 .bg(palette.brand_gradient())
                                 .shadow(palette.button_shadow())
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.primary_fg)
                                 .on_click(move |_, _, cx| {
@@ -2019,11 +2150,11 @@ pub fn render_import_modal(
         "import-modal-backdrop",
         v_flex()
             .id("import-modal-card")
-            .w(px(560.))
-            .max_h(px(640.))
+            .w(zpx(ws.layout.modal_w(560.)))
+            .max_h(zpx(ws.layout.modal_max_h(640.)))
             .overflow_y_scroll()
-            .p(px(22.))
-            .gap(px(14.))
+            .p(zpx(22.))
+            .gap(zpx(14.))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
@@ -2037,7 +2168,7 @@ pub fn render_import_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(lucide_icon(
                                 CatalogIcon::FolderInput,
                                 17.,
@@ -2045,7 +2176,7 @@ pub fn render_import_modal(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(15.5))
+                                    .text_size(zpx(15.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .child("批量导入账号凭据（Cockpit / Antigravity Tools）"),
@@ -2066,28 +2197,28 @@ pub fn render_import_modal(
             )
             .child(
                 v_flex()
-                    .gap(px(10.))
-                    .p(px(14.))
+                    .gap(zpx(10.))
+                    .p(zpx(14.))
                     .rounded_xl()
                     .bg(palette.muted_surface_bg)
                     .border_1()
                     .border_color(palette.border)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child("方式一：从本地目录或导出文件导入（只读解密落盘，不自动发网）"),
                     )
                     .child(
                         h_flex()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .flex_wrap()
                             .child(
                                 div()
                                     .id("imp-quick-cockpit")
-                                    .px(px(9.))
-                                    .py(px(3.5))
+                                    .px(zpx(9.))
+                                    .py(zpx(3.5))
                                     .rounded_full()
                                     .bg(if cockpit_detected {
                                         palette.ok_tint
@@ -2101,7 +2232,7 @@ pub fn render_import_modal(
                                         palette.border
                                     })
                                     .cursor_pointer()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if cockpit_detected {
                                         palette.status_ok
@@ -2123,8 +2254,8 @@ pub fn render_import_modal(
                             .child(
                                 div()
                                     .id("imp-quick-agtools")
-                                    .px(px(9.))
-                                    .py(px(3.5))
+                                    .px(zpx(9.))
+                                    .py(zpx(3.5))
                                     .rounded_full()
                                     .bg(if ag_tools_detected {
                                         palette.ok_tint
@@ -2138,7 +2269,7 @@ pub fn render_import_modal(
                                         palette.border
                                     })
                                     .cursor_pointer()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if ag_tools_detected {
                                         palette.status_ok
@@ -2164,11 +2295,11 @@ pub fn render_import_modal(
                             .w_full()
                             .justify_between()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .child("支持 ~/.cockpit_tools、~/.antigravity_cockpit、~/.antigravity_tools 或导出 JSON / 文本文件"),
                             )
@@ -2176,12 +2307,12 @@ pub fn render_import_modal(
                                 div()
                                     .id("imp-path-submit")
                                     .flex_shrink_0()
-                                    .px(px(14.))
-                                    .py(px(6.5))
+                                    .px(zpx(14.))
+                                    .py(zpx(6.5))
                                     .rounded_lg()
                                     .bg(palette.primary_bg)
                                     .cursor_pointer()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.primary_fg)
                                     .on_click(move |_, _, cx| {
@@ -2218,22 +2349,22 @@ pub fn render_import_modal(
             )
             .child(
                 v_flex()
-                    .gap(px(10.))
-                    .p(px(14.))
+                    .gap(zpx(10.))
+                    .p(zpx(14.))
                     .rounded_xl()
                     .bg(palette.muted_surface_bg)
                     .border_1()
                     .border_color(palette.border)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child("方式二：直接粘贴 Cockpit Tools 导出 JSON 或分隔文本"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.text_muted)
                             .child("兼容单平台导出 JSON、多平台/全局迁移包及 email----...----1//rt 行（自动保留标签与备注，剥离明文密码与 2FA）"),
                     )
@@ -2243,11 +2374,11 @@ pub fn render_import_modal(
                             .w_full()
                             .justify_between()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .child("无邮箱单条 Refresh Token 直录请使用「+ 账号导入 → 凭证直录」"),
                             )
@@ -2255,12 +2386,12 @@ pub fn render_import_modal(
                                 div()
                                     .id("imp-paste-submit")
                                     .flex_shrink_0()
-                                    .px(px(14.))
-                                    .py(px(6.5))
+                                    .px(zpx(14.))
+                                    .py(zpx(6.5))
                                     .rounded_lg()
                                     .bg(palette.brand_gradient())
                                     .cursor_pointer()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.primary_fg)
                                     .on_click(move |_, _, cx| {
@@ -2294,8 +2425,8 @@ pub fn render_import_modal(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(zpx(12.))
+                        .line_height(zpx(18.))
                         .text_color(palette.status_err)
                         .child(ws.display_text_redacted(&err)),
                 )
@@ -2324,38 +2455,67 @@ pub fn render_proxy_modal(
     let this_mode_managed = this.clone();
     let this_mode_ext = this.clone();
     let this_q_reg = this.clone();
+    let this_clip_batch = this.clone();
+    let this_clip_smart = this.clone();
+    let this_scheme_socks = this.clone();
+    let this_scheme_http = this.clone();
 
     let title = if m.batch_mode {
-        "批量导入桥接台账 (registry.json / relays.json / 文本)"
+        "批量导入代理节点 (文本 / v2ray 链接 / JSON)"
     } else if m.editing_id.is_some() {
         "编辑桥接出口节点"
     } else {
         "新增专属桥接出口"
     };
 
-    let mut body = v_flex().w_full().gap(px(10.));
+    let mut body = v_flex().w_full().gap(zpx(10.));
     if m.batch_mode {
         let reg_path = ws.settings.browser_registry_path.clone();
         body = body
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(palette.text_muted)
-                    .child("支持自动识别 JSON 节点列表、relays.json 数组或纯文本代理列表（每行一条 socks5:// / http://）。"),
+                    .child("每行一条，支持 v2ray Base64（socks://b64@host:port#名）、socks5:// / http://、host:port:user:pass，或粘贴 registry.json / relays.json 路径。"),
             )
-            .when(!reg_path.trim().is_empty(), |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(
+            .child(
+                h_flex()
+                    .gap(zpx(6.))
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .id("px-batch-paste-clip")
+                            .items_center()
+                            .gap(zpx(4.))
+                            .px(zpx(8.5))
+                            .py(zpx(3.5))
+                            .rounded_full()
+                            .bg(palette.subtle_bg)
+                            .border_1()
+                            .border_color(palette.border)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(palette.border_strong))
+                            .text_size(zpx(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .on_click(move |_, window, cx| {
+                                let _ = this_clip_batch.update(cx, |w, cx| {
+                                    w.paste_smart_proxy_from_clipboard(window, cx);
+                                });
+                            })
+                            .child(lucide_icon(CatalogIcon::Sparkles, 11., palette.accent_indigo))
+                            .child("从剪贴板粘贴"),
+                    )
+                    .when(!reg_path.trim().is_empty(), |el| {
+                        el.child(
                             div()
                                 .id("px-quick-reg")
-                                .px(px(8.))
-                                .py(px(3.5))
+                                .px(zpx(8.5))
+                                .py(zpx(3.5))
                                 .rounded_full()
                                 .bg(palette.indigo_tint)
                                 .cursor_pointer()
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .text_color(palette.accent_indigo)
                                 .on_click(move |_, window, cx| {
                                     let p = reg_path.clone();
@@ -2364,22 +2524,24 @@ pub fn render_proxy_modal(
                                     });
                                 })
                                 .child("填入已配置的节点台账路径"),
-                        ),
-                )
-            })
+                        )
+                    }),
+            )
             .child(Input::new(&m.batch_text));
     } else {
+        use crate::bridge::upstream::UpstreamScheme;
+        let is_socks5 = m.scheme == UpstreamScheme::Socks5;
         body = body
             // 桥接模式选择（双模切换）
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         h_flex()
                             .id("pm-mode-managed")
                             .flex_1()
-                            .p(px(9.))
+                            .p(zpx(9.))
                             .rounded_xl()
                             .border_1()
                             .border_color(if m.bridge_mode == BridgeMode::Managed {
@@ -2393,7 +2555,7 @@ pub fn render_proxy_modal(
                                 palette.muted_surface_bg
                             })
                             .cursor_pointer()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .items_center()
                             .on_click(move |_, _, cx| {
                                 let _ = this_mode_managed.update(cx, |w, cx| {
@@ -2412,14 +2574,14 @@ pub fn render_proxy_modal(
                                 v_flex()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child("内置双协议托管 (109XX)"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(zpx(10.))
                                             .text_color(palette.text_muted)
                                             .child("独立常驻 + 实时域名监控"),
                                     ),
@@ -2429,7 +2591,7 @@ pub fn render_proxy_modal(
                         h_flex()
                             .id("pm-mode-external")
                             .flex_1()
-                            .p(px(9.))
+                            .p(zpx(9.))
                             .rounded_xl()
                             .border_1()
                             .border_color(if m.bridge_mode == BridgeMode::External {
@@ -2443,7 +2605,7 @@ pub fn render_proxy_modal(
                                 palette.muted_surface_bg
                             })
                             .cursor_pointer()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .items_center()
                             .on_click(move |_, _, cx| {
                                 let _ = this_mode_ext.update(cx, |w, cx| {
@@ -2458,45 +2620,277 @@ pub fn render_proxy_modal(
                                 v_flex()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child("复用已有端口 (108XX)"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(zpx(10.))
                                             .text_color(palette.text_muted)
                                             .child("复用本机已有本地代理端口"),
                                     ),
                             ),
                     ),
             )
-            .child(field_row("节点名称", Input::new(&m.name), palette))
+            // 智能识别粘贴区（托管模式）
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .p(zpx(10.))
+                        .gap(zpx(6.))
+                        .rounded_xl()
+                        .bg(palette.muted_surface_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(zpx(8.))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(zpx(5.))
+                                        .child(lucide_icon(
+                                            CatalogIcon::Sparkles,
+                                            12.5,
+                                            palette.accent_indigo,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(zpx(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child("智能识别"),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("pm-smart-paste-btn")
+                                        .items_center()
+                                        .gap(zpx(4.))
+                                        .px(zpx(8.))
+                                        .py(zpx(3.))
+                                        .rounded_md()
+                                        .bg(palette.card_solid_bg)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.border_color(palette.border_strong)
+                                                .bg(palette.subtle_bg)
+                                        })
+                                        .text_size(zpx(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_clip_smart.update(cx, |w, cx| {
+                                                w.paste_smart_proxy_from_clipboard(window, cx);
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::Copy,
+                                            11.,
+                                            palette.text_secondary,
+                                        ))
+                                        .child("剪贴板识别"),
+                                ),
+                        )
+                        .child(Input::new(&m.smart_input))
+                        .when_some(m.smart_hint.clone(), |box_el, (ok, msg)| {
+                            box_el.child(
+                                div()
+                                    .text_size(zpx(11.))
+                                    .text_color(if ok {
+                                        palette.status_ok
+                                    } else {
+                                        palette.status_warn
+                                    })
+                                    .truncate()
+                                    .child(msg),
+                            )
+                        }),
+                )
+            })
+            // 协议 + 主机 + 端口 + 用户名 + 密码（拆填表单）
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(zpx(8.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(zpx(4.))
+                                .child(
+                                    div()
+                                        .text_size(zpx(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_secondary)
+                                        .child("代理地址"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(zpx(6.))
+                                        .child(
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .p(zpx(2.5))
+                                                .rounded_lg()
+                                                .bg(palette.subtle_bg)
+                                                .border_1()
+                                                .border_color(palette.border)
+                                                .gap(zpx(2.))
+                                                .child(
+                                                    div()
+                                                        .id("pm-scheme-socks5")
+                                                        .px(zpx(8.))
+                                                        .py(zpx(4.))
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(if is_socks5 {
+                                                            palette.card_solid_bg
+                                                        } else {
+                                                            Hsla::transparent_black()
+                                                        })
+                                                        .text_size(zpx(11.))
+                                                        .font_weight(if is_socks5 {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if is_socks5 {
+                                                            palette.text_primary
+                                                        } else {
+                                                            palette.text_muted
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = this_scheme_socks.update(
+                                                                cx,
+                                                                |w, cx| {
+                                                                    if let Some(ref mut pm) =
+                                                                        w.proxy_modal
+                                                                    {
+                                                                        pm.scheme =
+                                                                            UpstreamScheme::Socks5;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            );
+                                                        })
+                                                        .child("SOCKS5"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("pm-scheme-http")
+                                                        .px(zpx(8.))
+                                                        .py(zpx(4.))
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(if !is_socks5 {
+                                                            palette.card_solid_bg
+                                                        } else {
+                                                            Hsla::transparent_black()
+                                                        })
+                                                        .text_size(zpx(11.))
+                                                        .font_weight(if !is_socks5 {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if !is_socks5 {
+                                                            palette.text_primary
+                                                        } else {
+                                                            palette.text_muted
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = this_scheme_http.update(
+                                                                cx,
+                                                                |w, cx| {
+                                                                    if let Some(ref mut pm) =
+                                                                        w.proxy_modal
+                                                                    {
+                                                                        pm.scheme =
+                                                                            UpstreamScheme::Http;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            );
+                                                        })
+                                                        .child("HTTP"),
+                                                ),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(Input::new(&m.host)))
+                                        .child(
+                                            div()
+                                                .text_size(zpx(12.))
+                                                .text_color(palette.text_muted)
+                                                .child(":"),
+                                        )
+                                        .child(div().w(zpx(92.)).child(Input::new(&m.port))),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(zpx(10.))
+                                .child(div().flex_1().child(field_row(
+                                    "用户名",
+                                    Input::new(&m.username),
+                                    palette,
+                                )))
+                                .child(div().flex_1().child(field_row(
+                                    "密码",
+                                    Input::new(&m.password),
+                                    palette,
+                                ))),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(zpx(10.))
+                    .child(div().flex_1().child(field_row(
+                        "节点名称",
+                        Input::new(&m.name),
+                        palette,
+                    )))
+                    .child(div().flex_1().child(field_row(
+                        "地区 / 性质备注",
+                        Input::new(&m.nature),
+                        palette,
+                    ))),
+            )
             .child(if m.bridge_mode == BridgeMode::Managed {
                 h_flex()
                     .w_full()
-                    .gap(px(10.))
-                    .child(div().flex_1().child(field_row(
-                        "内置托管端口 (10900-10999)",
+                    .gap(zpx(10.))
+                    .child(div().w(zpx(140.)).child(field_row(
+                        "本地监听端口",
                         Input::new(&m.local_port),
                         palette,
                     )))
                     .child(div().flex_1().child(field_row(
-                        "关联外部 108XX 端口（可选）",
-                        Input::new(&m.external_port),
+                        "本机前置跳板 hop",
+                        Input::new(&m.local_hop),
                         palette,
                     )))
                     .into_any_element()
             } else {
-                field_row("本机已有代理端口 (如 7890 / 10808)", Input::new(&m.external_port), palette)
-                    .into_any_element()
+                field_row(
+                    "本机已有代理端口 (如 7890 / 10808)",
+                    Input::new(&m.external_port),
+                    palette,
+                )
+                .into_any_element()
             })
-            .when(m.bridge_mode == BridgeMode::Managed, |el| {
-                el.child(field_row("上游代理 URL", Input::new(&m.upstream_url), palette))
-                    .child(field_row("本机前置跳板 hop", Input::new(&m.local_hop), palette))
-            })
-            .child(field_row("地区 / 性质备注", Input::new(&m.nature), palette))
             .when(m.bridge_mode == BridgeMode::Managed, |el| {
                 el.child(
                     h_flex()
@@ -2515,7 +2909,7 @@ pub fn render_proxy_modal(
                         })
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .text_color(palette.text_secondary)
                                 .child("纯 IPv6 模式（本地解析 AAAA 后直连）"),
                         )
@@ -2529,11 +2923,11 @@ pub fn render_proxy_modal(
         "proxy-modal-backdrop",
         v_flex()
             .id("proxy-modal-card")
-            .w(px(560.))
-            .max_h(px(640.))
+            .w(zpx(ws.layout.modal_w(560.)))
+            .max_h(zpx(ws.layout.modal_max_h(640.)))
             .overflow_y_scroll()
-            .p(px(22.))
-            .gap(px(14.))
+            .p(zpx(22.))
+            .gap(zpx(14.))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
@@ -2546,7 +2940,7 @@ pub fn render_proxy_modal(
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(15.5))
+                            .text_size(zpx(15.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(palette.text_primary)
                             .child(title),
@@ -2570,23 +2964,23 @@ pub fn render_proxy_modal(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(zpx(12.))
+                        .line_height(zpx(18.))
                         .text_color(palette.status_err)
                         .child(ws.display_text_redacted(&err)),
                 )
             })
             .child(
-                h_flex().justify_end().gap(px(8.)).child(
+                h_flex().justify_end().gap(zpx(8.)).child(
                     div()
                         .id("proxy-modal-save")
-                        .px(px(15.))
-                        .py(px(7.5))
+                        .px(zpx(15.))
+                        .py(zpx(7.5))
                         .rounded_lg()
                         .bg(palette.brand_gradient())
                         .shadow(palette.button_shadow())
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, _, cx| {
@@ -2638,22 +3032,22 @@ pub fn render_relay_order_modal(
     // 1. 上层：已编排顺位横向轨道（标注相邻同 IP 与首尾回环同 IP）
     let mut track = h_flex()
         .w_full()
-        .py(px(2.))
+        .py(zpx(2.))
         .flex_wrap()
         .items_center()
-        .gap(px(6.));
+        .gap(zpx(6.));
     if m.draft_order.is_empty() {
         track = track.child(
             div()
                 .w_full()
-                .px(px(12.))
-                .py(px(12.))
+                .px(zpx(12.))
+                .py(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_dashed()
                 .border_color(palette.border)
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child("尚未选择编排顺位：可直接点上方「智能编排」一键筛选高配号并错开同 IP，或依次点选下方账号。"),
         );
@@ -2668,14 +3062,14 @@ pub fn render_relay_order_modal(
                     track = track.child(
                         h_flex()
                             .items_center()
-                            .gap(px(2.))
-                            .px(px(5.))
-                            .py(px(1.5))
+                            .gap(zpx(2.))
+                            .px(zpx(5.))
+                            .py(zpx(1.5))
                             .rounded_full()
                             .bg(palette.warn_tint)
                             .border_1()
                             .border_color(palette.status_warn.opacity(0.45))
-                            .text_size(px(9.5))
+                            .text_size(zpx(9.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.status_warn)
                             .child("同IP"),
@@ -2704,10 +3098,10 @@ pub fn render_relay_order_modal(
                 h_flex()
                     .id(("relay-track-chip", pos))
                     .items_center()
-                    .gap(px(5.))
-                    .pl(px(5.))
-                    .pr(px(6.))
-                    .py(px(3.5))
+                    .gap(zpx(5.))
+                    .pl(zpx(5.))
+                    .pr(zpx(6.))
+                    .py(zpx(3.5))
                     .rounded_full()
                     .bg(if chip_warn {
                         palette.warn_tint
@@ -2722,8 +3116,8 @@ pub fn render_relay_order_modal(
                     })
                     .child(
                         h_flex()
-                            .w(px(18.))
-                            .h(px(18.))
+                            .w(zpx(18.))
+                            .h(zpx(18.))
                             .rounded_full()
                             .bg(if chip_warn {
                                 palette.status_warn
@@ -2732,16 +3126,16 @@ pub fn render_relay_order_modal(
                             })
                             .items_center()
                             .justify_center()
-                            .text_size(px(10.5))
+                            .text_size(zpx(10.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(palette.primary_fg)
                             .child(format!("{}", pos + 1)),
                     )
                     .child(
                         div()
-                            .max_w(px(120.))
+                            .max_w(zpx(120.))
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(short),
@@ -2750,11 +3144,11 @@ pub fn render_relay_order_modal(
                         chip.child(
                             div()
                                 .id(("relay-chip-left", pos))
-                                .px(px(3.))
+                                .px(zpx(3.))
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .text_color(palette.text_muted)
                                 .on_click(move |_, _, cx| {
                                     let id = aid_left.clone();
@@ -2769,11 +3163,11 @@ pub fn render_relay_order_modal(
                         chip.child(
                             div()
                                 .id(("relay-chip-right", pos))
-                                .px(px(3.))
+                                .px(zpx(3.))
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .text_color(palette.text_muted)
                                 .on_click(move |_, _, cx| {
                                     let id = aid_right.clone();
@@ -2787,11 +3181,11 @@ pub fn render_relay_order_modal(
                     .child(
                         div()
                             .id(("relay-chip-rm", pos))
-                            .px(px(3.))
+                            .px(zpx(3.))
                             .rounded_sm()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.subtle_bg))
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.text_muted)
                             .on_click(move |_, _, cx| {
                                 let id = aid_rm.clone();
@@ -2807,13 +3201,13 @@ pub fn render_relay_order_modal(
             track = track.child(
                 h_flex()
                     .items_center()
-                    .px(px(6.))
-                    .py(px(2.))
+                    .px(zpx(6.))
+                    .py(zpx(2.))
                     .rounded_full()
                     .bg(palette.warn_tint)
                     .border_1()
                     .border_color(palette.status_warn.opacity(0.45))
-                    .text_size(px(10.))
+                    .text_size(zpx(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.status_warn)
                     .child("首尾同IP"),
@@ -2879,12 +3273,12 @@ pub fn render_relay_order_modal(
         h_flex()
             .id(id)
             .w_full()
-            .h(px(29.))
-            .px(px(8.))
+            .h(zpx(29.))
+            .px(zpx(8.))
             .rounded_lg()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(zpx(10.))
             .cursor_pointer()
             .bg(if selected {
                 palette.subtle_bg
@@ -2907,17 +3301,17 @@ pub fn render_relay_order_modal(
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .min_w_0()
                     .child(if selected {
                         lucide_icon(CatalogIcon::Check, 12., palette.text_primary)
                             .into_any_element()
                     } else {
-                        div().w(px(12.)).into_any_element()
+                        div().w(zpx(12.)).into_any_element()
                     })
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -2935,7 +3329,7 @@ pub fn render_relay_order_modal(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.5))
+                    .text_size(zpx(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if cnt == 0 {
                         palette.text_faint
@@ -2952,9 +3346,9 @@ pub fn render_relay_order_modal(
         .child(
             h_flex()
                 .id("relay-model-filter-trigger")
-                .h(px(30.))
-                .px(px(9.))
-                .gap(px(5.))
+                .h(zpx(30.))
+                .px(zpx(9.))
+                .gap(zpx(5.))
                 .items_center()
                 .rounded_lg()
                 .border_1()
@@ -2983,13 +3377,13 @@ pub fn render_relay_order_modal(
                 })
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_muted)
                         .child("模型"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(if model_filtered {
                             FontWeight::SEMIBOLD
                         } else {
@@ -3010,9 +3404,9 @@ pub fn render_relay_order_modal(
         )
         .when(is_model_open, |el| {
             let panel = v_flex()
-                .w(px(236.))
-                .p(px(5.))
-                .gap(px(2.))
+                .w(zpx(236.))
+                .p(zpx(5.))
+                .gap(zpx(2.))
                 .rounded_xl()
                 .bg(palette.card_solid_bg)
                 .border_1()
@@ -3064,7 +3458,7 @@ pub fn render_relay_order_modal(
                     .absolute()
                     .top_full()
                     .left_0()
-                    .mt(px(5.))
+                    .mt(zpx(5.))
                     .child(deferred(panel).with_priority(20)),
             )
         });
@@ -3072,12 +3466,12 @@ pub fn render_relay_order_modal(
     let tier_opts = [("all", "全部"), ("ULTRA", "ULTRA"), ("PRO", "PRO")];
     let mut tier_pills = h_flex()
         .flex_shrink_0()
-        .p(px(2.5))
+        .p(zpx(2.5))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.));
+        .gap(zpx(2.));
     for (idx, (val, label)) in tier_opts.iter().enumerate() {
         let active = m.tier_filter.eq_ignore_ascii_case(val);
         let this_t = this.clone();
@@ -3085,8 +3479,8 @@ pub fn render_relay_order_modal(
         tier_pills = tier_pills.child(
             div()
                 .id(("relay-tier-pill", idx))
-                .px(px(8.))
-                .py(px(3.5))
+                .px(zpx(8.))
+                .py(zpx(3.5))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
@@ -3095,7 +3489,7 @@ pub fn render_relay_order_modal(
                 })
                 .when(active, |el| el.shadow(palette.button_shadow()))
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -3155,20 +3549,21 @@ pub fn render_relay_order_modal(
     });
 
     let pool_count = pool.len();
-    let mut grid_rows = v_flex().w_full().gap(px(8.));
+    let mut grid_rows = v_flex().w_full().gap(zpx(8.));
     if pool.is_empty() {
         grid_rows = grid_rows.child(
             div()
                 .w_full()
-                .py(px(28.))
+                .py(zpx(28.))
                 .text_center()
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .text_color(palette.text_muted)
                 .child("当前筛选下没有匹配的可用健康账号（可切换模型筛选或先刷新配额）"),
         );
     } else {
-        for chunk in pool.chunks(2) {
-            let mut row = h_flex().w_full().gap(px(8.)).items_stretch();
+        let pool_cols = if ws.layout.modal_w(820.) < 620. { 1 } else { 2 };
+        for chunk in pool.chunks(pool_cols) {
+            let mut row = h_flex().w_full().gap(zpx(8.)).items_stretch();
             for acc in chunk {
                 let selected_pos = m
                     .draft_order
@@ -3217,9 +3612,9 @@ pub fn render_relay_order_modal(
                         .id(SharedString::from(format!("relay-pick-{}", acc.id)))
                         .flex_1()
                         .min_w_0()
-                        .px(px(11.))
-                        .py(px(9.))
-                        .gap(px(10.))
+                        .px(zpx(11.))
+                        .py(zpx(9.))
+                        .gap(zpx(10.))
                         .rounded_xl()
                         .bg(if is_selected {
                             palette.subtle_bg
@@ -3246,8 +3641,8 @@ pub fn render_relay_order_modal(
                         .child(
                             h_flex()
                                 .flex_shrink_0()
-                                .w(px(26.))
-                                .h(px(26.))
+                                .w(zpx(26.))
+                                .h(zpx(26.))
                                 .rounded_full()
                                 .bg(if is_selected {
                                     palette.primary_bg
@@ -3262,7 +3657,7 @@ pub fn render_relay_order_modal(
                                 })
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if is_selected {
                                     palette.primary_fg
@@ -3278,19 +3673,19 @@ pub fn render_relay_order_modal(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(3.))
+                                .gap(zpx(3.))
                                 .child(
                                     h_flex()
                                         .w_full()
                                         .items_center()
-                                        .gap(px(4.))
+                                        .gap(zpx(4.))
                                         .min_w_0()
                                         .child(
                                             div()
                                                 .min_w_0()
                                                 .flex_1()
                                                 .truncate()
-                                                .text_size(px(12.))
+                                                .text_size(zpx(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(ws.display_email(&acc.email)),
@@ -3299,11 +3694,11 @@ pub fn render_relay_order_modal(
                                             el.child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .px(px(5.))
-                                                    .py(px(1.))
+                                                    .px(zpx(5.))
+                                                    .py(zpx(1.))
                                                     .rounded_sm()
                                                     .bg(palette.primary_bg)
-                                                    .text_size(px(10.))
+                                                    .text_size(zpx(10.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.primary_fg)
                                                     .child(alias_clean.clone()),
@@ -3312,15 +3707,15 @@ pub fn render_relay_order_modal(
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .px(px(5.))
-                                                .py(px(1.))
+                                                .px(zpx(5.))
+                                                .py(zpx(1.))
                                                 .rounded_sm()
                                                 .bg(if cap_is_adv {
                                                     palette.ok_tint
                                                 } else {
                                                     palette.subtle_bg
                                                 })
-                                                .text_size(px(9.5))
+                                                .text_size(zpx(9.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(if cap_is_adv {
                                                     palette.status_ok
@@ -3334,11 +3729,11 @@ pub fn render_relay_order_modal(
                                             el.child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .px(px(5.))
-                                                    .py(px(1.))
+                                                    .px(zpx(5.))
+                                                    .py(zpx(1.))
                                                     .rounded_sm()
                                                     .bg(palette.ok_tint)
-                                                    .text_size(px(10.))
+                                                    .text_size(zpx(10.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.status_ok)
                                                     .child("当前"),
@@ -3350,19 +3745,19 @@ pub fn render_relay_order_modal(
                                         .w_full()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(6.))
+                                        .gap(zpx(6.))
                                         .child(
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .child(proxy_label),
                                         )
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.text_secondary)
                                                 .child(quota_label),
@@ -3371,8 +3766,8 @@ pub fn render_relay_order_modal(
                         ),
                 );
             }
-            if chunk.len() == 1 {
-                row = row.child(div().flex_1());
+            for _ in chunk.len()..pool_cols {
+                row = row.child(div().flex_1().min_w_0());
             }
             grid_rows = grid_rows.child(row);
         }
@@ -3381,9 +3776,9 @@ pub fn render_relay_order_modal(
     modal_backdrop(
         "relay-order-modal-backdrop",
         v_flex()
-            .w(px(820.))
+            .w(zpx(ws.layout.modal_w(820.)))
             .max_w_full()
-            .max_h(px(660.))
+            .max_h(zpx(ws.layout.modal_max_h(660.)))
             .rounded_2xl()
             .bg(palette.panel_bg)
             .border_1()
@@ -3405,8 +3800,8 @@ pub fn render_relay_order_modal(
                 h_flex()
                     .flex_shrink_0()
                     .w_full()
-                    .px(px(20.))
-                    .py(px(14.))
+                    .px(zpx(20.))
+                    .py(zpx(14.))
                     .border_b_1()
                     .border_color(palette.divider)
                     .items_center()
@@ -3414,11 +3809,11 @@ pub fn render_relay_order_modal(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(zpx(10.))
                             .child(
                                 h_flex()
-                                    .w(px(30.))
-                                    .h(px(30.))
+                                    .w(zpx(30.))
+                                    .h(zpx(30.))
                                     .rounded_xl()
                                     .bg(palette.subtle_bg)
                                     .border_1()
@@ -3433,17 +3828,17 @@ pub fn render_relay_order_modal(
                             )
                             .child(
                                 v_flex()
-                                    .gap(px(1.))
+                                    .gap(zpx(1.))
                                     .child(
                                         div()
-                                            .text_size(px(14.5))
+                                            .text_size(zpx(14.5))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(palette.text_primary)
                                             .child("常用账号顺位编排"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(zpx(11.))
                                             .text_color(palette.text_muted)
                                             .child("默认仅展示含高级模型账号；支持一键智能编排自动错开同出口 IP"),
                                     ),
@@ -3452,8 +3847,8 @@ pub fn render_relay_order_modal(
                     .child(
                         h_flex()
                             .id("relay-modal-close")
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(zpx(28.))
+                            .h(zpx(28.))
                             .rounded_lg()
                             .items_center()
                             .justify_center()
@@ -3472,9 +3867,9 @@ pub fn render_relay_order_modal(
                 v_flex()
                     .flex_shrink_0()
                     .w_full()
-                    .px(px(20.))
-                    .py(px(12.))
-                    .gap(px(8.))
+                    .px(zpx(20.))
+                    .py(zpx(12.))
+                    .gap(zpx(8.))
                     .bg(palette.muted_surface_bg)
                     .border_b_1()
                     .border_color(palette.divider)
@@ -3483,15 +3878,15 @@ pub fn render_relay_order_modal(
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.))
+                            .gap(zpx(10.))
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(7.))
+                                    .gap(zpx(7.))
                                     .flex_wrap()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child(format!("已编排顺位（{draft_len}）")),
@@ -3501,12 +3896,12 @@ pub fn render_relay_order_modal(
                                             el.child(
                                                 h_flex()
                                                     .items_center()
-                                                    .gap(px(3.))
-                                                    .px(px(7.))
-                                                    .py(px(2.))
+                                                    .gap(zpx(3.))
+                                                    .px(zpx(7.))
+                                                    .py(zpx(2.))
                                                     .rounded_full()
                                                     .bg(palette.ok_tint)
-                                                    .text_size(px(10.5))
+                                                    .text_size(zpx(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.status_ok)
                                                     .child(lucide_icon(
@@ -3520,12 +3915,12 @@ pub fn render_relay_order_modal(
                                             el.child(
                                                 h_flex()
                                                     .items_center()
-                                                    .gap(px(4.))
-                                                    .px(px(7.))
-                                                    .py(px(2.))
+                                                    .gap(zpx(4.))
+                                                    .px(zpx(7.))
+                                                    .py(zpx(2.))
                                                     .rounded_full()
                                                     .bg(palette.warn_tint)
-                                                    .text_size(px(10.5))
+                                                    .text_size(zpx(10.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.status_warn)
                                                     .child(format!("{ip_collisions} 处相邻同 IP")),
@@ -3533,15 +3928,15 @@ pub fn render_relay_order_modal(
                                             .child(
                                                 div()
                                                     .id("relay-modal-deconflict-ip")
-                                                    .px(px(7.))
-                                                    .py(px(2.5))
+                                                    .px(zpx(7.))
+                                                    .py(zpx(2.5))
                                                     .rounded_md()
                                                     .bg(palette.card_solid_bg)
                                                     .border_1()
                                                     .border_color(palette.status_warn.opacity(0.45))
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(palette.warn_tint))
-                                                    .text_size(px(10.5))
+                                                    .text_size(zpx(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.status_warn)
                                                     .on_click(move |_, _, cx| {
@@ -3557,14 +3952,14 @@ pub fn render_relay_order_modal(
                                         h_flex()
                                             .id("relay-modal-smart-arrange")
                                             .items_center()
-                                            .gap(px(4.))
-                                            .px(px(9.))
-                                            .py(px(3.))
+                                            .gap(zpx(4.))
+                                            .px(zpx(9.))
+                                            .py(zpx(3.))
                                             .rounded_md()
                                             .bg(palette.primary_bg)
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.9))
-                                            .text_size(px(11.))
+                                            .text_size(zpx(11.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.primary_fg)
                                             .on_click(move |_, _, cx| {
@@ -3583,15 +3978,15 @@ pub fn render_relay_order_modal(
                                         el.child(
                                             div()
                                                 .id("relay-modal-clear")
-                                                .px(px(7.))
-                                                .py(px(2.5))
+                                                .px(zpx(7.))
+                                                .py(zpx(2.5))
                                                 .rounded_md()
                                                 .bg(palette.card_solid_bg)
                                                 .border_1()
                                                 .border_color(palette.border)
                                                 .cursor_pointer()
                                                 .hover(|s| s.border_color(palette.status_err))
-                                                .text_size(px(10.5))
+                                                .text_size(zpx(10.5))
                                                 .text_color(palette.text_muted)
                                                 .on_click(move |_, _, cx| {
                                                     let _ = this_clear.update(cx, |w, cx| {
@@ -3612,7 +4007,7 @@ pub fn render_relay_order_modal(
                                     .id("relay-modal-fallback-toggle")
                                     .flex_shrink_0()
                                     .items_center()
-                                    .gap(px(7.))
+                                    .gap(zpx(7.))
                                     .cursor_pointer()
                                     .on_click(move |_, _, cx| {
                                         let _ = this_fallback.update(cx, |w, cx| {
@@ -3624,7 +4019,7 @@ pub fn render_relay_order_modal(
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(zpx(11.))
                                             .text_color(palette.text_secondary)
                                             .child("队列用完回退池内健康号"),
                                     )
@@ -3635,10 +4030,10 @@ pub fn render_relay_order_modal(
                         div()
                             .id("relay-modal-track-scroll")
                             .w_full()
-                            .max_h(px(124.))
+                            .max_h(zpx(124.))
                             .overflow_y_scroll()
-                            .pr(px(4.))
-                            .child(div().w_full().py(px(2.)).child(track)),
+                            .pr(zpx(4.))
+                            .child(div().w_full().py(zpx(2.)).child(track)),
                     ),
             )
             // 下层：点击即编号账号池
@@ -3647,22 +4042,22 @@ pub fn render_relay_order_modal(
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .px(px(20.))
-                    .py(px(12.))
-                    .gap(px(10.))
+                    .px(zpx(20.))
+                    .py(zpx(12.))
+                    .gap(zpx(10.))
                     .child(
                         h_flex()
                             .flex_shrink_0()
                             .w_full()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(div().flex_1().min_w_0().child(Input::new(&m.search_input)))
                             .child(model_dropdown)
                             .child(tier_pills)
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .child(format!("共 {pool_count} 个")),
                             ),
@@ -3672,9 +4067,9 @@ pub fn render_relay_order_modal(
                             .id("relay-modal-grid-scroll")
                             .w_full()
                             .flex_1()
-                            .min_h(px(180.))
+                            .min_h(zpx(180.))
                             .overflow_y_scroll()
-                            .pr(px(4.))
+                            .pr(zpx(4.))
                             .child(grid_rows),
                     ),
             )
@@ -3683,8 +4078,8 @@ pub fn render_relay_order_modal(
                 h_flex()
                     .flex_shrink_0()
                     .w_full()
-                    .px(px(20.))
-                    .py(px(12.))
+                    .px(zpx(20.))
+                    .py(zpx(12.))
                     .border_t_1()
                     .border_color(palette.divider)
                     .bg(palette.muted_surface_bg)
@@ -3692,25 +4087,25 @@ pub fn render_relay_order_modal(
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.text_muted)
                             .child("保存后同步生效于总览接力链、Antigravity 自动换号与终端 agyr next"),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
                                     .id("relay-modal-cancel")
-                                    .px(px(14.))
-                                    .py(px(7.))
+                                    .px(zpx(14.))
+                                    .py(zpx(7.))
                                     .rounded_xl()
                                     .bg(palette.card_solid_bg)
                                     .border_1()
                                     .border_color(palette.border)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(palette.subtle_bg))
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_secondary)
                                     .on_click(move |_, _, cx| {
@@ -3723,14 +4118,14 @@ pub fn render_relay_order_modal(
                             .child(
                                 div()
                                     .id("relay-modal-save")
-                                    .px(px(16.))
-                                    .py(px(7.))
+                                    .px(zpx(16.))
+                                    .py(zpx(7.))
                                     .rounded_xl()
                                     .bg(palette.primary_bg)
                                     .shadow(palette.button_shadow())
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.9))
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.primary_fg)
                                     .on_click(move |_, _, cx| {
@@ -3867,7 +4262,7 @@ pub fn render_onboarding_modal(
         }
     }
 
-    let mut hop_pills = h_flex().w_full().flex_wrap().gap(px(6.));
+    let mut hop_pills = h_flex().w_full().flex_wrap().gap(zpx(6.));
     for (idx, (addr, label, is_online)) in hop_choices.into_iter().enumerate() {
         let active = current_norm_hop.eq_ignore_ascii_case(&addr);
         let this_hop = this.clone();
@@ -3876,9 +4271,9 @@ pub fn render_onboarding_modal(
             h_flex()
                 .id(("onboarding-hop-pill", idx))
                 .items_center()
-                .gap(px(5.))
-                .px(px(9.))
-                .py(px(4.5))
+                .gap(zpx(5.))
+                .px(zpx(9.))
+                .py(zpx(4.5))
                 .rounded_lg()
                 .bg(if active {
                     palette.indigo_tint
@@ -3895,7 +4290,7 @@ pub fn render_onboarding_modal(
                 })
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.9))
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(if active || is_online {
                     FontWeight::SEMIBOLD
                 } else {
@@ -3934,8 +4329,8 @@ pub fn render_onboarding_modal(
         h_flex()
             .id(id)
             .w_full()
-            .px(px(12.))
-            .py(px(9.))
+            .px(zpx(12.))
+            .py(zpx(9.))
             .rounded_xl()
             .bg(palette.muted_surface_bg)
             .border_1()
@@ -3946,7 +4341,7 @@ pub fn render_onboarding_modal(
             })
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(zpx(10.))
             .cursor_pointer()
             .hover(|s| s.bg(palette.subtle_bg))
             .on_click(move |_, _, cx| {
@@ -3959,17 +4354,17 @@ pub fn render_onboarding_modal(
                 v_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(2.))
+                    .gap(zpx(2.))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(zpx(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_primary)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(palette.text_muted)
                             .child(subtitle),
                     ),
@@ -3979,7 +4374,7 @@ pub fn render_onboarding_modal(
 
     let mut setup_rows = v_flex()
         .w_full()
-        .gap(px(8.))
+        .gap(zpx(8.))
         .child(toggle_row(
             "onboarding-toggle-shortcut",
             if cfg!(target_os = "macos") {
@@ -4085,9 +4480,9 @@ pub fn render_onboarding_modal(
     }
 
     let card = v_flex()
-        .w(px(680.))
+        .w(zpx(ws.layout.modal_w(680.)))
         .max_w_full()
-        .max_h(px(720.))
+        .max_h(zpx(ws.layout.modal_max_h(720.)))
         .rounded_2xl()
         .bg(palette.card_solid_bg)
         .border_1()
@@ -4099,21 +4494,21 @@ pub fn render_onboarding_modal(
             h_flex()
                 .flex_shrink_0()
                 .w_full()
-                .px(px(20.))
-                .py(px(15.))
+                .px(zpx(20.))
+                .py(zpx(15.))
                 .border_b_1()
                 .border_color(palette.divider)
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .w(px(34.))
-                                .h(px(34.))
+                                .w(zpx(34.))
+                                .h(zpx(34.))
                                 .rounded_xl()
                                 .bg(palette.indigo_tint)
                                 .border_1()
@@ -4125,17 +4520,17 @@ pub fn render_onboarding_modal(
                         )
                         .child(
                             v_flex()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     div()
-                                        .text_size(px(15.))
+                                        .text_size(zpx(15.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("欢迎使用 agy-route · 首次初始化"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .text_color(palette.text_muted)
                                         .child("自动完成本机路径体检，一键配齐 Antigravity 启动器与终端增强"),
                                 ),
@@ -4145,15 +4540,15 @@ pub fn render_onboarding_modal(
                     div()
                         .id("onboarding-redetect")
                         .flex_shrink_0()
-                        .px(px(10.))
-                        .py(px(5.5))
+                        .px(zpx(10.))
+                        .py(zpx(5.5))
                         .rounded_lg()
                         .bg(palette.muted_surface_bg)
                         .border_1()
                         .border_color(palette.border)
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
                         .on_click(move |_, _, cx| {
@@ -4172,17 +4567,17 @@ pub fn render_onboarding_modal(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(20.))
-                .py(px(16.))
-                .gap(px(16.))
+                .px(zpx(20.))
+                .py(zpx(16.))
+                .gap(zpx(16.))
                 // 区块 1：环境自动体检
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_secondary)
                                 .child("1. 本机环境自动体检"),
@@ -4191,24 +4586,24 @@ pub fn render_onboarding_modal(
                         .child(
                             h_flex()
                                 .w_full()
-                                .px(px(12.))
-                                .py(px(9.))
+                                .px(zpx(12.))
+                                .py(zpx(9.))
                                 .rounded_xl()
                                 .bg(palette.muted_surface_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.))
+                                .gap(zpx(10.))
                                 .child(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
-                                        .gap(px(2.))
+                                        .gap(zpx(2.))
                                         .child(
                                             h_flex()
                                                 .items_center()
-                                                .gap(px(7.))
+                                                .gap(zpx(7.))
                                                 .child(status_dot(
                                                     if ag_found {
                                                         palette.status_ok
@@ -4220,7 +4615,7 @@ pub fn render_onboarding_modal(
                                                 ))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(zpx(12.5))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
                                                         .child(if ag_found {
@@ -4232,7 +4627,7 @@ pub fn render_onboarding_modal(
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .truncate()
                                                 .child(ag_desc),
@@ -4243,19 +4638,19 @@ pub fn render_onboarding_modal(
                                         h_flex()
                                             .flex_shrink_0()
                                             .items_center()
-                                            .gap(px(6.))
+                                            .gap(zpx(6.))
                                             .child(
                                                 div()
                                                     .id("onboarding-download-ag")
-                                                    .px(px(10.))
-                                                    .py(px(5.))
+                                                    .px(zpx(10.))
+                                                    .py(zpx(5.))
                                                     .rounded_lg()
                                                     .bg(palette.indigo_tint)
                                                     .border_1()
                                                     .border_color(palette.accent_indigo.opacity(0.4))
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.88))
-                                                    .text_size(px(11.5))
+                                                    .text_size(zpx(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.accent_indigo)
                                                     .on_click(move |_, _, cx| {
@@ -4276,15 +4671,15 @@ pub fn render_onboarding_modal(
                                             .child(
                                                 div()
                                                     .id("onboarding-pick-ag")
-                                                    .px(px(10.))
-                                                    .py(px(5.))
+                                                    .px(zpx(10.))
+                                                    .py(zpx(5.))
                                                     .rounded_lg()
                                                     .bg(palette.card_solid_bg)
                                                     .border_1()
                                                     .border_color(palette.border)
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(palette.subtle_bg))
-                                                    .text_size(px(11.5))
+                                                    .text_size(zpx(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.text_primary)
                                                     .on_click(move |_, _, cx| {
@@ -4305,24 +4700,24 @@ pub fn render_onboarding_modal(
                         .child(
                             h_flex()
                                 .w_full()
-                                .px(px(12.))
-                                .py(px(9.))
+                                .px(zpx(12.))
+                                .py(zpx(9.))
                                 .rounded_xl()
                                 .bg(palette.muted_surface_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.))
+                                .gap(zpx(10.))
                                 .child(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
-                                        .gap(px(2.))
+                                        .gap(zpx(2.))
                                         .child(
                                             h_flex()
                                                 .items_center()
-                                                .gap(px(7.))
+                                                .gap(zpx(7.))
                                                 .child(status_dot(
                                                     if cli_found {
                                                         palette.status_ok
@@ -4334,7 +4729,7 @@ pub fn render_onboarding_modal(
                                                 ))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(zpx(12.5))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
                                                         .child(if cli_found {
@@ -4346,7 +4741,7 @@ pub fn render_onboarding_modal(
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .truncate()
                                                 .child(cli_desc),
@@ -4358,19 +4753,19 @@ pub fn render_onboarding_modal(
                                         h_flex()
                                             .flex_shrink_0()
                                             .items_center()
-                                            .gap(px(6.))
+                                            .gap(zpx(6.))
                                             .child(
                                                 div()
                                                     .id("onboarding-install-cli")
-                                                    .px(px(10.))
-                                                    .py(px(5.))
+                                                    .px(zpx(10.))
+                                                    .py(zpx(5.))
                                                     .rounded_lg()
                                                     .bg(palette.indigo_tint)
                                                     .border_1()
                                                     .border_color(palette.accent_indigo.opacity(0.45))
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.88))
-                                                    .text_size(px(11.5))
+                                                    .text_size(zpx(11.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.accent_indigo)
                                                     .on_click(move |_, _, cx| {
@@ -4391,15 +4786,15 @@ pub fn render_onboarding_modal(
                                             .child(
                                                 div()
                                                     .id("onboarding-pick-cli")
-                                                    .px(px(10.))
-                                                    .py(px(5.))
+                                                    .px(zpx(10.))
+                                                    .py(zpx(5.))
                                                     .rounded_lg()
                                                     .bg(palette.card_solid_bg)
                                                     .border_1()
                                                     .border_color(palette.border)
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(palette.subtle_bg))
-                                                    .text_size(px(11.5))
+                                                    .text_size(zpx(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.text_primary)
                                                     .on_click(move |_, _, cx| {
@@ -4420,28 +4815,28 @@ pub fn render_onboarding_modal(
                         .child(
                             v_flex()
                                 .w_full()
-                                .px(px(12.))
-                                .py(px(9.))
+                                .px(zpx(12.))
+                                .py(zpx(9.))
                                 .rounded_xl()
                                 .bg(palette.muted_surface_bg)
                                 .border_1()
                                 .border_color(palette.border)
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(
                                     h_flex()
                                         .w_full()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(10.))
+                                        .gap(zpx(10.))
                                         .child(
                                             v_flex()
                                                 .min_w_0()
                                                 .flex_1()
-                                                .gap(px(2.))
+                                                .gap(zpx(2.))
                                                 .child(
                                                     h_flex()
                                                         .items_center()
-                                                        .gap(px(7.))
+                                                        .gap(zpx(7.))
                                                         .child(status_dot(
                                                             if cfx_found {
                                                                 palette.status_ok
@@ -4453,7 +4848,7 @@ pub fn render_onboarding_modal(
                                                         ))
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.5))
+                                                                .text_size(zpx(12.5))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(palette.text_primary)
                                                                 .child(cfx_title),
@@ -4461,7 +4856,7 @@ pub fn render_onboarding_modal(
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.))
+                                                        .text_size(zpx(11.))
                                                         .text_color(palette.text_muted)
                                                         .truncate()
                                                         .child(cfx_desc),
@@ -4473,12 +4868,12 @@ pub fn render_onboarding_modal(
                                                 h_flex()
                                                     .flex_shrink_0()
                                                     .items_center()
-                                                    .gap(px(6.))
+                                                    .gap(zpx(6.))
                                                     .child(
                                                         div()
                                                             .id("onboarding-install-camoufox")
-                                                            .px(px(10.))
-                                                            .py(px(5.))
+                                                            .px(zpx(10.))
+                                                            .py(zpx(5.))
                                                             .rounded_lg()
                                                             .bg(if cfx_installing {
                                                                 palette.subtle_bg
@@ -4495,7 +4890,7 @@ pub fn render_onboarding_modal(
                                                                 d.cursor_pointer()
                                                                     .hover(|s| s.opacity(0.88))
                                                             })
-                                                            .text_size(px(11.5))
+                                                            .text_size(zpx(11.5))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(if cfx_installing {
                                                                 palette.text_muted
@@ -4531,15 +4926,15 @@ pub fn render_onboarding_modal(
                                                     .child(
                                                         div()
                                                             .id("onboarding-pick-camoufox")
-                                                            .px(px(10.))
-                                                            .py(px(5.))
+                                                            .px(zpx(10.))
+                                                            .py(zpx(5.))
                                                             .rounded_lg()
                                                             .bg(palette.card_solid_bg)
                                                             .border_1()
                                                             .border_color(palette.border)
                                                             .cursor_pointer()
                                                             .hover(|s| s.bg(palette.subtle_bg))
-                                                            .text_size(px(11.5))
+                                                            .text_size(zpx(11.5))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(palette.text_primary)
                                                             .on_click(move |_, _, cx| {
@@ -4583,16 +4978,16 @@ pub fn render_onboarding_modal(
                                     el.child(
                                         v_flex()
                                             .w_full()
-                                            .gap(px(5.))
-                                            .px(px(10.))
-                                            .py(px(7.))
+                                            .gap(zpx(5.))
+                                            .px(zpx(10.))
+                                            .py(zpx(7.))
                                             .rounded_lg()
                                             .bg(palette.indigo_tint)
                                             .border_1()
                                             .border_color(palette.border)
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(zpx(11.))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.text_primary)
                                                     .child(detail),
@@ -4600,7 +4995,7 @@ pub fn render_onboarding_modal(
                                             .child(
                                                 div()
                                                     .w_full()
-                                                    .h(px(5.))
+                                                    .h(zpx(5.))
                                                     .rounded_full()
                                                     .bg(palette.subtle_bg)
                                                     .overflow_hidden()
@@ -4621,26 +5016,26 @@ pub fn render_onboarding_modal(
                         .child(
                             v_flex()
                                 .w_full()
-                                .px(px(12.))
-                                .py(px(10.))
+                                .px(zpx(12.))
+                                .py(zpx(10.))
                                 .rounded_xl()
                                 .bg(palette.muted_surface_bg)
                                 .border_1()
                                 .border_color(palette.border)
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(
                                     v_flex()
-                                        .gap(px(2.))
+                                        .gap(zpx(2.))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(zpx(12.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child("前置代理跳板（Clash / FlClash / v2rayN 等本机端口）"),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .child("自动探测系统代理与常见端口（带绿点为当前在线），也可直接选择常用预设或手填自定义端口号；海外/直连网络选「直连」即可"),
                                         ),
@@ -4650,7 +5045,7 @@ pub fn render_onboarding_modal(
                                     h_flex()
                                         .w_full()
                                         .items_center()
-                                        .gap(px(8.))
+                                        .gap(zpx(8.))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -4661,15 +5056,15 @@ pub fn render_onboarding_modal(
                                             div()
                                                 .id("onboarding-probe-hop")
                                                 .flex_shrink_0()
-                                                .px(px(12.))
-                                                .py(px(6.))
+                                                .px(zpx(12.))
+                                                .py(zpx(6.))
                                                 .rounded_lg()
                                                 .bg(palette.card_solid_bg)
                                                 .border_1()
                                                 .border_color(palette.border)
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(palette.subtle_bg))
-                                                .text_size(px(11.5))
+                                                .text_size(zpx(11.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.text_primary)
                                                 .on_click(move |_, _, cx| {
@@ -4693,10 +5088,10 @@ pub fn render_onboarding_modal(
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_secondary)
                                 .child("2. 一键接管配置（稍后均可在设置页随时修改）"),
@@ -4709,8 +5104,8 @@ pub fn render_onboarding_modal(
             h_flex()
                 .flex_shrink_0()
                 .w_full()
-                .px(px(20.))
-                .py(px(12.))
+                .px(zpx(20.))
+                .py(zpx(12.))
                 .border_t_1()
                 .border_color(palette.divider)
                 .bg(palette.muted_surface_bg)
@@ -4719,12 +5114,12 @@ pub fn render_onboarding_modal(
                 .child(
                     div()
                         .id("onboarding-skip")
-                        .px(px(12.))
-                        .py(px(7.))
+                        .px(zpx(12.))
+                        .py(zpx(7.))
                         .rounded_xl()
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_muted)
                         .on_click(move |_, _, cx| {
@@ -4737,14 +5132,14 @@ pub fn render_onboarding_modal(
                 .child(
                     div()
                         .id("onboarding-submit")
-                        .px(px(18.))
-                        .py(px(8.))
+                        .px(zpx(18.))
+                        .py(zpx(8.))
                         .rounded_xl()
                         .bg(palette.brand_gradient())
                         .shadow(palette.button_shadow())
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.92))
-                        .text_size(px(12.5))
+                        .text_size(zpx(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, _, cx| {
@@ -4764,15 +5159,315 @@ pub fn render_onboarding_modal(
 fn field_row(label: &'static str, input: impl IntoElement, palette: &Palette) -> impl IntoElement {
     v_flex()
         .w_full()
-        .gap(px(4.))
+        .gap(zpx(4.))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
                 .child(label),
         )
         .child(input)
+}
+
+pub fn render_export_modal(
+    ws: &Workspace,
+    this: &Entity<Workspace>,
+    palette: &Palette,
+) -> AnyElement {
+    use crate::core::importer::{ExportCredentialFormat, format_accounts_credentials};
+
+    let Some(ref em) = ws.export_modal else {
+        return div().into_any_element();
+    };
+    let refs = ws.export_modal_accounts();
+    let count = refs.len();
+    let current_fmt = em.format;
+    let subtitle = if count == 1 {
+        ws.display_email(&em.title)
+    } else {
+        em.title.clone()
+    };
+    let privacy_masked = ws.is_privacy_masked();
+    let preview_res = format_accounts_credentials(&refs, current_fmt);
+
+    let this_bg = this.clone();
+    let this_close = this.clone();
+    let this_copy = this.clone();
+    let this_save = this.clone();
+
+    let format_pills = [
+        ("exp-fmt-json", ExportCredentialFormat::Json),
+        ("exp-fmt-delimited", ExportCredentialFormat::Delimited),
+        ("exp-fmt-rt", ExportCredentialFormat::RefreshTokenOnly),
+    ]
+    .into_iter()
+    .fold(
+        h_flex()
+            .p(zpx(3.))
+            .rounded_xl()
+            .bg(palette.subtle_bg)
+            .border_1()
+            .border_color(palette.border)
+            .gap(zpx(3.)),
+        |row, (id, fmt)| {
+            let active = current_fmt == fmt;
+            let this_pick = this.clone();
+            row.child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .py(zpx(5.5))
+                    .px(zpx(10.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(if active {
+                        palette.card_solid_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .when(active, |el| el.shadow(palette.nav_active_shadow()))
+                    .text_center()
+                    .text_size(zpx(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = this_pick.update(cx, |w, cx| {
+                            w.set_export_format(fmt, cx);
+                        });
+                    })
+                    .child(fmt.label()),
+            )
+        },
+    );
+
+    let preview_box: AnyElement = if privacy_masked {
+        h_flex()
+            .w_full()
+            .p(zpx(14.))
+            .gap(zpx(8.))
+            .rounded_xl()
+            .bg(palette.muted_surface_bg)
+            .border_1()
+            .border_color(palette.border)
+            .items_center()
+            .child(lucide_icon(CatalogIcon::ShieldCheck, 15., palette.text_muted))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(zpx(11.5))
+                    .text_color(palette.text_secondary)
+                    .child("隐私遮蔽已开启 · 已隐藏明文预览，点击下方按钮仍会复制或导出真实凭据"),
+            )
+            .into_any_element()
+    } else {
+        match preview_res {
+            Ok(ref text) => {
+                let total_lines = text.lines().count();
+                let preview_text = if total_lines > 14 {
+                    let head = text.lines().take(14).collect::<Vec<_>>().join("\n");
+                    format!("{head}\n…（共 {total_lines} 行，完整内容将直接复制或写入文件）")
+                } else {
+                    text.clone()
+                };
+                div()
+                    .id("export-preview-scroll")
+                    .w_full()
+                    .max_h(zpx(210.))
+                    .overflow_y_scroll()
+                    .p(zpx(10.))
+                    .rounded_xl()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .text_size(zpx(11.))
+                    .text_color(palette.text_secondary)
+                    .child(preview_text)
+                    .into_any_element()
+            }
+            Err(ref e) => div()
+                .w_full()
+                .p(zpx(12.))
+                .rounded_xl()
+                .bg(palette.err_tint)
+                .text_size(zpx(11.5))
+                .text_color(palette.status_err)
+                .child(e.to_string())
+                .into_any_element(),
+        }
+    };
+
+    let can_export = count > 0 && preview_res.is_ok();
+
+    modal_backdrop(
+        "export-modal-backdrop",
+        v_flex()
+            .id("export-modal-card")
+            .w(zpx(ws.layout.modal_w(500.)))
+            .max_h(zpx(ws.layout.modal_max_h(680.)))
+            .overflow_y_scroll()
+            .p(zpx(20.))
+            .gap(zpx(14.))
+            .rounded_2xl()
+            .bg(palette.panel_bg)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.card_shadow(true))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(zpx(10.))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(zpx(2.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(zpx(7.))
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        15.,
+                                        palette.accent_indigo,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(zpx(15.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(palette.text_primary)
+                                            .child("导出账号凭据"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(zpx(11.5))
+                                    .text_color(palette.text_muted)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("export-modal-close")
+                            .size(zpx(28.))
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.subtle_bg))
+                            .on_click(move |_, _, cx| {
+                                let _ = this_close.update(cx, |w, cx| w.close_export_modal(cx));
+                            })
+                            .child(lucide_icon(CatalogIcon::X, 15., palette.text_muted)),
+                    ),
+            )
+            .child(format_pills)
+            .child(preview_box)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(zpx(10.))
+                    .child(
+                        div()
+                            .text_size(zpx(11.))
+                            .text_color(palette.text_muted)
+                            .child("标准 JSON 兼容本工具、Antigravity Tools 与 Cockpit Tools 导入"),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(zpx(8.))
+                            .child(
+                                h_flex()
+                                    .id("btn-export-copy")
+                                    .items_center()
+                                    .gap(zpx(5.))
+                                    .px(zpx(12.))
+                                    .py(zpx(7.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .bg(palette.card_solid_bg)
+                                    .cursor(if can_export {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_export { 1.0 } else { 0.45 })
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(zpx(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .on_click(move |_, _, cx| {
+                                        if !can_export {
+                                            return;
+                                        }
+                                        let _ = this_copy.update(cx, |w, cx| {
+                                            w.copy_export_credentials(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Copy,
+                                        12.5,
+                                        palette.text_secondary,
+                                    ))
+                                    .child("复制"),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("btn-export-save-file")
+                                    .items_center()
+                                    .gap(zpx(5.))
+                                    .px(zpx(13.))
+                                    .py(zpx(7.))
+                                    .rounded_lg()
+                                    .bg(palette.primary_bg)
+                                    .shadow(palette.button_shadow())
+                                    .cursor(if can_export {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_export { 1.0 } else { 0.45 })
+                                    .text_size(zpx(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.primary_fg)
+                                    .on_click(move |_, _, cx| {
+                                        if !can_export {
+                                            return;
+                                        }
+                                        let _ = this_save.update(cx, |w, cx| {
+                                            w.save_export_credentials_to_file(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        12.5,
+                                        palette.primary_fg,
+                                    ))
+                                    .child("导出文件"),
+                            ),
+                    ),
+            ),
+        move |_, cx| {
+            let _ = this_bg.update(cx, |w, cx| w.close_export_modal(cx));
+        },
+    )
 }
 
 fn modal_backdrop(
@@ -4784,7 +5479,7 @@ fn modal_backdrop(
         .id(id)
         .absolute()
         .inset_0()
-        .p(px(20.))
+        .p(zpx(20.))
         .bg(Hsla::from(rgb(0x020617)).opacity(0.42))
         .flex()
         .items_center()

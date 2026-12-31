@@ -6,6 +6,7 @@ pub mod events_settings_view;
 pub mod gemini_bridge_relay_card;
 pub mod gemini_bridge_view;
 pub mod ide_enhance_view;
+pub mod layout;
 pub mod mcp_view;
 pub mod modals;
 pub mod palette;

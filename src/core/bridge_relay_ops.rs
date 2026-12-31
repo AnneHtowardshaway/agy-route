@@ -519,6 +519,7 @@ mod tests {
             last_used_at: None,
             notes: String::new(),
             cli_alias: format!("al-{id}"),
+            starred: false,
         };
         let accs = vec![mk("x1"), mk("x2")];
         assert_eq!(resolve_account(&accs, "2").unwrap().id, "x2");

@@ -7,11 +7,13 @@ use gpui_kit::*;
 
 use crate::core::models::{AccountRecord, SwitchTarget};
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{
     account_avatar_masked, extract_cpa_quota_groups, extract_w_5h_summary,
-    kpi_card, quota_summary_badge, render_cpa_quota_panel, status_dot, tier_badge,
+    kpi_card, quota_summary_badge, readonly_note_pill, render_cpa_quota_panel, status_dot,
+    tier_badge,
 };
 use crate::ui::workspace::{NavTab, Workspace};
 
@@ -95,71 +97,136 @@ pub fn render(
     } else {
         format!("Pro {healthy_pro}/{total_pro} · Free {healthy_free}")
     };
-    let kpi_row = h_flex()
-        .w_full()
-        .gap(px(12.))
-        .child(kpi_card(
-            "健康账号",
-            format!("{healthy_cnt} / {total_accounts}"),
-            health_sub,
-            CatalogIcon::Users,
-            palette.accent_blue,
-            palette.blue_tint,
-            palette,
-        ))
-        .child(kpi_card(
-            "代理桥接",
-            format!("{online_bridges} / {enabled_proxies} 在线"),
-            hop_sub,
-            CatalogIcon::Waypoints,
-            if hop_ok && online_bridges > 0 {
-                palette.status_ok
-            } else {
-                palette.status_warn
-            },
-            if hop_ok && online_bridges > 0 {
-                palette.ok_tint
-            } else {
-                palette.warn_tint
-            },
-            palette,
-        ))
-        .child(kpi_card(
-            "独立路由",
-            if router_ok {
-                format!(":{} 在线", ws.ide_router.port)
-            } else {
-                format!(":{} 待绑定", ws.ide_router.port)
-            },
-            format!("已绑 {bound_accounts}/{total_accounts} · 累计 {router_conns} 次"),
-            CatalogIcon::ShieldCheck,
-            if router_ok {
-                palette.accent_indigo
-            } else {
-                palette.text_muted
-            },
-            if router_ok {
-                palette.indigo_tint
-            } else {
-                palette.subtle_bg
-            },
-            palette,
-        ));
+    let kpi_row = if ws.layout.kpi_cols() == 1 {
+        v_flex()
+            .w_full()
+            .gap(zpx(palette.scale(10.)))
+            .child(kpi_card(
+                "健康账号",
+                format!("{healthy_cnt} / {total_accounts}"),
+                health_sub,
+                CatalogIcon::Users,
+                palette.accent_blue,
+                palette.blue_tint,
+                palette,
+            ))
+            .child(kpi_card(
+                "代理桥接",
+                format!("{online_bridges} / {enabled_proxies} 在线"),
+                hop_sub,
+                CatalogIcon::Waypoints,
+                if hop_ok && online_bridges > 0 {
+                    palette.status_ok
+                } else {
+                    palette.status_warn
+                },
+                if hop_ok && online_bridges > 0 {
+                    palette.ok_tint
+                } else {
+                    palette.warn_tint
+                },
+                palette,
+            ))
+            .child(kpi_card(
+                "独立路由",
+                if router_ok {
+                    format!(":{} 在线", ws.ide_router.port)
+                } else {
+                    format!(":{} 待绑定", ws.ide_router.port)
+                },
+                format!("已绑 {bound_accounts}/{total_accounts} · 累计 {router_conns} 次"),
+                CatalogIcon::ShieldCheck,
+                if router_ok {
+                    palette.accent_indigo
+                } else {
+                    palette.text_muted
+                },
+                if router_ok {
+                    palette.indigo_tint
+                } else {
+                    palette.subtle_bg
+                },
+                palette,
+            ))
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .gap(zpx(palette.scale(12.)))
+            .child(kpi_card(
+                "健康账号",
+                format!("{healthy_cnt} / {total_accounts}"),
+                health_sub,
+                CatalogIcon::Users,
+                palette.accent_blue,
+                palette.blue_tint,
+                palette,
+            ))
+            .child(kpi_card(
+                "代理桥接",
+                format!("{online_bridges} / {enabled_proxies} 在线"),
+                hop_sub,
+                CatalogIcon::Waypoints,
+                if hop_ok && online_bridges > 0 {
+                    palette.status_ok
+                } else {
+                    palette.status_warn
+                },
+                if hop_ok && online_bridges > 0 {
+                    palette.ok_tint
+                } else {
+                    palette.warn_tint
+                },
+                palette,
+            ))
+            .child(kpi_card(
+                "独立路由",
+                if router_ok {
+                    format!(":{} 在线", ws.ide_router.port)
+                } else {
+                    format!(":{} 待绑定", ws.ide_router.port)
+                },
+                format!("已绑 {bound_accounts}/{total_accounts} · 累计 {router_conns} 次"),
+                CatalogIcon::ShieldCheck,
+                if router_ok {
+                    palette.accent_indigo
+                } else {
+                    palette.text_muted
+                },
+                if router_ok {
+                    palette.indigo_tint
+                } else {
+                    palette.subtle_bg
+                },
+                palette,
+            ))
+            .into_any_element()
+    };
 
-    // 2. 中部双栏：左当前会话 + 右实时路由
-    let middle_row = h_flex()
-        .w_full()
-        .gap(px(14.))
-        .items_stretch()
-        .child(div().flex_1().min_w_0().child(render_current_session_card(
-            ws, this, palette,
-        )))
-        .child(
-            div()
-                .w(px(410.))
-                .flex_shrink_0()
-                .child(render_live_route_card(ws, this, palette)),
-        );
+    // 2. 中部双栏（宽屏弹性双栏 / 窄于 1060px 自动上下堆叠）
+    let middle_row = if ws.layout.dashboard_split() {
+        h_flex()
+            .w_full()
+            .gap(zpx(palette.scale(14.)))
+            .items_stretch()
+            .child(div().flex_1().min_w_0().child(render_current_session_card(
+                ws, this, palette,
+            )))
+            .child(
+                div()
+                    .w(zpx(ws.layout.dashboard_side_w()))
+                    .flex_shrink_0()
+                    .child(render_live_route_card(ws, this, palette)),
+            )
+            .into_any_element()
+    } else {
+        v_flex()
+            .w_full()
+            .gap(zpx(palette.scale(14.)))
+            .child(render_current_session_card(ws, this, palette))
+            .child(render_live_route_card(ws, this, palette))
+            .into_any_element()
+    };
 
     // 3. 底部：健康可用快捷切换（或精简开箱引导）
     let bottom_section = render_quick_switch_or_onboarding(ws, this, palette);
@@ -170,30 +237,30 @@ pub fn render(
         Some(
             h_flex()
                 .w_full()
-                .px(px(16.))
-                .py(px(12.))
+                .px(zpx(16.))
+                .py(zpx(12.))
                 .rounded_2xl()
                 .bg(palette.warn_tint)
                 .border_1()
                 .border_color(palette.status_warn)
                 .items_center()
                 .justify_between()
-                .gap(px(14.))
+                .gap(zpx(14.))
                 .child(
                     h_flex()
                         .min_w_0()
                         .flex_1()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(lucide_icon(CatalogIcon::TriangleAlert, 16., palette.status_warn))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(zpx(2.))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(zpx(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!(
@@ -203,7 +270,7 @@ pub fn render(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .text_color(palette.text_muted)
                                         .child("当前窗口未走隔离代理与前端注入"),
                                 ),
@@ -214,14 +281,14 @@ pub fn render(
                         .id("btn-takeover-unmanaged-ide")
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(13.))
-                        .py(px(7.))
+                        .gap(zpx(6.))
+                        .px(zpx(13.))
+                        .py(zpx(7.))
                         .rounded_lg()
                         .bg(palette.brand_gradient())
                         .shadow(palette.button_shadow())
                         .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, _, cx| {
@@ -243,12 +310,12 @@ pub fn render(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .pr(px(4.))
+        .pr(zpx(4.))
         .child(
             v_flex()
                 .w_full()
-                .gap(px(16.))
-                .pb(px(12.))
+                .gap(zpx(16.))
+                .pb(zpx(12.))
                 .child(kpi_row)
                 .when_some(unmanaged_ide_alert, |el, alert| el.child(alert))
                 .child(middle_row)
@@ -275,8 +342,8 @@ fn render_current_session_card(
 
     let mut card = v_flex()
         .size_full()
-        .p(px(18.))
-        .gap(px(14.))
+        .p(zpx(18.))
+        .gap(zpx(14.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -289,7 +356,7 @@ fn render_current_session_card(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(zpx(14.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(palette.text_primary)
                         .child("当前会话"),
@@ -297,12 +364,12 @@ fn render_current_session_card(
                 .child(
                     div()
                         .id("dash-go-accounts")
-                        .px(px(8.))
-                        .py(px(3.))
+                        .px(zpx(8.))
+                        .py(zpx(3.))
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg).text_color(palette.text_primary))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_muted)
                         .on_click(move |_, _, cx| {
@@ -335,11 +402,11 @@ fn render_current_session_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .min_w_0()
                         .child(account_avatar_masked(
                             &acc.email,
@@ -351,15 +418,15 @@ fn render_current_session_card(
                         .child(
                             v_flex()
                                 .min_w_0()
-                                .gap(px(3.))
+                                .gap(zpx(3.))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(zpx(7.))
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_size(px(14.5))
+                                                .text_size(zpx(14.5))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(palette.text_primary)
                                                 .truncate()
@@ -370,11 +437,11 @@ fn render_current_session_card(
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.))
+                                        .gap(zpx(6.))
                                         .child(status_dot(palette.status_ok, true, 6.))
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(zpx(11.))
                                                 .text_color(palette.text_muted)
                                                 .truncate()
                                                 .child(match proxy {
@@ -394,6 +461,14 @@ fn render_current_session_card(
                 )
                 .child(quota_summary_badge(w_pct, h_pct, palette)),
         );
+
+        // 当前生效账号备注胶囊（统一经 privacy 脱敏）
+        if !acc.notes.trim().is_empty() {
+            card = card.child(readonly_note_pill(
+                ws.display_account_notes(&acc.notes),
+                palette,
+            ));
+        }
 
         // 单行极简中性白玻璃路由条（合并原两条重复绿色横幅）
         let router = &ws.ide_router;
@@ -432,8 +507,8 @@ fn render_current_session_card(
         card = card.child(
             h_flex()
                 .w_full()
-                .px(px(11.))
-                .py(px(8.))
+                .px(zpx(11.))
+                .py(zpx(8.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
@@ -444,11 +519,11 @@ fn render_current_session_card(
                 })
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .min_w_0()
                         .flex_1()
                         .child(status_dot(
@@ -464,7 +539,7 @@ fn render_current_session_card(
                         ))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if proxy.is_none() {
                                     palette.status_err
@@ -478,15 +553,15 @@ fn render_current_session_card(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(8.))
-                        .py(px(2.))
+                        .px(zpx(8.))
+                        .py(zpx(2.))
                         .rounded_full()
                         .bg(if ws.auto_switch.enabled {
                             palette.primary_bg
                         } else {
                             palette.subtle_bg
                         })
-                        .text_size(px(10.))
+                        .text_size(zpx(10.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if ws.auto_switch.enabled {
                             palette.primary_fg
@@ -515,18 +590,18 @@ fn render_current_session_card(
             card = card.child(
                 h_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(8.))
+                    .px(zpx(11.))
+                    .py(zpx(8.))
                     .rounded_xl()
                     .bg(palette.warn_tint)
                     .border_1()
                     .border_color(palette.status_warn)
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.status_warn)
                             .truncate()
@@ -535,14 +610,14 @@ fn render_current_session_card(
                     .child(
                         h_flex()
                             .id("dash-cancel-autoswitch")
-                            .px(px(9.))
-                            .py(px(4.))
+                            .px(zpx(9.))
+                            .py(zpx(4.))
                             .rounded_md()
                             .bg(palette.card_solid_bg)
                             .border_1()
                             .border_color(palette.status_warn)
                             .cursor_pointer()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.status_warn)
                             .on_click(move |_, _, cx| {
@@ -566,18 +641,18 @@ fn render_current_session_card(
             card = card.child(
                 h_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(8.))
+                    .px(zpx(11.))
+                    .py(zpx(8.))
                     .rounded_xl()
                     .bg(palette.indigo_tint)
                     .border_1()
                     .border_color(palette.accent_indigo.opacity(0.45))
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.accent_indigo)
                             .truncate()
@@ -585,17 +660,17 @@ fn render_current_session_card(
                     )
                     .child(
                         h_flex()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .flex_shrink_0()
                             .child(
                                 div()
                                     .id("dash-notify-switch-now")
-                                    .px(px(9.))
-                                    .py(px(4.))
+                                    .px(zpx(9.))
+                                    .py(zpx(4.))
                                     .rounded_md()
                                     .bg(palette.primary_bg)
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.primary_fg)
                                     .on_click(move |_, _, cx| {
@@ -609,14 +684,14 @@ fn render_current_session_card(
                             .child(
                                 div()
                                     .id("dash-notify-dismiss")
-                                    .px(px(8.))
-                                    .py(px(4.))
+                                    .px(zpx(8.))
+                                    .py(zpx(4.))
                                     .rounded_md()
                                     .bg(palette.card_solid_bg)
                                     .border_1()
                                     .border_color(palette.border)
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_secondary)
                                     .on_click(move |_, _, cx| {
                                         let _ = this_cancel_auto.update(cx, |w, _| {
@@ -635,18 +710,18 @@ fn render_current_session_card(
             card = card.child(
                 h_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(7.))
+                    .px(zpx(11.))
+                    .py(zpx(7.))
                     .rounded_xl()
                     .bg(palette.warn_tint)
                     .border_1()
                     .border_color(palette.status_warn.opacity(0.45))
                     .items_center()
-                    .gap(px(7.))
+                    .gap(zpx(7.))
                     .child(status_dot(palette.status_warn, true, 7.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.status_warn)
                             .truncate()
@@ -659,18 +734,18 @@ fn render_current_session_card(
             card = card.child(
                 h_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(7.))
+                    .px(zpx(11.))
+                    .py(zpx(7.))
                     .rounded_xl()
                     .bg(palette.muted_surface_bg)
                     .border_1()
                     .border_color(palette.border)
                     .items_center()
-                    .gap(px(7.))
+                    .gap(zpx(7.))
                     .child(status_dot(palette.accent_blue, true, 7.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .text_color(palette.text_secondary)
                             .truncate()
                             .child(format!("Agent 任务已结束，确认空闲中 ({grace_rem}s)…")),
@@ -693,9 +768,9 @@ fn render_current_session_card(
         let ide_primary_btn = h_flex()
             .id("dash-cur-ide")
             .items_center()
-            .gap(px(6.))
-            .px(px(14.))
-            .py(px(7.5))
+            .gap(zpx(6.))
+            .px(zpx(14.))
+            .py(zpx(7.5))
             .rounded_xl()
             .bg(if restart_armed {
                 palette.warn_tint.into()
@@ -710,7 +785,7 @@ fn render_current_session_card(
             .cursor_pointer()
             .opacity(if can_switch { 1.0 } else { 0.45 })
             .shadow(palette.button_shadow())
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if restart_armed || (ide_running && !ide_managed) {
                 palette.status_warn
@@ -764,16 +839,16 @@ fn render_current_session_card(
             h_flex()
                 .id("dash-best-next-ide")
                 .items_center()
-                .gap(px(5.))
-                .px(px(12.))
-                .py(px(7.5))
+                .gap(zpx(5.))
+                .px(zpx(12.))
+                .py(zpx(7.5))
                 .rounded_xl()
                 .bg(palette.indigo_tint)
                 .border_1()
                 .border_color(palette.accent_indigo.opacity(0.35))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.88))
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.accent_indigo)
                 .on_click(move |_, _, cx| {
@@ -791,15 +866,15 @@ fn render_current_session_card(
                 .w_full()
                 .flex_wrap()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(ide_primary_btn)
                 .child(
                     h_flex()
                         .id("dash-cur-agy")
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(12.))
-                        .py(px(7.5))
+                        .gap(zpx(5.))
+                        .px(zpx(12.))
+                        .py(zpx(7.5))
                         .rounded_xl()
                         .border_1()
                         .border_color(palette.border)
@@ -807,7 +882,7 @@ fn render_current_session_card(
                         .cursor_pointer()
                         .opacity(if can_switch { 1.0 } else { 0.45 })
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(palette.text_primary)
                         .on_click(move |_, _, cx| {
                             if !can_switch {
@@ -829,9 +904,9 @@ fn render_current_session_card(
                     h_flex()
                         .id("dash-cur-refresh")
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(12.))
-                        .py(px(7.5))
+                        .gap(zpx(5.))
+                        .px(zpx(12.))
+                        .py(zpx(7.5))
                         .rounded_xl()
                         .border_1()
                         .border_color(palette.border)
@@ -839,7 +914,7 @@ fn render_current_session_card(
                         .cursor_pointer()
                         .opacity(if can_switch { 1.0 } else { 0.45 })
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(palette.text_secondary)
                         .on_click(move |_, _, cx| {
                             if !can_switch {
@@ -865,8 +940,8 @@ fn render_current_session_card(
         card = card.child(
             v_flex()
                 .flex_1()
-                .p(px(16.))
-                .gap(px(12.))
+                .p(zpx(16.))
+                .gap(zpx(12.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
@@ -875,7 +950,7 @@ fn render_current_session_card(
                 .justify_center()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(zpx(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
                         .child(email_hint),
@@ -885,14 +960,14 @@ fn render_current_session_card(
                         .id("dash-capture-btn")
                         .self_start()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(14.))
-                        .py(px(7.5))
+                        .gap(zpx(6.))
+                        .px(zpx(14.))
+                        .py(zpx(7.5))
                         .rounded_xl()
                         .bg(palette.primary_bg)
                         .cursor_pointer()
                         .shadow(palette.button_shadow())
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.primary_fg)
                         .on_click(move |_, _, cx| {
@@ -979,18 +1054,18 @@ fn render_live_route_card(
     agg_hits.sort_by(|a, b| b.latest_ts.cmp(&a.latest_ts));
     agg_hits.truncate(6);
 
-    let mut feed = v_flex().w_full().gap(px(5.));
+    let mut feed = v_flex().w_full().gap(zpx(5.));
     if agg_hits.is_empty() {
         feed = feed.child(
             div()
                 .w_full()
-                .p(px(14.))
+                .p(zpx(14.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_dashed()
                 .border_color(palette.border)
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_faint)
                 .child("暂无转发记录"),
         );
@@ -999,17 +1074,17 @@ fn render_live_route_card(
             feed = feed.child(
                 h_flex()
                     .w_full()
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(zpx(10.))
+                    .py(zpx(6.))
                     .rounded_xl()
                     .bg(palette.muted_surface_bg)
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(zpx(7.))
                             .min_w_0()
                             .child(status_dot(
                                 if h.ok {
@@ -1023,14 +1098,14 @@ fn render_live_route_card(
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_faint)
                                     .child(format!(":{}", h.port)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .truncate()
@@ -1041,15 +1116,15 @@ fn render_live_route_card(
                         h_flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .when(h.count > 1, |el| {
                                 el.child(
                                     div()
-                                        .px(px(5.5))
-                                        .py(px(1.))
+                                        .px(zpx(5.5))
+                                        .py(zpx(1.))
                                         .rounded_full()
                                         .bg(palette.subtle_bg)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .text_color(palette.text_muted)
                                         .child(format!("×{}", h.count)),
                                 )
@@ -1065,11 +1140,11 @@ fn render_live_route_card(
                                     }
                                 };
                                 div()
-                                    .px(px(6.))
-                                    .py(px(1.5))
+                                    .px(zpx(6.))
+                                    .py(zpx(1.5))
                                     .rounded_full()
                                     .bg(badge_bg)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(badge_fg)
                                     .child(badge_text)
@@ -1081,8 +1156,8 @@ fn render_live_route_card(
 
     v_flex()
         .size_full()
-        .p(px(18.))
-        .gap(px(12.))
+        .p(zpx(18.))
+        .gap(zpx(12.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -1096,10 +1171,10 @@ fn render_live_route_card(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(zpx(14.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("实时路由"),
@@ -1109,8 +1184,8 @@ fn render_live_route_card(
                                 ws.settings.ide_route_mode.eq_ignore_ascii_case("global");
                             div()
                                 .id("dash-route-mode-jump")
-                                .px(px(7.))
-                                .py(px(1.5))
+                                .px(zpx(7.))
+                                .py(zpx(1.5))
                                 .rounded_full()
                                 .bg(if is_global {
                                     palette.subtle_bg
@@ -1119,7 +1194,7 @@ fn render_live_route_card(
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.85))
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_global {
                                     palette.text_secondary
@@ -1137,12 +1212,12 @@ fn render_live_route_card(
                 .child(
                     div()
                         .id("dash-go-proxies")
-                        .px(px(8.))
-                        .py(px(3.))
+                        .px(zpx(8.))
+                        .py(zpx(3.))
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg).text_color(palette.text_primary))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_muted)
                         .on_click(move |_, _, cx| {
@@ -1157,10 +1232,10 @@ fn render_live_route_card(
         .child(
             v_flex()
                 .w_full()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_faint)
                         .child("最近命中域名"),
@@ -1221,8 +1296,8 @@ fn render_quick_switch_or_onboarding(
                 .id(id)
                 .flex_1()
                 .min_w_0()
-                .px(px(12.))
-                .py(px(10.))
+                .px(zpx(12.))
+                .py(zpx(10.))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
@@ -1233,16 +1308,16 @@ fn render_quick_switch_or_onboarding(
                 })
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     v_flex()
                         .min_w_0()
                         .flex_1()
-                        .gap(px(2.))
+                        .gap(zpx(2.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(status_dot(
                                     if ok {
                                         palette.status_ok
@@ -1254,7 +1329,7 @@ fn render_quick_switch_or_onboarding(
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(title),
@@ -1262,7 +1337,7 @@ fn render_quick_switch_or_onboarding(
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .text_color(palette.text_muted)
                                 .truncate()
                                 .child(sub),
@@ -1273,12 +1348,12 @@ fn render_quick_switch_or_onboarding(
                         div()
                             .id(SharedString::from(format!("{id}-act")))
                             .flex_shrink_0()
-                            .px(px(8.))
-                            .py(px(4.))
+                            .px(zpx(8.))
+                            .py(zpx(4.))
                             .rounded_md()
                             .bg(palette.indigo_tint)
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(zpx(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.accent_indigo)
                             .on_click(move |ev, win, cx| on_click(ev, win, cx))
@@ -1290,8 +1365,8 @@ fn render_quick_switch_or_onboarding(
         let this_go_px = this.clone();
         return v_flex()
             .w_full()
-            .p(px(18.))
-            .gap(px(14.))
+            .p(zpx(18.))
+            .gap(zpx(14.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -1299,7 +1374,7 @@ fn render_quick_switch_or_onboarding(
             .shadow(palette.card_shadow(false))
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(zpx(14.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(palette.text_primary)
                     .child("环境准备"),
@@ -1307,7 +1382,7 @@ fn render_quick_switch_or_onboarding(
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(10.))
+                    .gap(zpx(10.))
                     .child(doctor_pill(
                         "doc-ag",
                         ag_ok,
@@ -1391,7 +1466,7 @@ fn render_quick_switch_or_onboarding(
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(step_guide_card(
                         "step-1-sync",
                         "01",
@@ -1447,8 +1522,8 @@ fn render_quick_switch_or_onboarding(
     let arrow_connector = |strong: bool| {
         h_flex()
             .flex_shrink_0()
-            .w(px(26.))
-            .h(px(26.))
+            .w(zpx(26.))
+            .h(zpx(26.))
             .rounded_full()
             .bg(if strong {
                 palette.indigo_tint
@@ -1480,8 +1555,8 @@ fn render_quick_switch_or_onboarding(
             .id(id)
             .flex_1()
             .min_w_0()
-            .p(px(14.))
-            .gap(px(8.))
+            .p(zpx(14.))
+            .gap(zpx(8.))
             .rounded_2xl()
             .bg(palette.muted_surface_bg)
             .border_1()
@@ -1496,14 +1571,14 @@ fn render_quick_switch_or_onboarding(
             })
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_secondary)
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .text_color(palette.text_muted)
                     .child(hint),
             )
@@ -1539,8 +1614,8 @@ fn render_quick_switch_or_onboarding(
         v_flex()
             .flex_1()
             .min_w_0()
-            .p(px(14.))
-            .gap(px(10.))
+            .p(zpx(14.))
+            .gap(zpx(10.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -1551,15 +1626,15 @@ fn render_quick_switch_or_onboarding(
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(zpx(5.))
                             .child(status_dot(palette.status_ok, true, 7.))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.status_ok)
                                     .child("当前使用"),
@@ -1567,11 +1642,11 @@ fn render_quick_switch_or_onboarding(
                             .when_some(cur_qpos, |row, p| {
                                 row.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.))
                                         .rounded_full()
                                         .bg(palette.indigo_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.accent_indigo)
                                         .child(format!("编排 #{p}")),
@@ -1584,28 +1659,28 @@ fn render_quick_switch_or_onboarding(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .min_w_0()
                     .child(account_avatar_masked(
                         &cur.email,
                         cur.tier_label(),
                         ws.is_privacy_masked(),
-                        30.,
+                        32.,
                         palette,
                     ))
                     .child(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(2.))
+                            .gap(zpx(2.))
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(5.))
+                                    .gap(zpx(5.))
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(zpx(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .truncate()
@@ -1615,11 +1690,11 @@ fn render_quick_switch_or_onboarding(
                                         el.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .px(px(5.))
-                                                .py(px(1.))
+                                                .px(zpx(5.))
+                                                .py(zpx(1.))
                                                 .rounded_sm()
                                                 .bg(palette.primary_bg)
-                                                .text_size(px(10.))
+                                                .text_size(zpx(10.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.primary_fg)
                                                 .child(alias_clean),
@@ -1629,7 +1704,7 @@ fn render_quick_switch_or_onboarding(
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .truncate()
                                     .child(
@@ -1640,18 +1715,24 @@ fn render_quick_switch_or_onboarding(
                             ),
                     ),
             )
+            .when(!cur.notes.trim().is_empty(), |el| {
+                el.child(readonly_note_pill(
+                    ws.display_account_notes(&cur.notes),
+                    palette,
+                ))
+            })
             .child(
                 h_flex()
                     .w_full()
-                    .px(px(10.))
-                    .py(px(6.5))
+                    .px(zpx(10.))
+                    .py(zpx(6.5))
                     .rounded_xl()
                     .bg(palette.ok_tint)
                     .items_center()
                     .justify_center()
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.status_ok)
                             .truncate()
@@ -1690,8 +1771,8 @@ fn render_quick_switch_or_onboarding(
         v_flex()
             .flex_1()
             .min_w_0()
-            .p(px(14.))
-            .gap(px(10.))
+            .p(zpx(14.))
+            .gap(zpx(10.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -1706,14 +1787,14 @@ fn render_quick_switch_or_onboarding(
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(zpx(5.))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if highlight {
                                         palette.accent_indigo
@@ -1724,15 +1805,15 @@ fn render_quick_switch_or_onboarding(
                             )
                             .child(
                                 div()
-                                    .px(px(6.))
-                                    .py(px(1.))
+                                    .px(zpx(6.))
+                                    .py(zpx(1.))
                                     .rounded_full()
                                     .bg(if cand.queue_position.is_some() {
                                         palette.indigo_tint
                                     } else {
                                         palette.subtle_bg
                                     })
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if cand.queue_position.is_some() {
                                         palette.accent_indigo
@@ -1748,7 +1829,7 @@ fn render_quick_switch_or_onboarding(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .min_w_0()
                     .child(account_avatar_masked(
                         &cand.email,
@@ -1761,15 +1842,15 @@ fn render_quick_switch_or_onboarding(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(2.))
+                            .gap(zpx(2.))
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(5.))
+                                    .gap(zpx(5.))
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(zpx(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .truncate()
@@ -1779,11 +1860,11 @@ fn render_quick_switch_or_onboarding(
                                         el.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .px(px(5.))
-                                                .py(px(1.))
+                                                .px(zpx(5.))
+                                                .py(zpx(1.))
                                                 .rounded_sm()
                                                 .bg(palette.primary_bg)
-                                                .text_size(px(10.))
+                                                .text_size(zpx(10.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.primary_fg)
                                                 .child(alias_clean),
@@ -1793,18 +1874,24 @@ fn render_quick_switch_or_onboarding(
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .text_color(palette.text_muted)
                                     .truncate()
                                     .child(format!("{} · :{}", cand.proxy_name, cand.proxy_port)),
                             ),
                     ),
             )
+            .when_some(
+                acc.filter(|a| !a.notes.trim().is_empty())
+                    .map(|a| ws.display_account_notes(&a.notes)),
+                |el, note_txt| el.child(readonly_note_pill(note_txt, palette)),
+            )
             .child(
                 h_flex()
                     .id(SharedString::from(format!("dash-rec-sw-{}", cand.account_id)))
+                    .mt_auto()
                     .w_full()
-                    .py(px(6.5))
+                    .py(zpx(6.5))
                     .rounded_xl()
                     .bg(if sw_armed {
                         palette.warn_tint
@@ -1823,7 +1910,7 @@ fn render_quick_switch_or_onboarding(
                     })
                     .items_center()
                     .justify_center()
-                    .gap(px(5.))
+                    .gap(zpx(5.))
                     .cursor_pointer()
                     .hover(|s| {
                         s.bg(if sw_armed {
@@ -1832,7 +1919,7 @@ fn render_quick_switch_or_onboarding(
                             palette.card_solid_bg
                         })
                     })
-                    .text_size(px(11.5))
+                    .text_size(zpx(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if sw_armed {
                         palette.status_warn
@@ -1881,7 +1968,7 @@ fn render_quick_switch_or_onboarding(
     let cards = h_flex()
         .w_full()
         .items_center()
-        .gap(px(10.))
+        .gap(zpx(10.))
         .child(slot_current)
         .child(arrow_connector(ranked_next.first().is_some()))
         .child(slot_next_1)
@@ -1891,8 +1978,8 @@ fn render_quick_switch_or_onboarding(
     // 展开的完整切换顺序清单
     let mut full_list = v_flex()
         .w_full()
-        .p(px(12.))
-        .gap(px(6.))
+        .p(zpx(12.))
+        .gap(zpx(6.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -1908,27 +1995,27 @@ fn render_quick_switch_or_onboarding(
         full_list = full_list.child(
             h_flex()
                 .w_full()
-                .px(px(10.))
-                .py(px(7.))
+                .px(zpx(10.))
+                .py(zpx(7.))
                 .rounded_xl()
                 .bg(palette.ok_tint)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .min_w_0()
                         .flex_1()
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(7.))
-                                .py(px(2.))
+                                .px(zpx(7.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(palette.status_ok)
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.primary_fg)
                                 .child("当前"),
@@ -1937,7 +2024,7 @@ fn render_quick_switch_or_onboarding(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(ws.display_email(&cur.email)),
@@ -1946,7 +2033,7 @@ fn render_quick_switch_or_onboarding(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(proxy_name.to_string()),
                         ),
@@ -1973,26 +2060,26 @@ fn render_quick_switch_or_onboarding(
             h_flex()
                 .id(("dash-full-chain-row", idx))
                 .w_full()
-                .px(px(10.))
-                .py(px(6.5))
+                .px(zpx(10.))
+                .py(zpx(6.5))
                 .rounded_xl()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_color(palette.border)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .min_w_0()
                         .flex_1()
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(22.))
-                                .h(px(22.))
+                                .w(zpx(22.))
+                                .h(zpx(22.))
                                 .rounded_full()
                                 .bg(if cand.queue_position.is_some() {
                                     palette.indigo_tint
@@ -2002,7 +2089,7 @@ fn render_quick_switch_or_onboarding(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if cand.queue_position.is_some() {
                                     palette.accent_indigo
@@ -2014,15 +2101,15 @@ fn render_quick_switch_or_onboarding(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(6.))
-                                .py(px(1.5))
+                                .px(zpx(6.))
+                                .py(zpx(1.5))
                                 .rounded_md()
                                 .bg(if cand.queue_position.is_some() {
                                     palette.indigo_tint
                                 } else {
                                     palette.subtle_bg
                                 })
-                                .text_size(px(10.))
+                                .text_size(zpx(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if cand.queue_position.is_some() {
                                     palette.accent_indigo
@@ -2038,11 +2125,11 @@ fn render_quick_switch_or_onboarding(
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(5.))
-                                    .py(px(1.))
+                                    .px(zpx(5.))
+                                    .py(zpx(1.))
                                     .rounded_sm()
                                     .bg(palette.primary_bg)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.primary_fg)
                                     .child(alias_clean),
@@ -2052,7 +2139,7 @@ fn render_quick_switch_or_onboarding(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child(ws.display_email(&cand.email)),
@@ -2061,7 +2148,7 @@ fn render_quick_switch_or_onboarding(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(format!("{} · :{}", cand.proxy_name, cand.proxy_port)),
                         ),
@@ -2070,7 +2157,7 @@ fn render_quick_switch_or_onboarding(
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(quota_summary_badge(w_pct, h_pct, palette))
                         .child(
                             div()
@@ -2078,8 +2165,8 @@ fn render_quick_switch_or_onboarding(
                                     "dash-full-sw-{}",
                                     cand.account_id
                                 )))
-                                .px(px(9.))
-                                .py(px(4.))
+                                .px(zpx(9.))
+                                .py(zpx(4.))
                                 .rounded_lg()
                                 .bg(if sw_armed {
                                     palette.warn_tint
@@ -2093,7 +2180,7 @@ fn render_quick_switch_or_onboarding(
                                     palette.border
                                 })
                                 .cursor_pointer()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if sw_armed {
                                     palette.status_warn
@@ -2124,35 +2211,35 @@ fn render_quick_switch_or_onboarding(
 
     v_flex()
         .w_full()
-        .gap(px(10.))
+        .gap(zpx(10.))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(zpx(10.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(zpx(13.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("接力顺位"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(if ordered_count > 0 {
                                     palette.indigo_tint
                                 } else {
                                     palette.subtle_bg
                                 })
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if ordered_count > 0 {
                                     palette.accent_indigo
@@ -2166,16 +2253,16 @@ fn render_quick_switch_or_onboarding(
                     h_flex()
                         .id("dash-open-relay-order")
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(5.))
+                        .gap(zpx(5.))
+                        .px(zpx(10.))
+                        .py(zpx(5.))
                         .rounded_lg()
                         .bg(palette.card_solid_bg)
                         .border_1()
                         .border_color(palette.border)
                         .cursor_pointer()
                         .hover(|s| s.border_color(palette.accent_indigo).bg(palette.indigo_tint))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
                         .on_click(move |_, window, cx| {
@@ -2200,16 +2287,16 @@ fn render_quick_switch_or_onboarding(
                         h_flex()
                             .id("dash-toggle-full-chain")
                             .items_center()
-                            .gap(px(5.))
-                            .px(px(14.))
-                            .py(px(5.5))
+                            .gap(zpx(5.))
+                            .px(zpx(14.))
+                            .py(zpx(5.5))
                             .rounded_full()
                             .bg(palette.card_solid_bg)
                             .border_1()
                             .border_color(palette.border)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.subtle_bg).border_color(palette.border_strong))
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_secondary)
                             .on_click(move |_, _, cx| {
@@ -2251,8 +2338,8 @@ fn step_guide_card(
     v_flex()
         .flex_1()
         .min_w_0()
-        .p(px(14.))
-        .gap(px(8.))
+        .p(zpx(14.))
+        .gap(zpx(8.))
         .rounded_xl()
         .bg(palette.muted_surface_bg)
         .border_1()
@@ -2260,18 +2347,18 @@ fn step_guide_card(
         .justify_between()
         .child(
             v_flex()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.5))
+                                .px(zpx(6.))
+                                .py(zpx(1.5))
                                 .rounded_md()
                                 .bg(palette.subtle_bg)
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_secondary)
                                 .child(step),
@@ -2279,7 +2366,7 @@ fn step_guide_card(
                         .child(lucide_icon(icon, 14., palette.text_primary))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(zpx(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(title),
@@ -2287,7 +2374,7 @@ fn step_guide_card(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .text_color(palette.text_muted)
                         .child(desc),
                 ),
@@ -2295,9 +2382,9 @@ fn step_guide_card(
         .child(
             h_flex()
                 .id(id)
-                .mt(px(4.))
-                .px(px(10.))
-                .py(px(6.))
+                .mt(zpx(4.))
+                .px(zpx(10.))
+                .py(zpx(6.))
                 .rounded_xl()
                 .bg(palette.card_solid_bg)
                 .border_1()
@@ -2306,8 +2393,8 @@ fn step_guide_card(
                 .hover(|s| s.bg(palette.subtle_bg))
                 .items_center()
                 .justify_center()
-                .gap(px(5.))
-                .text_size(px(12.))
+                .gap(zpx(5.))
+                .text_size(zpx(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .on_click(on_click)

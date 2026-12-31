@@ -4,7 +4,10 @@ use gpui_kit::*;
 
 use crate::core::models::AccountRecord;
 use crate::ui::assets::{BRAND_LOGO_PATH, CatalogIcon, lucide_icon};
+use crate::ui::layout::zpx;
 use crate::ui::palette::Palette;
+use crate::ui::workspace::{InlineNoteTarget, Workspace};
+use gpui_kit::component::input::Input;
 
 /// 品牌叠影徽标（高清 B3 透明极光叠影 PNG，经 GPUI `img()` 无损全彩渲染，彻底告别空白 SVG）。
 pub fn brand_logo(size_px: f32, _palette: &Palette) -> impl IntoElement {
@@ -13,34 +16,52 @@ pub fn brand_logo(size_px: f32, _palette: &Palette) -> impl IntoElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(size_px))
+        .size(zpx(size_px))
         .child(
             img(BRAND_LOGO_PATH)
-                .size(px(size_px))
+                .size(zpx(size_px))
                 .object_fit(ObjectFit::Contain),
         )
 }
 
-/// 顶栏居中磨砂轨道内的主导航按钮：加宽舒展，激活采用高级中性浮白（暗色浮炭）+ 轻投影，告别廉价蓝紫渐变。
+/// 顶栏居中磨砂轨道内的主导航按钮：加宽舒展，支持窄屏紧凑态与主题强调色。
 pub fn raised_nav_btn(active: bool, palette: &Palette) -> Div {
+    raised_nav_btn_responsive(active, false, true, palette)
+}
+
+/// 响应视口宽度的顶栏导航按钮（支持紧凑内边距与纯图标模式）。
+pub fn raised_nav_btn_responsive(
+    active: bool,
+    compact: bool,
+    show_label: bool,
+    palette: &Palette,
+) -> Div {
+    let h_px = if palette.is_compact() { 30. } else { 32. };
+    let px_pad = if !show_label {
+        9.
+    } else if compact || palette.is_compact() {
+        11.
+    } else {
+        16.
+    };
     let base = h_flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .h(px(32.))
-        .px(px(16.))
+        .gap(zpx(if show_label { 6. } else { 0. }))
+        .h(zpx(h_px))
+        .px(zpx(px_pad))
         .rounded_lg()
-        .text_size(px(12.5))
+        .text_size(zpx(if compact { 12. } else { 12.5 }))
         .cursor_pointer();
     if active {
         base.bg(if palette.is_dark {
-            Hsla::from(rgb(0x2c3242))
+            palette.card_active_bg
         } else {
             palette.card_solid_bg
         })
         .border_1()
-        .border_color(palette.border)
+        .border_color(palette.accent_border)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.text_primary)
         .shadow(palette.nav_active_shadow())
@@ -59,9 +80,9 @@ pub fn count_pill(text: String, palette: &Palette) -> impl IntoElement {
     div()
         .rounded_full()
         .bg(palette.subtle_bg)
-        .px(px(6.))
-        .py(px(1.))
-        .text_size(px(10.))
+        .px(zpx(6.))
+        .py(zpx(1.))
+        .text_size(zpx(10.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.text_muted)
         .child(text)
@@ -70,7 +91,11 @@ pub fn count_pill(text: String, palette: &Palette) -> impl IntoElement {
 /// 现代滑块轨道开关（用于设置页各项布尔开关，告别呆板文字灰胶囊）。
 pub fn toggle_switch(on: bool, palette: &Palette) -> impl IntoElement {
     let track_bg = if on {
-        palette.status_ok
+        if palette.accent == crate::ui::theme::ThemeAccent::Neutral {
+            palette.status_ok
+        } else {
+            palette.accent_primary
+        }
     } else if palette.is_dark {
         Hsla::from(rgb(0x2d3748))
     } else {
@@ -78,9 +103,9 @@ pub fn toggle_switch(on: bool, palette: &Palette) -> impl IntoElement {
     };
     let mut track = h_flex()
         .flex_shrink_0()
-        .w(px(38.))
-        .h(px(22.))
-        .px(px(2.5))
+        .w(zpx(38.))
+        .h(zpx(22.))
+        .px(zpx(2.5))
         .rounded_full()
         .items_center()
         .bg(track_bg);
@@ -91,7 +116,7 @@ pub fn toggle_switch(on: bool, palette: &Palette) -> impl IntoElement {
     }
     track.child(
         div()
-            .size(px(17.))
+            .size(zpx(17.))
             .rounded_full()
             .bg(Hsla::from(rgb(0xffffff)))
             .shadow(vec![BoxShadow {
@@ -107,7 +132,7 @@ pub fn toggle_switch(on: bool, palette: &Palette) -> impl IntoElement {
 /// 发光状态圆点（对齐 vps-switch 视觉质感）。
 pub fn status_dot(color: Hsla, glow: bool, size_px: f32) -> impl IntoElement {
     let mut dot = div()
-        .size(px(size_px))
+        .size(zpx(size_px))
         .flex_shrink_0()
         .rounded_full()
         .bg(color);
@@ -177,9 +202,9 @@ pub fn account_avatar_styled_masked(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(size_px))
-        .rounded(px(size_px * 0.32))
-        .text_size(px(size_px * 0.35))
+        .size(zpx(size_px))
+        .rounded(zpx(size_px * 0.32))
+        .text_size(zpx(size_px * 0.35))
         .font_weight(FontWeight::BOLD);
 
     let icon_fg = if muted {
@@ -233,12 +258,12 @@ pub fn tier_badge(tier: &str, palette: &Palette) -> impl IntoElement {
         "ULTRA" => h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(3.))
-            .px(px(7.))
-            .py(px(1.5))
+            .gap(zpx(3.))
+            .px(zpx(7.))
+            .py(zpx(1.5))
             .rounded_full()
             .bg(palette.primary_bg)
-            .text_size(px(10.))
+            .text_size(zpx(10.))
             .font_weight(FontWeight::BOLD)
             .text_color(palette.primary_fg)
             .child(lucide_icon(CatalogIcon::Sparkles, 10., palette.primary_fg))
@@ -246,38 +271,38 @@ pub fn tier_badge(tier: &str, palette: &Palette) -> impl IntoElement {
         "PRO" => h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(3.))
-            .px(px(7.))
-            .py(px(1.5))
+            .gap(zpx(3.))
+            .px(zpx(7.))
+            .py(zpx(1.5))
             .rounded_full()
             .bg(palette.subtle_bg)
             .border_1()
             .border_color(palette.border)
-            .text_size(px(10.))
+            .text_size(zpx(10.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.text_primary)
             .child("PRO"),
         "FREE" => h_flex()
             .flex_shrink_0()
             .items_center()
-            .px(px(7.))
-            .py(px(2.))
+            .px(zpx(7.))
+            .py(zpx(2.))
             .rounded_full()
             .bg(palette.subtle_bg)
             .border_1()
             .border_color(palette.border)
-            .text_size(px(10.))
+            .text_size(zpx(10.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.text_muted)
             .child("FREE"),
         _ => h_flex()
             .flex_shrink_0()
             .items_center()
-            .px(px(7.))
-            .py(px(2.))
+            .px(zpx(7.))
+            .py(zpx(2.))
             .rounded_full()
             .bg(palette.subtle_bg)
-            .text_size(px(10.))
+            .text_size(zpx(10.))
             .text_color(palette.text_faint)
             .child("待刷新"),
     }
@@ -308,9 +333,9 @@ pub fn quota_summary_badge(weekly: Option<i32>, five_h: Option<i32>, palette: &P
     h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(4.))
-        .px(px(8.))
-        .py(px(2.))
+        .gap(zpx(4.))
+        .px(zpx(8.))
+        .py(zpx(2.))
         .rounded_full()
         .bg(bg)
         .border_1()
@@ -318,7 +343,7 @@ pub fn quota_summary_badge(weekly: Option<i32>, five_h: Option<i32>, palette: &P
         .child(lucide_icon(CatalogIcon::Activity, 11., fg))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(fg)
                 .child(parts.join(" · ")),
@@ -331,13 +356,13 @@ pub fn pill_btn_base(active: bool, palette: &Palette) -> Div {
     let mut el = h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(6.))
-        .h(px(30.))
-        .px(px(12.))
+        .gap(zpx(6.))
+        .h(zpx(30.))
+        .px(zpx(12.))
         .rounded_full()
         .border_1()
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(zpx(12.))
         .font_weight(FontWeight::MEDIUM);
     if active {
         el = el
@@ -362,7 +387,7 @@ pub fn round_icon_btn_base(active: bool, palette: &Palette) -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(32.))
+        .size(zpx(32.))
         .rounded_full()
         .border_1()
         .cursor_pointer();
@@ -395,8 +420,8 @@ pub fn kpi_card(
     h_flex()
         .flex_1()
         .min_w_0()
-        .p(px(16.))
-        .gap(px(12.))
+        .p(zpx(16.))
+        .gap(zpx(12.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -409,7 +434,7 @@ pub fn kpi_card(
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .size(px(42.))
+                .size(zpx(42.))
                 .rounded_xl()
                 .bg(tint)
                 .border_1()
@@ -420,17 +445,17 @@ pub fn kpi_card(
             v_flex()
                 .min_w_0()
                 .flex_1()
-                .gap(px(2.))
+                .gap(zpx(2.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_muted)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(20.))
+                        .text_size(zpx(20.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(palette.text_primary)
                         .truncate()
@@ -438,7 +463,7 @@ pub fn kpi_card(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_faint)
                         .truncate()
                         .child(subtitle),
@@ -521,6 +546,44 @@ pub fn format_reset_cn(raw: &str) -> String {
     String::new()
 }
 
+/// 将 RFC3339 重置时刻格式化为 CodexBar 风格本地时刻（当日 `HH:MM 重置`，跨日 `MM-DD HH:MM 重置`）。
+pub fn format_reset_clock(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&chrono::Local);
+    let now_local = chrono::Local::now();
+    if local.date_naive() == now_local.date_naive() {
+        format!("{} 重置", local.format("%H:%M"))
+    } else {
+        format!("{} 重置", local.format("%m-%d %H:%M"))
+    }
+}
+
+/// 按用户偏好的重置时间格式渲染 RFC3339 时间戳。
+pub fn format_reset_by_mode(raw: &str, mode: crate::ui::theme::QuotaResetFormat) -> String {
+    use crate::ui::theme::QuotaResetFormat;
+    match mode {
+        QuotaResetFormat::Countdown => format_reset_cn(raw),
+        QuotaResetFormat::Clock => format_reset_clock(raw),
+        QuotaResetFormat::Both => {
+            let cd = format_reset_cn(raw).replace("后刷新", "");
+            let ck = format_reset_clock(raw).replace(" 重置", "");
+            if cd.is_empty() {
+                ck
+            } else if ck.is_empty() {
+                cd
+            } else {
+                format!("{cd} · {ck}")
+            }
+        }
+    }
+}
+
 /// 提取 Antigravity Tools 口径的 `(weekly%, 5h%)` 配额汇总（优先隔离 Gemini 主配额组，避免 3P 占位 0% 误污染）。
 pub fn extract_w_5h_summary(acc: &AccountRecord) -> (Option<i32>, Option<i32>) {
     let Some(ref q) = acc.quota else {
@@ -591,6 +654,204 @@ pub fn extract_w_5h_summary(acc: &AccountRecord) -> (Option<i32>, Option<i32>) {
         Some(group) => extract_from_group(group),
         None => (None, None),
     }
+}
+
+/// 账号单窗口刷新时间解析结果（保留 Unix 毫秒用于精确排序，保留原始字符串供排查/回退）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountResetInfo {
+    pub ts_ms: i64,
+    pub raw: String,
+}
+
+/// 解析额度刷新时间为 Unix 毫秒时间戳。
+/// 支持 RFC3339、带/不带时区的 ISO8601（含空格分隔 UTC）及纯数字 Unix 秒/毫秒时间戳；
+/// 拒绝空串、不可解析文本及 `1970-01-01` proto3 占位哨兵（<= 86,400,000 ms）。
+pub fn parse_reset_timestamp_ms(raw: &str) -> Option<i64> {
+    const MIN_VALID_MS: i64 = 86_400_000;
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with("1970-01-01") {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        let ms = dt.timestamp_millis();
+        return (ms > MIN_VALID_MS).then_some(ms);
+    }
+    let digits = s.strip_prefix('+').unwrap_or(s);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let v = digits.parse::<i64>().ok()?;
+        let ms = if v >= 1_000_000_000_000 {
+            v
+        } else {
+            v.checked_mul(1000)?
+        };
+        return (ms > MIN_VALID_MS).then_some(ms);
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f%z",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%z",
+    ] {
+        if let Ok(dt) = chrono::DateTime::parse_from_str(s, fmt) {
+            let ms = dt.timestamp_millis();
+            return (ms > MIN_VALID_MS).then_some(ms);
+        }
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.fZ",
+        "%Y-%m-%d %H:%M:%S%.fZ",
+        "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%d %H:%M:%SZ",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            let ms = ndt.and_utc().timestamp_millis();
+            return (ms > MIN_VALID_MS).then_some(ms);
+        }
+    }
+    None
+}
+
+/// 将已解析的刷新时间格式化为紧凑倒计时（如 `2h 15m` / `3d 4h` / `即将`）。
+pub fn format_reset_compact(info: &AccountResetInfo) -> String {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let secs = ((info.ts_ms - now_ms) / 1000).max(0);
+    if secs == 0 {
+        return "即将".to_string();
+    }
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    if h >= 24 {
+        format!("{}d {}h", h / 24, h % 24)
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{}m", ((secs + 59) / 60).max(1))
+    }
+}
+
+/// 将已解析的刷新时间按全局外观设置（倒计时 / 本地时刻 / 双显）格式化为表格紧凑文本。
+/// 基于 `info.ts_ms` 格式化，天然兼容 RFC3339、ISO8601 与 Unix 时间戳。
+pub fn format_reset_compact_by_mode(
+    info: &AccountResetInfo,
+    mode: crate::ui::theme::QuotaResetFormat,
+) -> String {
+    use crate::ui::theme::QuotaResetFormat;
+    let clock = || -> Option<String> {
+        let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(info.ts_ms)?;
+        let local = dt.with_timezone(&chrono::Local);
+        let now_local = chrono::Local::now();
+        if local.date_naive() == now_local.date_naive() {
+            Some(local.format("%H:%M").to_string())
+        } else {
+            Some(local.format("%m-%d %H:%M").to_string())
+        }
+    };
+    match mode {
+        QuotaResetFormat::Countdown => format_reset_compact(info),
+        QuotaResetFormat::Clock => clock().unwrap_or_else(|| format_reset_compact(info)),
+        QuotaResetFormat::Both => {
+            let cd = format_reset_compact(info);
+            match clock() {
+                Some(ck) => format!("{cd} · {ck}"),
+                None => cd,
+            }
+        }
+    }
+}
+
+/// 提取账号的 `(weekly_reset, five_h_reset)` 刷新时间信息。
+/// 分组优先级严格对齐 `extract_w_5h_summary`：
+/// 1) 优先匹配 Gemini 主分组（取各自窗口内最早的有效刷新时间）；
+/// 2) 若缺失 Gemini 5h 桶，从非 Claude/GPT 的 `models` 回退提取 5h 刷新时间（周额保持 `None`，绝不拿 3P 冒充）；
+/// 3) 仅当账号完全没有 Gemini 分组且没有任何 Gemini 模型时，才回退首个非空分组（兼容纯 3P/Claude 账号）。
+pub fn extract_w_5h_reset_info(
+    acc: &AccountRecord,
+) -> (Option<AccountResetInfo>, Option<AccountResetInfo>) {
+    let Some(ref q) = acc.quota else {
+        return (None, None);
+    };
+    if q.quota_groups.is_empty() && q.models.is_empty() {
+        return (None, None);
+    }
+
+    let pick_earliest = |acc_best: &mut Option<AccountResetInfo>, raw: &str| {
+        if let Some(ts_ms) = parse_reset_timestamp_ms(raw) {
+            let replace = match acc_best {
+                None => true,
+                Some(old) => ts_ms < old.ts_ms,
+            };
+            if replace {
+                *acc_best = Some(AccountResetInfo {
+                    ts_ms,
+                    raw: raw.trim().to_string(),
+                });
+            }
+        }
+    };
+
+    let extract_from_group = |group: &crate::core::models::QuotaGroup| -> (Option<AccountResetInfo>, Option<AccountResetInfo>) {
+        let mut weekly: Option<AccountResetInfo> = None;
+        let mut five_h: Option<AccountResetInfo> = None;
+        for b in &group.buckets {
+            if !b.remaining_fraction.is_finite() {
+                continue;
+            }
+            let w = b.window.to_ascii_lowercase();
+            let bid = b.bucket_id.to_ascii_lowercase();
+            if w.contains("week") || bid.contains("week") || w.contains("7d") || bid.contains("7d") {
+                pick_earliest(&mut weekly, &b.reset_time);
+            } else if w.contains("5h") || w.contains("hour") || bid.contains("5h") {
+                pick_earliest(&mut five_h, &b.reset_time);
+            }
+        }
+        (weekly, five_h)
+    };
+
+    let gemini_group = q
+        .quota_groups
+        .iter()
+        .find(|g| crate::core::quota::is_gemini_primary_group(g) && !g.buckets.is_empty());
+
+    let gemini_5h_from_models = || -> Option<AccountResetInfo> {
+        let mut best: Option<AccountResetInfo> = None;
+        for m in &q.models {
+            let n = m.name.to_ascii_lowercase();
+            if !n.starts_with("claude") && !n.starts_with("gpt") {
+                pick_earliest(&mut best, &m.reset_time);
+            }
+        }
+        best
+    };
+
+    if let Some(group) = gemini_group {
+        let (weekly, mut five_h) = extract_from_group(group);
+        if five_h.is_none() {
+            five_h = gemini_5h_from_models();
+        }
+        return (weekly, five_h);
+    }
+
+    let has_gemini_model = q.models.iter().any(|m| {
+        let n = m.name.to_ascii_lowercase();
+        !n.starts_with("claude") && !n.starts_with("gpt")
+    });
+    if has_gemini_model {
+        return (None, gemini_5h_from_models());
+    }
+
+    if let Some(group) = q.quota_groups.iter().find(|g| !g.buckets.is_empty()) {
+        return extract_from_group(group);
+    }
+
+    let mut fallback_5h: Option<AccountResetInfo> = None;
+    for m in &q.models {
+        pick_earliest(&mut fallback_5h, &m.reset_time);
+    }
+    (None, fallback_5h)
 }
 
 /// 将模型 ID / displayName 归一化为 Antigravity Tools 风格短名 + 家族去重键 + 展示优先级。
@@ -817,6 +1078,7 @@ pub fn extract_key_quotas(acc: &AccountRecord) -> Vec<(String, i32, String)> {
 pub struct CpaQuotaBucketRow {
     pub pct: i32,
     pub reset_text: String,
+    pub reset_raw: String,
 }
 
 /// CPA 风格分组额度视图（GEMINI 模型 / CLAUDE 和 GPT 模型 / 独立旗舰组）。
@@ -856,10 +1118,12 @@ fn extract_group_5h_weekly_rows(
         five_h.map(|(pct, rt)| CpaQuotaBucketRow {
             pct,
             reset_text: format_reset_cn(&rt),
+            reset_raw: rt,
         }),
         weekly.map(|(pct, rt)| CpaQuotaBucketRow {
             pct,
             reset_text: format_reset_cn(&rt),
+            reset_raw: rt,
         }),
     )
 }
@@ -1251,6 +1515,7 @@ pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
         g_5h = Some(CpaQuotaBucketRow {
             pct: worst.2,
             reset_text: format_reset_cn(&worst.3),
+            reset_raw: worst.3.clone(),
         });
     }
     // 优先使用官方 group.description；缺省时仅展示明确的 Gemini 4 / Pro（rank <= 10），不拿内部 3.8-flash-tiered 冒充主模型
@@ -1297,6 +1562,7 @@ pub fn extract_cpa_quota_groups(acc: &AccountRecord) -> Vec<CpaQuotaGroupView> {
         c_5h = Some(CpaQuotaBucketRow {
             pct: worst.2,
             reset_text: format_reset_cn(&worst.3),
+            reset_raw: worst.3.clone(),
         });
     }
 
@@ -1345,6 +1611,8 @@ fn render_cpa_quota_bar_row(
     row: Option<&CpaQuotaBucketRow>,
     palette: &Palette,
 ) -> AnyElement {
+    use crate::ui::theme::QuotaBarStyle;
+
     let (pct_opt, pct_text, reset_text, color) = match row {
         Some(r) => {
             let c = palette.quota_color(r.pct);
@@ -1353,28 +1621,96 @@ fn render_cpa_quota_bar_row(
             } else {
                 format!("可用 {}%", r.pct)
             };
-            let rt = if r.reset_text.is_empty() {
-                "-".to_string()
+            let formatted = if !r.reset_raw.trim().is_empty() {
+                format_reset_by_mode(&r.reset_raw, palette.quota_reset_format)
             } else {
                 r.reset_text.clone()
+            };
+            let rt = if formatted.is_empty() {
+                "-".to_string()
+            } else {
+                formatted
             };
             (Some(r.pct), status_txt, rt, c)
         }
         None => (None, "-".to_string(), String::new(), palette.border),
     };
 
+    let meter: AnyElement = match palette.quota_bar_style {
+        QuotaBarStyle::Continuous => div()
+            .w_full()
+            .h(zpx(4.5))
+            .rounded_full()
+            .bg(palette.subtle_bg)
+            .overflow_hidden()
+            .when_some(pct_opt, |el, pct| {
+                el.child(
+                    div()
+                        .w(relative(pct.clamp(0, 100) as f32 / 100.0))
+                        .h_full()
+                        .rounded_full()
+                        .bg(color),
+                )
+            })
+            .into_any_element(),
+        QuotaBarStyle::Segmented => {
+            let filled = pct_opt
+                .map(|p| ((p.clamp(0, 100) as f32) / 10.0).ceil() as usize)
+                .unwrap_or(0)
+                .min(10);
+            let mut seg_row = h_flex().w_full().gap(zpx(3.));
+            for i in 0..10 {
+                seg_row = seg_row.child(
+                    div()
+                        .flex_1()
+                        .h(zpx(5.5))
+                        .rounded_sm()
+                        .bg(if i < filled {
+                            color
+                        } else {
+                            palette.subtle_bg
+                        }),
+                );
+            }
+            seg_row.into_any_element()
+        }
+        QuotaBarStyle::Dots => {
+            let filled = pct_opt
+                .map(|p| ((p.clamp(0, 100) as f32) / 10.0).ceil() as usize)
+                .unwrap_or(0)
+                .min(10);
+            let mut dots = h_flex().w_full().items_center().gap(zpx(5.));
+            for i in 0..10 {
+                dots = dots.child(
+                    div()
+                        .size(zpx(6.5))
+                        .rounded_full()
+                        .bg(if i < filled {
+                            color
+                        } else {
+                            palette.subtle_bg
+                        })
+                        .when(i >= filled, |el| {
+                            el.border_1().border_color(palette.border)
+                        }),
+                );
+            }
+            dots.into_any_element()
+        }
+    };
+
     v_flex()
         .w_full()
-        .gap(px(4.))
+        .gap(zpx(4.))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
                         .child(label),
@@ -1382,11 +1718,11 @@ fn render_cpa_quota_bar_row(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if pct_opt.is_some() {
                                     color
@@ -1398,7 +1734,7 @@ fn render_cpa_quota_bar_row(
                         .when(!reset_text.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .text_color(palette.text_faint)
                                     .truncate()
                                     .child(reset_text),
@@ -1406,23 +1742,7 @@ fn render_cpa_quota_bar_row(
                         }),
                 ),
         )
-        .child(
-            div()
-                .w_full()
-                .h(px(4.5))
-                .rounded_full()
-                .bg(palette.subtle_bg)
-                .overflow_hidden()
-                .when_some(pct_opt, |el, pct| {
-                    el.child(
-                        div()
-                            .w(relative(pct.clamp(0, 100) as f32 / 100.0))
-                            .h_full()
-                            .rounded_full()
-                            .bg(color),
-                    )
-                }),
-        )
+        .child(meter)
         .into_any_element()
 }
 
@@ -1435,9 +1755,9 @@ pub fn render_cpa_quota_panel(
 ) -> AnyElement {
     let mut panel = v_flex()
         .w_full()
-        .px(px(12.))
-        .py(px(10.))
-        .gap(px(9.))
+        .px(zpx(12.))
+        .py(zpx(10.))
+        .gap(zpx(9.))
         .rounded_xl()
         .bg(palette.muted_surface_bg)
         .border_1()
@@ -1446,9 +1766,9 @@ pub fn render_cpa_quota_panel(
     for (idx, g) in groups.iter().enumerate() {
         let mut section = v_flex()
             .w_full()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .when(idx > 0, |el| {
-                el.pt(px(8.)).border_t_1().border_color(palette.divider)
+                el.pt(zpx(8.)).border_t_1().border_color(palette.divider)
             });
 
         // 组标题 + 模型能力短签 / 未开放态
@@ -1456,11 +1776,11 @@ pub fn render_cpa_quota_panel(
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.5))
+                    .text_size(zpx(10.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(palette.text_secondary)
                     .child(g.title.clone()),
@@ -1469,13 +1789,13 @@ pub fn render_cpa_quota_panel(
         if let Some(ref hint) = g.unavailable_hint {
             title_row = title_row.child(
                 div()
-                    .px(px(6.5))
-                    .py(px(1.))
+                    .px(zpx(6.5))
+                    .py(zpx(1.))
                     .rounded_full()
                     .bg(palette.subtle_bg)
                     .border_1()
                     .border_color(palette.border)
-                    .text_size(px(9.5))
+                    .text_size(zpx(9.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_faint)
                     .child(hint.clone()),
@@ -1483,17 +1803,17 @@ pub fn render_cpa_quota_panel(
             section = section.child(title_row);
         } else {
             if !g.model_tags.is_empty() {
-                let mut tags_row = h_flex().items_center().gap(px(4.)).flex_wrap();
+                let mut tags_row = h_flex().items_center().gap(zpx(4.)).flex_wrap();
                 for tag in &g.model_tags {
                     tags_row = tags_row.child(
                         div()
-                            .px(px(5.5))
-                            .py(px(0.5))
+                            .px(zpx(5.5))
+                            .py(zpx(0.5))
                             .rounded_md()
                             .bg(palette.card_solid_bg)
                             .border_1()
                             .border_color(palette.border)
-                            .text_size(px(9.5))
+                            .text_size(zpx(9.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_muted)
                             .child(tag.clone()),
@@ -1544,8 +1864,8 @@ pub fn account_primary_quota_pct(acc: &AccountRecord) -> Option<i32> {
 pub fn section_card(palette: &Palette) -> Div {
     v_flex()
         .w_full()
-        .p(px(16.))
-        .gap(px(12.))
+        .p(zpx(16.))
+        .gap(zpx(12.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -1557,11 +1877,11 @@ pub fn section_card(palette: &Palette) -> Div {
 pub fn section_title(icon: CatalogIcon, title: &str, palette: &Palette) -> Div {
     h_flex()
         .items_center()
-        .gap(px(7.))
+        .gap(zpx(7.))
         .child(lucide_icon(icon, 14., palette.accent_indigo))
         .child(
             div()
-                .text_size(px(13.5))
+                .text_size(zpx(13.5))
                 .font_weight(FontWeight::BOLD)
                 .text_color(palette.text_primary)
                 .child(title.to_string()),
@@ -1571,12 +1891,278 @@ pub fn section_title(icon: CatalogIcon, title: &str, palette: &Palette) -> Div {
 /// 统一分段胶囊外轨（供全站分段切换共用）。
 pub fn pill_track(palette: &Palette) -> Div {
     h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.))
+        .gap(zpx(2.))
+}
+
+/// 卡片内通用备注槽位（未编辑时展示独立备注胶囊或低噪 `+ 添加备注`，编辑态原地展开输入框）。
+///
+/// - 账号备注展示强制经 `ws.display_account_notes` 处理；
+/// - `privacy_masked && is_account` 时禁止进入编辑态并提示先关闭隐私遮蔽，严防 `***` 落库。
+pub fn render_inline_note_slot(
+    ws: &Workspace,
+    target: InlineNoteTarget,
+    raw_notes: &str,
+    placeholder_add: &'static str,
+    this: &Entity<Workspace>,
+    palette: &Palette,
+) -> AnyElement {
+    let is_account = matches!(target, InlineNoteTarget::Account(_));
+    let id_suffix = match &target {
+        InlineNoteTarget::Account(id) => format!("acc-{id}"),
+        InlineNoteTarget::Proxy(id) => format!("proxy-{id}"),
+    };
+    let privacy_locked = is_account && ws.is_privacy_masked();
+
+    if let Some(ref editor) = ws.inline_note_editor {
+        if editor.target == target {
+            let this_save = this.clone();
+            let this_cancel = this.clone();
+            return h_flex()
+                .id(SharedString::from(format!("note-editor-{id_suffix}")))
+                .w_full()
+                .items_center()
+                .gap(zpx(6.))
+                .px(zpx(7.))
+                .py(zpx(4.))
+                .rounded_xl()
+                .bg(palette.card_solid_bg)
+                .border_1()
+                .border_color(palette.accent_border)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(div().flex_1().min_w_0().child(Input::new(&editor.input)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("note-save-{id_suffix}")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .px(zpx(8.))
+                        .py(zpx(4.))
+                        .rounded_md()
+                        .bg(palette.primary_bg)
+                        .cursor_pointer()
+                        .text_size(zpx(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.primary_fg)
+                        .on_click(move |_, _, cx| {
+                            let _ = this_save.update(cx, |w, cx| w.save_inline_note(cx));
+                        })
+                        .child("保存"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("note-cancel-{id_suffix}")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .px(zpx(6.))
+                        .py(zpx(4.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.subtle_bg)
+                        .cursor_pointer()
+                        .text_size(zpx(10.5))
+                        .text_color(palette.text_secondary)
+                        .on_click(move |_, _, cx| {
+                            let _ = this_cancel.update(cx, |w, cx| w.cancel_inline_note_editor(cx));
+                        })
+                        .child("取消"),
+                )
+                .into_any_element();
+        }
+    }
+
+    let trimmed = raw_notes.trim();
+    let has_note = !trimmed.is_empty();
+    let display_text = if !has_note {
+        if privacy_locked {
+            "隐私遮蔽 · 备注已锁定".to_string()
+        } else {
+            placeholder_add.to_string()
+        }
+    } else if is_account {
+        ws.display_account_notes(trimmed)
+    } else {
+        trimmed.to_string()
+    };
+
+    let this_edit = this.clone();
+    let target_click = target;
+
+    h_flex()
+        .id(SharedString::from(format!("note-chip-{id_suffix}")))
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(zpx(6.))
+        .px(zpx(8.5))
+        .py(zpx(4.5))
+        .rounded_lg()
+        .when(has_note, |el| {
+            el.bg(palette.accent_tint.opacity(0.55))
+                .border_1()
+                .border_color(palette.accent_border.opacity(0.45))
+        })
+        .when(!has_note, |el| {
+            el.bg(Hsla::transparent_black())
+                .border_1()
+                .border_dashed()
+                .border_color(palette.border.opacity(0.85))
+        })
+        .cursor(if privacy_locked {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::PointingHand
+        })
+        .hover(|s| {
+            if privacy_locked {
+                s
+            } else {
+                s.bg(palette.subtle_bg).border_color(palette.border_strong)
+            }
+        })
+        .on_click(move |_, window, cx| {
+            let t = target_click.clone();
+            let _ = this_edit.update(cx, |w, cx| {
+                w.open_inline_note_editor(t, window, cx);
+            });
+        })
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(zpx(5.))
+                .child(lucide_icon(
+                    if privacy_locked {
+                        CatalogIcon::EyeOff
+                    } else if has_note {
+                        CatalogIcon::FileText
+                    } else {
+                        CatalogIcon::Plus
+                    },
+                    10.5,
+                    if privacy_locked {
+                        palette.text_faint
+                    } else if has_note {
+                        palette.accent_primary
+                    } else {
+                        palette.text_faint
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(zpx(10.5))
+                        .font_weight(if has_note {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if privacy_locked {
+                            palette.text_faint
+                        } else if has_note {
+                            palette.text_secondary
+                        } else {
+                            palette.text_faint
+                        })
+                        .truncate()
+                        .child(display_text),
+                ),
+        )
+        .when(!privacy_locked && has_note, |el| {
+            el.child(lucide_icon(
+                CatalogIcon::Pencil,
+                10.,
+                palette.text_faint,
+            ))
+        })
+        .into_any_element()
+}
+
+/// 卡片「··· 更多」菜单内的单条操作项。
+pub fn card_menu_item(
+    id: SharedString,
+    icon: CatalogIcon,
+    label: &'static str,
+    color: Hsla,
+    active_tint: Option<Hsla>,
+    enabled: bool,
+    on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .w_full()
+        .items_center()
+        .gap(zpx(7.))
+        .px(zpx(9.))
+        .py(zpx(6.))
+        .rounded_lg()
+        .when_some(active_tint, |el, bg| el.bg(bg))
+        .cursor(if enabled {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::Arrow
+        })
+        .opacity(if enabled { 1.0 } else { 0.42 })
+        .hover(move |s| {
+            if enabled {
+                s.bg(color.opacity(0.10))
+            } else {
+                s
+            }
+        })
+        .text_size(zpx(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |ev, win, cx| {
+            if enabled {
+                on_click(ev, win, cx);
+            }
+        })
+        .child(lucide_icon(icon, 12.5, color))
+        .child(label)
+}
+
+/// 紧凑只读备注展示胶囊（用于总览当前会话与接力槽位，统一视觉语言）。
+pub fn readonly_note_pill(text: String, palette: &Palette) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(zpx(4.5))
+        .px(zpx(8.))
+        .py(zpx(3.5))
+        .rounded_lg()
+        .bg(palette.accent_tint.opacity(0.50))
+        .border_1()
+        .border_color(palette.accent_border.opacity(0.35))
+        .child(lucide_icon(
+            CatalogIcon::FileText,
+            10.,
+            palette.accent_primary,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(zpx(10.5))
+                .text_color(palette.text_secondary)
+                .truncate()
+                .child(text),
+        )
 }
 
 #[cfg(test)]
@@ -1604,6 +2190,7 @@ mod tests {
             bound_proxy_id: None,
             browser_profile_dir: None,
             cli_alias: String::new(),
+            starred: false,
             quota: Some(QuotaSnapshot {
                 subscription_tier: Some("PRO".into()),
                 models,
@@ -1624,6 +2211,164 @@ mod tests {
             reset_time: String::new(),
             display_name: display_name.map(ToOwned::to_owned),
         }
+    }
+
+    #[test]
+    fn parse_reset_timestamp_ms_supports_iso_rfc3339_unix_and_rejects_sentinels() {
+        use super::parse_reset_timestamp_ms;
+
+        let rfc_z = parse_reset_timestamp_ms("2026-12-31T10:00:00Z").expect("rfc3339 Z");
+        let rfc_off = parse_reset_timestamp_ms("2026-12-31T18:00:00+08:00").expect("rfc3339 +08:00");
+        assert_eq!(rfc_z, rfc_off);
+
+        let rfc_ms = parse_reset_timestamp_ms("2026-12-31T10:00:00.250Z").expect("rfc3339 fractional");
+        assert_eq!(rfc_ms, rfc_z + 250);
+
+        let iso_naive = parse_reset_timestamp_ms("2026-12-31 10:00:00").expect("iso naive space");
+        assert_eq!(iso_naive, rfc_z);
+
+        let iso_t_naive = parse_reset_timestamp_ms("2026-12-31T10:00:00").expect("iso naive T");
+        assert_eq!(iso_t_naive, rfc_z);
+
+        let unix_secs = parse_reset_timestamp_ms(&(rfc_z / 1000).to_string()).expect("unix secs");
+        assert_eq!(unix_secs, rfc_z);
+
+        let unix_ms = parse_reset_timestamp_ms(&rfc_ms.to_string()).expect("unix ms");
+        assert_eq!(unix_ms, rfc_ms);
+
+        assert_eq!(parse_reset_timestamp_ms(""), None);
+        assert_eq!(parse_reset_timestamp_ms("   "), None);
+        assert_eq!(parse_reset_timestamp_ms("not-a-timestamp"), None);
+        assert_eq!(parse_reset_timestamp_ms("1970-01-01T00:00:00Z"), None);
+        assert_eq!(parse_reset_timestamp_ms("1970-01-01T00:00:01Z"), None);
+        assert_eq!(parse_reset_timestamp_ms("0"), None);
+        assert_eq!(parse_reset_timestamp_ms("123"), None);
+    }
+
+    #[test]
+    fn format_reset_compact_by_mode_respects_all_modes() {
+        use super::{AccountResetInfo, format_reset_compact_by_mode};
+        use crate::ui::theme::QuotaResetFormat;
+
+        let future_ms = chrono::Utc::now().timestamp_millis() + 3 * 3600 * 1000 + 15 * 60 * 1000;
+        let info = AccountResetInfo {
+            ts_ms: future_ms,
+            raw: future_ms.to_string(),
+        };
+
+        let cd = format_reset_compact_by_mode(&info, QuotaResetFormat::Countdown);
+        let ck = format_reset_compact_by_mode(&info, QuotaResetFormat::Clock);
+        let both = format_reset_compact_by_mode(&info, QuotaResetFormat::Both);
+
+        assert!(cd.contains('h') || cd.contains('d') || cd.contains('m'));
+        assert!(ck.contains(':'), "clock format should contain HH:MM: {ck}");
+        assert_eq!(both, format!("{cd} · {ck}"));
+    }
+
+    #[test]
+    fn extract_w_5h_reset_info_respects_gemini_isolation_and_fallbacks() {
+        use super::{extract_w_5h_reset_info, parse_reset_timestamp_ms};
+
+        let mut acc = make_acc_with_models(vec![ModelQuota {
+            name: "gemini-4-carbon".into(),
+            percentage: 40,
+            reset_time: "2026-12-31T12:00:00Z".into(),
+            display_name: None,
+        }]);
+        acc.quota.as_mut().unwrap().quota_groups = vec![
+            QuotaGroup {
+                display_name: "Gemini".into(),
+                description: None,
+                buckets: vec![
+                    QuotaBucket {
+                        bucket_id: "gemini-5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.5,
+                        reset_time: "2026-12-31T11:00:00Z".into(),
+                        display_name: None,
+                    },
+                    QuotaBucket {
+                        bucket_id: "gemini-weekly".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: 0.7,
+                        reset_time: "2027-01-05T08:00:00Z".into(),
+                        display_name: None,
+                    },
+                ],
+            },
+            QuotaGroup {
+                display_name: "Claude".into(),
+                description: None,
+                buckets: vec![
+                    QuotaBucket {
+                        bucket_id: "3p-5h".into(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.9,
+                        reset_time: "2026-12-31T09:00:00Z".into(),
+                        display_name: None,
+                    },
+                    QuotaBucket {
+                        bucket_id: "3p-weekly".into(),
+                        window: "weekly".into(),
+                        remaining_fraction: 0.9,
+                        reset_time: "2027-01-01T00:00:00Z".into(),
+                        display_name: None,
+                    },
+                ],
+            },
+        ];
+
+        let (w, h) = extract_w_5h_reset_info(&acc);
+        assert_eq!(w.unwrap().ts_ms, parse_reset_timestamp_ms("2027-01-05T08:00:00Z").unwrap());
+        assert_eq!(h.unwrap().ts_ms, parse_reset_timestamp_ms("2026-12-31T11:00:00Z").unwrap());
+
+        // 仅 Gemini 模型 + Claude 分组：5H 取 Gemini 模型，周额保持 None 不拿 Claude 冒充
+        let mut g_model_only = make_acc_with_models(vec![ModelQuota {
+            name: "gemini-4-neon".into(),
+            percentage: 80,
+            reset_time: "2026-12-31T13:30:00Z".into(),
+            display_name: None,
+        }]);
+        g_model_only.quota.as_mut().unwrap().quota_groups = vec![QuotaGroup {
+            display_name: "Claude".into(),
+            description: None,
+            buckets: vec![QuotaBucket {
+                bucket_id: "3p-weekly".into(),
+                window: "weekly".into(),
+                remaining_fraction: 1.0,
+                reset_time: "2027-01-02T00:00:00Z".into(),
+                display_name: None,
+            }],
+        }];
+        let (w2, h2) = extract_w_5h_reset_info(&g_model_only);
+        assert!(w2.is_none());
+        assert_eq!(h2.unwrap().ts_ms, parse_reset_timestamp_ms("2026-12-31T13:30:00Z").unwrap());
+
+        // 纯 3P 账号（无 Gemini 分组也无 Gemini 模型）：回退首个非空分组
+        let mut claude_only = make_acc_with_models(Vec::new());
+        claude_only.quota.as_mut().unwrap().quota_groups = vec![QuotaGroup {
+            display_name: "Claude".into(),
+            description: None,
+            buckets: vec![
+                QuotaBucket {
+                    bucket_id: "3p-5h".into(),
+                    window: "5h".into(),
+                    remaining_fraction: 0.4,
+                    reset_time: "2026-12-31T15:00:00Z".into(),
+                    display_name: None,
+                },
+                QuotaBucket {
+                    bucket_id: "3p-weekly".into(),
+                    window: "weekly".into(),
+                    remaining_fraction: 0.6,
+                    reset_time: "2027-01-04T00:00:00Z".into(),
+                    display_name: None,
+                },
+            ],
+        }];
+        let (w3, h3) = extract_w_5h_reset_info(&claude_only);
+        assert_eq!(w3.unwrap().ts_ms, parse_reset_timestamp_ms("2027-01-04T00:00:00Z").unwrap());
+        assert_eq!(h3.unwrap().ts_ms, parse_reset_timestamp_ms("2026-12-31T15:00:00Z").unwrap());
     }
 
     #[test]
@@ -1914,5 +2659,18 @@ mod tests {
         let b_arranged = super::smart_arrange_relay_order(&b_refs, &proxies);
         let b_report = super::analyze_relay_ip_collisions(&b_arranged, &balanced, &proxies);
         assert_eq!(b_report.total_collisions(), 0);
+    }
+
+    #[test]
+    fn format_reset_by_mode_supports_countdown_clock_and_both() {
+        use crate::ui::theme::QuotaResetFormat;
+        let future = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
+        let cd = super::format_reset_by_mode(&future, QuotaResetFormat::Countdown);
+        let ck = super::format_reset_by_mode(&future, QuotaResetFormat::Clock);
+        let both = super::format_reset_by_mode(&future, QuotaResetFormat::Both);
+        assert!(cd.contains("后刷新"), "unexpected countdown: {cd}");
+        assert!(ck.contains(':') && ck.contains("重置"), "unexpected clock: {ck}");
+        assert!(both.contains('·') && both.contains(':'), "unexpected both: {both}");
+        assert_eq!(super::format_reset_by_mode("", QuotaResetFormat::Clock), "");
     }
 }

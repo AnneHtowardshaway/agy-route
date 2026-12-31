@@ -568,19 +568,20 @@ fn drop_bound_proxy_unique(conn: &Connection) -> Result<()> {
             notes TEXT NOT NULL DEFAULT '',
             browser_profile_dir TEXT,
             cli_alias TEXT NOT NULL DEFAULT '',
+            starred INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (bound_proxy_id) REFERENCES proxies(id) ON DELETE SET NULL
         );
         INSERT INTO accounts_shared (
             id, email, name, access_token_enc, refresh_token_enc, expiry_timestamp,
             id_token_enc, project_id, oauth_client_key, bound_proxy_id,
             device_profile_json, quota_json, disabled, disabled_reason,
-            created_at, last_used_at, notes, browser_profile_dir, cli_alias
+            created_at, last_used_at, notes, browser_profile_dir, cli_alias, starred
         )
         SELECT
             id, email, name, access_token_enc, refresh_token_enc, expiry_timestamp,
             id_token_enc, project_id, oauth_client_key, bound_proxy_id,
             device_profile_json, quota_json, disabled, disabled_reason,
-            created_at, last_used_at, notes, browser_profile_dir, cli_alias
+            created_at, last_used_at, notes, browser_profile_dir, cli_alias, starred
         FROM accounts;
         DROP TABLE accounts;
         ALTER TABLE accounts_shared RENAME TO accounts;
@@ -761,6 +762,7 @@ impl Store {
                 notes TEXT NOT NULL DEFAULT '',
                 browser_profile_dir TEXT,
                 cli_alias TEXT NOT NULL DEFAULT '',
+                starred INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (bound_proxy_id) REFERENCES proxies(id) ON DELETE SET NULL
             );
 
@@ -801,6 +803,7 @@ impl Store {
             "ALTER TABLE proxies ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'",
             "ALTER TABLE accounts ADD COLUMN browser_profile_dir TEXT",
             "ALTER TABLE accounts ADD COLUMN cli_alias TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = conn.execute(alter, []);
         }
@@ -856,6 +859,36 @@ impl Store {
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES (?1, ?2)",
             params![crate::core::bridge_relay::RELAY_STATE_KEY, json],
+        )?;
+        Ok(())
+    }
+
+    /// 读取「固定刷新周额」唤醒运行状态（独立 key，重启后仍保留冷却与 ISO 周槽位去重记录）。
+    pub fn load_weekly_anchor_state(
+        &self,
+    ) -> Result<crate::core::weekly_anchor::WeeklyAnchorState> {
+        let conn = self.conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![crate::core::weekly_anchor::WEEKLY_ANCHOR_STATE_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn save_weekly_anchor_state(
+        &self,
+        state: &crate::core::weekly_anchor::WeeklyAnchorState,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let json = serde_json::to_string(state)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES (?1, ?2)",
+            params![crate::core::weekly_anchor::WEEKLY_ANCHOR_STATE_KEY, json],
         )?;
         Ok(())
     }
@@ -1083,7 +1116,7 @@ impl Store {
             "SELECT id, email, name, access_token_enc, refresh_token_enc, expiry_timestamp,
                     id_token_enc, project_id, oauth_client_key, bound_proxy_id,
                     device_profile_json, quota_json, disabled, disabled_reason,
-                    created_at, last_used_at, notes, browser_profile_dir, cli_alias
+                    created_at, last_used_at, notes, browser_profile_dir, cli_alias, starred
              FROM accounts ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1107,6 +1140,7 @@ impl Store {
                 row.get::<_, String>(16)?,
                 row.get::<_, Option<String>>(17)?,
                 row.get::<_, String>(18).unwrap_or_default(),
+                row.get::<_, i64>(19).unwrap_or(0) != 0,
             ))
         })?;
         let mut out = Vec::new();
@@ -1131,6 +1165,7 @@ impl Store {
                 notes,
                 browser_profile_dir,
                 cli_alias,
+                starred,
             ) = r?;
             let access_token = unprotect_secret(&access_enc)?;
             let refresh_token = unprotect_secret(&refresh_enc)?;
@@ -1165,6 +1200,7 @@ impl Store {
                 last_used_at,
                 notes,
                 cli_alias,
+                starred,
             });
         }
         Ok(out)
@@ -1203,8 +1239,8 @@ impl Store {
                 id, email, name, access_token_enc, refresh_token_enc, expiry_timestamp,
                 id_token_enc, project_id, oauth_client_key, bound_proxy_id,
                 device_profile_json, quota_json, disabled, disabled_reason,
-                created_at, last_used_at, notes, browser_profile_dir, cli_alias
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+                created_at, last_used_at, notes, browser_profile_dir, cli_alias, starred
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
             ON CONFLICT(id) DO UPDATE SET
                 email = excluded.email,
                 name = excluded.name,
@@ -1222,7 +1258,8 @@ impl Store {
                 last_used_at = excluded.last_used_at,
                 notes = excluded.notes,
                 browser_profile_dir = excluded.browser_profile_dir,
-                cli_alias = excluded.cli_alias",
+                cli_alias = excluded.cli_alias,
+                starred = excluded.starred",
             params![
                 acc.id,
                 acc.email.trim(),
@@ -1243,6 +1280,7 @@ impl Store {
                 acc.notes,
                 acc.browser_profile_dir,
                 acc.cli_alias.trim().to_ascii_lowercase(),
+                if acc.starred { 1 } else { 0 },
             ],
         )?;
         Ok(())
@@ -1281,6 +1319,30 @@ impl Store {
         let affected = conn.execute(
             "UPDATE accounts SET notes = ?1 WHERE id = ?2",
             params![notes.trim(), account_id],
+        )?;
+        if affected == 0 {
+            bail!("账号不存在: {account_id}");
+        }
+        Ok(())
+    }
+
+    pub fn update_proxy_notes(&self, proxy_id: &str, notes: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let affected = conn.execute(
+            "UPDATE proxies SET notes = ?1 WHERE id = ?2",
+            params![notes.trim(), proxy_id],
+        )?;
+        if affected == 0 {
+            bail!("代理节点不存在: {proxy_id}");
+        }
+        Ok(())
+    }
+
+    pub fn set_account_starred(&self, account_id: &str, starred: bool) -> Result<()> {
+        let conn = self.conn()?;
+        let affected = conn.execute(
+            "UPDATE accounts SET starred = ?1 WHERE id = ?2",
+            params![if starred { 1 } else { 0 }, account_id],
         )?;
         if affected == 0 {
             bail!("账号不存在: {account_id}");
@@ -1508,6 +1570,7 @@ mod tests {
             last_used_at: None,
             notes: String::new(),
             cli_alias: String::new(),
+            starred: false,
         };
         store.upsert_account(&a1).expect("upsert a1");
 
@@ -1640,5 +1703,97 @@ mod tests {
         }
         let roundtrip = unprotect_secret(&protect_secret(sample).unwrap()).expect("unprotect");
         assert_eq!(roundtrip, sample);
+    }
+
+    #[test]
+    fn account_starred_and_weekly_anchor_state_persist() {
+        let tmp = std::env::temp_dir().join(format!("ag_star_wa_{}", uuid::Uuid::new_v4()));
+        let store = Store::open_in(&tmp).expect("open store");
+        let acc = AccountRecord {
+            id: "a1".into(),
+            email: "star@example.com".into(),
+            name: None,
+            token: OAuthToken {
+                access_token: "at".into(),
+                refresh_token: "rt".into(),
+                expiry_timestamp: 0,
+                id_token: None,
+                project_id: None,
+                oauth_client_key: None,
+            },
+            bound_proxy_id: None,
+            browser_profile_dir: None,
+            device_profile: DeviceProfile::generate(),
+            quota: None,
+            disabled: false,
+            disabled_reason: None,
+            created_at: 1,
+            last_used_at: None,
+            notes: String::new(),
+            cli_alias: String::new(),
+            starred: false,
+        };
+        store.upsert_account(&acc).unwrap();
+        assert!(!store.get_account("a1").unwrap().unwrap().starred);
+        store.set_account_starred("a1", true).unwrap();
+        assert!(store.get_account("a1").unwrap().unwrap().starred);
+        store.set_account_starred("a1", false).unwrap();
+        assert!(!store.get_account("a1").unwrap().unwrap().starred);
+
+        let mut wa = crate::core::weekly_anchor::WeeklyAnchorState::default();
+        wa.accounts.insert(
+            "a1".into(),
+            crate::core::weekly_anchor::WeeklyAnchorAccountRecord {
+                last_attempt_at: 123,
+                last_success_at: Some(123),
+                last_slot_key: Some("2026-W52".into()),
+                last_result: "ok".into(),
+                last_reset_after: None,
+            },
+        );
+        store.save_weekly_anchor_state(&wa).unwrap();
+        let loaded = store.load_weekly_anchor_state().unwrap();
+        assert_eq!(
+            loaded.accounts.get("a1").and_then(|r| r.last_slot_key.as_deref()),
+            Some("2026-W52")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn update_proxy_notes_persists_without_clobbering_metadata() {
+        let tmp = std::env::temp_dir().join(format!("ag_px_notes_{}", uuid::Uuid::new_v4()));
+        let store = Store::open_in(&tmp).expect("open store");
+        let node = ProxyNode {
+            id: "p-note-1".into(),
+            name: "us-home".into(),
+            local_port: 10911,
+            upstream_url: "socks5://127.0.0.1:1080".into(),
+            local_hop: None,
+            prefer_ipv6_local_dns: false,
+            nature: "住宅".into(),
+            enabled: true,
+            bridge_mode: BridgeMode::Managed,
+            external_port: None,
+            country_code: Some("US".into()),
+            isp: Some("AT&T".into()),
+            external_relay: None,
+            source: "manual".into(),
+            last_egress_ip: Some("203.0.113.42".into()),
+            last_latency_ms: Some(180),
+            hk_redirected: Some(false),
+            last_checked_at: Some(42),
+            last_error: None,
+            notes: String::new(),
+        };
+        store.upsert_proxy(&node).unwrap();
+        store.update_proxy_notes("p-note-1", "  主力住宅专线  ").unwrap();
+        let reloaded = store.get_proxy("p-note-1").unwrap().unwrap();
+        assert_eq!(reloaded.notes, "主力住宅专线");
+        assert_eq!(reloaded.last_egress_ip.as_deref(), Some("203.0.113.42"));
+        assert_eq!(reloaded.last_latency_ms, Some(180));
+        assert_eq!(reloaded.hk_redirected, Some(false));
+        assert!(store.update_proxy_notes("missing-proxy", "x").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

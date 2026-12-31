@@ -10,12 +10,14 @@ use crate::bridge::split::{
     normalize_custom_domain, parse_domain_list,
 };
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::status_dot;
 use crate::ui::workspace::{EventsViewTab, NavTab, Workspace};
 
 pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> impl IntoElement {
+    let split_cols = ws.layout.dashboard_split();
     let policy = IdeSplitPolicy::from_settings(&ws.settings);
     let is_split = !policy.is_global();
     let hop_addr = ws.settings.default_local_hop.trim().to_string();
@@ -34,12 +36,12 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
 
     // ---------- 顶部一体化策略控制 + 域名检测/录入条 ----------
     let mut mode_pills = h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.));
+        .gap(zpx(2.));
     for (idx, (val, label)) in [("split", "智能分流"), ("global", "全局账号代理")]
         .iter()
         .enumerate()
@@ -51,8 +53,8 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             div()
                 .id(("routing-mode-pill", idx))
                 .test_support()
-                .px(px(10.))
-                .py(px(4.))
+                .px(zpx(10.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
@@ -61,7 +63,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 })
                 .when(active, |el| el.shadow(palette.button_shadow()))
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -85,12 +87,12 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     }
 
     let mut fallback_pills = h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.))
+        .gap(zpx(2.))
         .when(!is_split, |el| el.opacity(0.55));
     for (idx, (val, label)) in [("auto", "前置代理"), ("direct", "本机直连")]
         .iter()
@@ -104,8 +106,8 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             div()
                 .id(("routing-fallback-pill", idx))
                 .test_support()
-                .px(px(10.))
-                .py(px(4.))
+                .px(zpx(10.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
@@ -114,7 +116,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 })
                 .when(active, |el| el.shadow(palette.button_shadow()))
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -155,19 +157,19 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .items_center()
         .justify_between()
         .flex_wrap()
-        .gap(px(10.))
+        .gap(zpx(10.))
         .child(
             h_flex()
                 .items_center()
                 .flex_wrap()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child("出站模式"),
@@ -178,10 +180,10 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_secondary)
                                 .child("非规则默认"),
@@ -192,12 +194,12 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .child(
             h_flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(zpx(7.))
                 .child(
                     div()
                         .id("routing-toggle-builtin")
-                        .px(px(9.))
-                        .py(px(4.5))
+                        .px(zpx(9.))
+                        .py(zpx(4.5))
                         .rounded_lg()
                         .bg(if show_builtin {
                             palette.indigo_tint
@@ -211,7 +213,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                             palette.border
                         })
                         .cursor_pointer()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if show_builtin {
                             palette.accent_indigo
@@ -234,9 +236,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     h_flex()
                         .id("routing-open-proxy-logs")
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(9.))
-                        .py(px(4.5))
+                        .gap(zpx(5.))
+                        .px(zpx(9.))
+                        .py(zpx(4.5))
                         .rounded_lg()
                         .bg(palette.subtle_bg)
                         .border_1()
@@ -252,7 +254,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .child(lucide_icon(CatalogIcon::FileText, 12., palette.text_secondary))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_secondary)
                                 .child("代理日志"),
@@ -291,29 +293,29 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         Some(
             h_flex()
                 .w_full()
-                .px(px(10.))
-                .py(px(6.))
+                .px(zpx(10.))
+                .py(zpx(6.))
                 .rounded_lg()
                 .bg(palette.muted_surface_bg)
                 .border_1()
                 .border_color(palette.border)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child("命中检测"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .truncate()
@@ -321,7 +323,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(dest_txt),
                         ),
@@ -330,20 +332,20 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(reason.label()),
                         )
                         .child(
                             div()
-                                .px(px(7.5))
-                                .py(px(1.5))
+                                .px(zpx(7.5))
+                                .py(zpx(1.5))
                                 .rounded_full()
                                 .bg(bg)
-                                .text_size(px(10.5))
+                                .text_size(zpx(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child(tag),
@@ -356,14 +358,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
 
     let input_row = v_flex()
         .w_full()
-        .gap(px(6.))
-        .pt(px(10.))
+        .gap(zpx(6.))
+        .pt(zpx(10.))
         .border_t_1()
         .border_color(palette.divider)
         .child(
             h_flex()
                 .w_full()
-                .gap(px(7.))
+                .gap(zpx(7.))
                 .items_center()
                 .child(
                     div()
@@ -377,16 +379,16 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .test_support()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .py(px(6.5))
+                        .gap(zpx(4.))
+                        .px(zpx(10.))
+                        .py(zpx(6.5))
                         .rounded_lg()
                         .bg(palette.indigo_tint)
                         .border_1()
                         .border_color(palette.border_strong)
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.subtle_bg))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.accent_indigo)
                         .on_click(move |_, window, cx| {
@@ -402,9 +404,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .test_support()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .py(px(6.5))
+                        .gap(zpx(4.))
+                        .px(zpx(10.))
+                        .py(zpx(6.5))
                         .rounded_lg()
                         .bg(palette.ok_tint)
                         .border_1()
@@ -412,7 +414,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .when(draft_locked, |el| el.opacity(0.45))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.85))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.status_ok)
                         .on_click(move |_, window, cx| {
@@ -428,9 +430,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .test_support()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .py(px(6.5))
+                        .gap(zpx(4.))
+                        .px(zpx(10.))
+                        .py(zpx(6.5))
                         .rounded_lg()
                         .bg(palette.warn_tint)
                         .border_1()
@@ -438,7 +440,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .when(draft_locked, |el| el.opacity(0.45))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.85))
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.accent_amber)
                         .on_click(move |_, window, cx| {
@@ -454,8 +456,8 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     let control_card = v_flex()
         .w_full()
         .flex_shrink_0()
-        .p(px(14.))
-        .gap(px(10.))
+        .p(zpx(14.))
+        .gap(zpx(10.))
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -467,13 +469,13 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     // ---------- 公共芯片渲染辅助 ----------
     let static_chip = |label: String| {
         div()
-            .px(px(7.5))
-            .py(px(2.5))
+            .px(zpx(7.5))
+            .py(zpx(2.5))
             .rounded_md()
             .bg(palette.subtle_bg)
             .border_1()
             .border_color(palette.border)
-            .text_size(px(11.))
+            .text_size(zpx(11.))
             .text_color(palette.text_secondary)
             .child(label)
     };
@@ -490,16 +492,16 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         h_flex()
             .id((id_prefix, idx))
             .items_center()
-            .gap(px(5.))
-            .px(px(8.))
-            .py(px(3.))
+            .gap(zpx(5.))
+            .px(zpx(8.))
+            .py(zpx(3.))
             .rounded_md()
             .bg(bg)
             .border_1()
             .border_color(border)
             .cursor_pointer()
             .hover(|s| s.opacity(0.8))
-            .text_size(px(11.))
+            .text_size(zpx(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .on_click(move |_, _, cx| {
@@ -513,7 +515,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     };
 
     // ---------- 第 1 栏：账号出口（常驻） ----------
-    let mut col1_custom = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut col1_custom = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for (idx, dom) in extra_account_list.iter().enumerate() {
         col1_custom = col1_custom.child(custom_chip(
             "rule-acc-chip",
@@ -526,7 +528,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         ));
     }
 
-    let mut core_chips = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut core_chips = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for d in builtin_google_core_domains() {
         let label = if *d == "google" || *d == "goog" {
             format!("*.{d}")
@@ -538,7 +540,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     core_chips = core_chips.child(static_chip("公网纯 IP".into()));
 
     // 如果用户把某个 Google 周边遥测域显式移入前置代理或本机直连，则左栏不再重复展示
-    let mut adj_chips = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut adj_chips = h_flex().w_full().flex_wrap().gap(zpx(5.));
     let mut adj_visible = 0usize;
     for d in builtin_google_adjacent_domains() {
         let moved = hop_list.iter().any(|x| x == d)
@@ -552,9 +554,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     }
 
     let col1 = v_flex()
-        .flex_1()
         .min_w_0()
-        .h_full()
+        .when(split_cols, |el| el.flex_1().h_full())
+        .when(!split_cols, |el| el.w_full().flex_shrink_0())
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -569,25 +571,25 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .px(px(14.))
-                .py(px(11.))
+                .px(zpx(14.))
+                .py(zpx(11.))
                 .border_b_1()
                 .border_color(palette.divider)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(zpx(2.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(status_dot(palette.accent_indigo, true, 7.))
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(zpx(13.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("账号出口"),
@@ -595,7 +597,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .truncate()
                                 .child(active_proxy_label.clone()),
@@ -604,15 +606,15 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(7.5))
-                        .py(px(2.5))
+                        .px(zpx(7.5))
+                        .py(zpx(2.5))
                         .rounded_full()
                         .bg(if !is_split {
                             palette.primary_bg
                         } else {
                             palette.indigo_tint
                         })
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if !is_split {
                             palette.primary_fg
@@ -629,25 +631,23 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .child(
             div()
                 .id("routing-col1-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(12.))
+                .when(split_cols, |el| el.flex_1().min_h_0().overflow_y_scroll())
+                .p(zpx(12.))
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .when(!is_split, |el| {
                             el.child(
                                 div()
                                     .w_full()
-                                    .px(px(10.))
-                                    .py(px(7.))
+                                    .px(zpx(10.))
+                                    .py(zpx(7.))
                                     .rounded_xl()
                                     .bg(palette.indigo_tint)
                                     .border_1()
                                     .border_color(palette.border_strong)
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child("全部外网 (*) → 账号出口"),
@@ -656,10 +656,10 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         .child(
                             v_flex()
                                 .w_full()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!(
@@ -670,14 +670,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 .child(if extra_account_list.is_empty() {
                                     div()
                                         .w_full()
-                                        .px(px(9.))
-                                        .py(px(7.))
+                                        .px(zpx(9.))
+                                        .py(zpx(7.))
                                         .rounded_lg()
                                         .bg(palette.muted_surface_bg)
                                         .border_1()
                                         .border_dashed()
                                         .border_color(palette.border)
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .text_color(palette.text_faint)
                                         .child("留空 · 可加 claude.ai 等")
                                         .into_any_element()
@@ -689,13 +689,13 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                             el.child(
                                 v_flex()
                                     .w_full()
-                                    .pt(px(8.))
+                                    .pt(zpx(8.))
                                     .border_t_1()
                                     .border_color(palette.divider)
-                                    .gap(px(6.))
+                                    .gap(zpx(6.))
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(zpx(11.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_secondary)
                                             .child("Google / Antigravity 核心（锁定）"),
@@ -706,13 +706,13 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 el2.child(
                                     v_flex()
                                         .w_full()
-                                        .pt(px(8.))
+                                        .pt(zpx(8.))
                                         .border_t_1()
                                         .border_color(palette.divider)
-                                        .gap(px(6.))
+                                        .gap(zpx(6.))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(zpx(11.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.text_muted)
                                                 .child("Google 遥测与周边（默认）"),
@@ -725,7 +725,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         );
 
     // ---------- 第 2 栏：前置代理（常驻） ----------
-    let mut col2_custom = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut col2_custom = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for (idx, dom) in hop_list.iter().enumerate() {
         col2_custom = col2_custom.child(custom_chip(
             "rule-hop-chip",
@@ -769,9 +769,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     };
 
     let col2 = v_flex()
-        .flex_1()
         .min_w_0()
-        .h_full()
+        .when(split_cols, |el| el.flex_1().h_full())
+        .when(!split_cols, |el| el.w_full().flex_shrink_0())
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -786,21 +786,21 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .px(px(14.))
-                .py(px(11.))
+                .px(zpx(14.))
+                .py(zpx(11.))
                 .border_b_1()
                 .border_color(palette.divider)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(zpx(2.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(status_dot(
                                     if has_hop {
                                         palette.status_ok
@@ -812,7 +812,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(zpx(13.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("前置代理"),
@@ -820,7 +820,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .truncate()
                                 .child(if has_hop {
@@ -833,11 +833,11 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(7.5))
-                        .py(px(2.5))
+                        .px(zpx(7.5))
+                        .py(zpx(2.5))
                         .rounded_full()
                         .bg(col2_badge_bg)
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(col2_badge_fg)
                         .child(col2_badge_txt),
@@ -846,21 +846,19 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .child(
             div()
                 .id("routing-col2-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(12.))
+                .when(split_cols, |el| el.flex_1().min_h_0().overflow_y_scroll())
+                .p(zpx(12.))
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             v_flex()
                                 .w_full()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!("自定义规则 ({col2_count})")),
@@ -868,14 +866,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 .child(if col2_count == 0 {
                                     div()
                                         .w_full()
-                                        .px(px(9.))
-                                        .py(px(7.))
+                                        .px(zpx(9.))
+                                        .py(zpx(7.))
                                         .rounded_lg()
                                         .bg(palette.muted_surface_bg)
                                         .border_1()
                                         .border_dashed()
                                         .border_color(palette.border)
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .text_color(palette.text_faint)
                                         .child(if effective_default_hop {
                                             "未命中流量默认走前置"
@@ -891,7 +889,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         );
 
     // ---------- 第 3 栏：本机直连（常驻） ----------
-    let mut col3_custom = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut col3_custom = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for (idx, dom) in direct_list.iter().enumerate() {
         col3_custom = col3_custom.child(custom_chip(
             "rule-direct-chip",
@@ -923,7 +921,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     }
     let col3_count = direct_list.len() + col3_legacy_cnt;
 
-    let mut local_chips = h_flex().w_full().flex_wrap().gap(px(5.));
+    let mut local_chips = h_flex().w_full().flex_wrap().gap(zpx(5.));
     for d in builtin_local_direct_domains() {
         local_chips = local_chips.child(static_chip((*d).to_string()));
     }
@@ -937,9 +935,9 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
     };
 
     let col3 = v_flex()
-        .flex_1()
         .min_w_0()
-        .h_full()
+        .when(split_cols, |el| el.flex_1().h_full())
+        .when(!split_cols, |el| el.w_full().flex_shrink_0())
         .rounded_2xl()
         .bg(palette.card_bg)
         .border_1()
@@ -954,21 +952,21 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
             h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .px(px(14.))
-                .py(px(11.))
+                .px(zpx(14.))
+                .py(zpx(11.))
                 .border_b_1()
                 .border_color(palette.divider)
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(zpx(2.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(status_dot(
                                     palette.accent_amber,
                                     effective_default_direct,
@@ -976,7 +974,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(zpx(13.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("本机直连"),
@@ -984,7 +982,7 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child("直连目标"),
                         ),
@@ -992,11 +990,11 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(7.5))
-                        .py(px(2.5))
+                        .px(zpx(7.5))
+                        .py(zpx(2.5))
                         .rounded_full()
                         .bg(col3_badge_bg)
-                        .text_size(px(10.5))
+                        .text_size(zpx(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(col3_badge_fg)
                         .child(col3_badge_txt),
@@ -1005,21 +1003,19 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
         .child(
             div()
                 .id("routing-col3-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(12.))
+                .when(split_cols, |el| el.flex_1().min_h_0().overflow_y_scroll())
+                .p(zpx(12.))
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             v_flex()
                                 .w_full()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!("自定义规则 ({col3_count})")),
@@ -1027,14 +1023,14 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                                 .child(if col3_count == 0 {
                                     div()
                                         .w_full()
-                                        .px(px(9.))
-                                        .py(px(7.))
+                                        .px(zpx(9.))
+                                        .py(zpx(7.))
                                         .rounded_lg()
                                         .bg(palette.muted_surface_bg)
                                         .border_1()
                                         .border_dashed()
                                         .border_color(palette.border)
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .text_color(palette.text_faint)
                                         .child(if effective_default_hop {
                                             "留空 · 可加 aliyun.com 等直连域名"
@@ -1050,13 +1046,13 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                             el.child(
                                 v_flex()
                                     .w_full()
-                                    .pt(px(8.))
+                                    .pt(zpx(8.))
                                     .border_t_1()
                                     .border_color(palette.divider)
-                                    .gap(px(6.))
+                                    .gap(zpx(6.))
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(zpx(11.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_secondary)
                                             .child("本地与局域网（内置）"),
@@ -1067,19 +1063,35 @@ pub fn render(ws: &Workspace, this: &Entity<Workspace>, palette: &Palette) -> im
                 ),
         );
 
-    let columns = h_flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .gap(px(12.))
-        .child(col1)
-        .child(col2)
-        .child(col3);
+    let columns = if ws.layout.dashboard_split() {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap(zpx(palette.scale(12.)))
+            .child(col1)
+            .child(col2)
+            .child(col3)
+            .into_any_element()
+    } else {
+        v_flex()
+            .id("routing-columns-stack")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .pr(zpx(4.))
+            .gap(zpx(palette.scale(10.)))
+            .child(col1)
+            .child(col2)
+            .child(col3)
+            .into_any_element()
+    };
 
     v_flex()
         .size_full()
         .min_h_0()
-        .gap(px(12.))
+        .gap(zpx(palette.scale(12.)))
         .child(control_card)
         .child(columns)
 }

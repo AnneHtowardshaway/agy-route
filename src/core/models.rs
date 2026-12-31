@@ -30,7 +30,36 @@ pub const DEFAULT_IDE_ROUTE_MODE: &str = "split";
 pub const DEFAULT_IDE_SPLIT_FALLBACK: &str = "auto";
 pub const DEFAULT_GEMINI_BRIDGE_PORT: u16 = 47645;
 pub const DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS: u32 = 30;
+pub const DEFAULT_GEMINI_BRIDGE_SSH_PORT: u16 = 22;
+pub const DEFAULT_GEMINI_BRIDGE_SSH_REMOTE_PORT: u16 = 14764;
 pub const GEMINI_WEB_APP_URL: &str = "https://gemini.google.com/app";
+
+/// Gemini Bridge 公网接入隧道模式：
+/// - `CloudflareQuick`：免费零配置临时隧道（每次重启随机 `*.trycloudflare.com`）；
+/// - `CloudflareNamed`：零 VPS 固定域名（用户自备 CF 域名与 Tunnel Token）；
+/// - `CustomReverseProxy`：自定义反代 / 自建固定域名（完全脱离 `cloudflared`，运行 `gemini-bridge serve --origin`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GeminiBridgeTunnelMode {
+    #[default]
+    CloudflareQuick,
+    CloudflareNamed,
+    CustomReverseProxy,
+}
+
+impl GeminiBridgeTunnelMode {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::CloudflareQuick => "CF 临时隧道",
+            Self::CloudflareNamed => "CF 固定域名",
+            Self::CustomReverseProxy => "自定义反代",
+        }
+    }
+
+    pub fn requires_cloudflared(self) -> bool {
+        !matches!(self, Self::CustomReverseProxy)
+    }
+}
 
 /// 代理桥接工作模式：独立托管（10900-10999 双协议）或直连复用本机已有外部桥接端口（108XX）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -404,20 +433,84 @@ impl QuotaSnapshot {
             || self.ide_ineligible
     }
 
-    /// 供卡片徽章与 CLI 列表使用的简短异常标签（严格遵循 Antigravity Tools `banned > location > validation` 优先级）。
-    pub fn short_issue_badge(&self) -> Option<&'static str> {
-        let code = self
-            .ineligible_reason_code
+    /// 是否因 Google 账号地区关联不支持（送中 / UNSUPPORTED_LOCATION）受限。
+    pub fn is_location_restricted(&self) -> bool {
+        if self.is_banned() {
+            return false;
+        }
+        if let Some(code) = self.ineligible_reason_code.as_deref() {
+            let upper = code.trim().to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "UNSUPPORTED_LOCATION"
+                    | "REGION_NOT_SUPPORTED"
+                    | "LOCATION_NOT_SUPPORTED"
+                    | "COUNTRY_NOT_SUPPORTED"
+                    | "GEO_RESTRICTED"
+            ) {
+                return true;
+            }
+        }
+        for raw in [
+            self.ineligible_reason_message.as_deref(),
+            self.forbidden_reason.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let lower = raw.to_ascii_lowercase();
+            if lower.contains("not currently available in your location")
+                || lower.contains("not available in your country")
+                || lower.contains("not available in your region")
+                || lower.contains("unsupported_location")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 是否需要完成 Google 账号验证挑战（排除已确认 TOS 永久封禁）。
+    pub fn is_validation_required(&self) -> bool {
+        if self.is_banned() {
+            return false;
+        }
+        if self.validation_required {
+            return true;
+        }
+        self.ineligible_reason_code
             .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
+            .is_some_and(|c| c.trim().eq_ignore_ascii_case("VALIDATION_REQUIRED"))
+    }
+
+    /// 是否为 Workspace / 教育 / 组织管理员受限账号（改区无效）。
+    pub fn is_org_restricted(&self) -> bool {
+        if self.is_banned() {
+            return false;
+        }
+        self.ineligible_reason_code.as_deref().is_some_and(|code| {
+            matches!(
+                code.trim().to_ascii_uppercase().as_str(),
+                "RESTRICTED_BY_ADMIN"
+                    | "WORKSPACE_NOT_SUPPORTED"
+                    | "INELIGIBLE_ACCOUNT_TYPE"
+                    | "ENTERPRISE_ACCOUNT_NOT_SUPPORTED"
+                    | "ADMIN_DISABLED"
+                    | "ORGANIZATION_RESTRICTED"
+            )
+        })
+    }
+
+    /// 供卡片徽章与 CLI 列表使用的简短异常标签（严格遵循 `banned > location > validation > org` 优先级）。
+    pub fn short_issue_badge(&self) -> Option<&'static str> {
         if self.is_banned() {
             Some("TOS封禁")
-        } else if code == "UNSUPPORTED_LOCATION" {
+        } else if self.is_location_restricted() {
             Some("地区受限")
-        } else if self.validation_required || code == "VALIDATION_REQUIRED" {
+        } else if self.is_validation_required() {
             Some("需验证")
+        } else if self.is_org_restricted() {
+            Some("组织受限")
         } else if self.ide_ineligible {
             Some("IDE不可用")
         } else if self.is_forbidden {
@@ -490,6 +583,9 @@ pub struct AccountRecord {
     /// 终端快捷命令短别名（如 `a`、`1`、`work` -> 自动生成 `agyr-a` / 可选 `agy-a`）
     #[serde(default)]
     pub cli_alias: String,
+    /// 是否已收藏（星标常用主力账号，便于在验证/异常后快速定位）
+    #[serde(default)]
+    pub starred: bool,
 }
 
 impl AccountRecord {
@@ -614,6 +710,22 @@ fn default_quota_auto_refresh_scope() -> String {
     DEFAULT_QUOTA_AUTO_REFRESH_SCOPE.to_string()
 }
 
+fn default_weekly_anchor_mode() -> String {
+    "on_reset".to_string()
+}
+
+fn default_weekly_anchor_weekday() -> u8 {
+    1
+}
+
+fn default_weekly_anchor_time() -> String {
+    "09:00".to_string()
+}
+
+fn default_weekly_anchor_scope() -> String {
+    "paid".to_string()
+}
+
 fn default_ide_route_mode() -> String {
     DEFAULT_IDE_ROUTE_MODE.to_string()
 }
@@ -630,12 +742,133 @@ fn default_gemini_bridge_approval_wait_secs() -> u32 {
     DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS
 }
 
+fn default_gemini_bridge_ssh_port() -> u16 {
+    DEFAULT_GEMINI_BRIDGE_SSH_PORT
+}
+
+fn default_gemini_bridge_ssh_remote_port() -> u16 {
+    DEFAULT_GEMINI_BRIDGE_SSH_REMOTE_PORT
+}
+
 fn default_gemini_bridge_relay_observer_read() -> String {
     "allow".to_string()
 }
 
 fn default_gemini_bridge_relay_cooldown_minutes() -> u32 {
     300
+}
+
+fn default_theme_preset() -> String {
+    "zinc".to_string()
+}
+
+fn default_theme_accent() -> String {
+    "neutral".to_string()
+}
+
+fn default_ui_density() -> String {
+    "comfortable".to_string()
+}
+
+fn default_quota_bar_style() -> String {
+    "continuous".to_string()
+}
+
+fn default_quota_color_mode() -> String {
+    "status".to_string()
+}
+
+fn default_quota_reset_format() -> String {
+    "countdown".to_string()
+}
+
+fn default_tray_title_mode() -> String {
+    "compact".to_string()
+}
+
+fn default_account_sort_mode() -> String {
+    "smart".to_string()
+}
+
+fn default_account_sort_dir() -> String {
+    "asc".to_string()
+}
+
+/// 归一化账号看板排序模式：仅允许 `smart` | `custom` | `reset_5h` | `reset_weekly`，未知值回退 `smart`。
+pub fn normalize_account_sort_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "custom" => "custom",
+        "reset_5h" => "reset_5h",
+        "reset_weekly" => "reset_weekly",
+        _ => "smart",
+    }
+}
+
+/// 归一化账号看板排序方向：仅允许 `asc` | `desc`，未知值回退 `asc`。
+pub fn normalize_account_sort_dir(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "desc" => "desc",
+        _ => "asc",
+    }
+}
+
+/// 清理并去重自定义账号顺位列表（剔除空白 ID，保留首次出现顺序）。
+pub fn normalize_account_custom_order(order: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(order.len());
+    let mut out = Vec::with_capacity(order.len());
+    for raw in order {
+        let id = raw.trim();
+        if !id.is_empty() && seen.insert(id.to_string()) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+pub const UI_ZOOM_STEPS: [u16; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
+
+pub fn default_ui_zoom_pct() -> u16 {
+    100
+}
+
+pub fn clamp_ui_zoom_pct(pct: u16) -> u16 {
+    if pct == 0 {
+        100
+    } else {
+        pct.clamp(80, 150)
+    }
+}
+
+pub fn step_ui_zoom_pct(current: u16, delta: i32) -> u16 {
+    let cur = clamp_ui_zoom_pct(current);
+    if delta == 0 {
+        return cur;
+    }
+    if delta > 0 {
+        UI_ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|&s| s > cur)
+            .unwrap_or(*UI_ZOOM_STEPS.last().unwrap())
+    } else {
+        UI_ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| s < cur)
+            .unwrap_or(UI_ZOOM_STEPS[0])
+    }
+}
+
+/// 记忆的主窗口尺寸、位置与最大化状态（启动时按当前显示器 bounds 安全钳制恢复）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindowBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -672,11 +905,50 @@ pub struct AppSettings {
     pub cli_override_agy: bool,
     /// 关闭主窗口行为："tray" 或 "exit"
     pub close_action: String,
-    /// 界面主题："light" 或 "dark"
+    /// 界面主题模式："light" | "dark" | "system"
     pub theme: String,
+    /// 主题预设："zinc" | "graphite" | "indigo" | "paper"
+    #[serde(default = "default_theme_preset")]
+    pub theme_preset: String,
+    /// 主题强调色："neutral" | "indigo" | "emerald" | "amber" | "orange" | "sky"
+    #[serde(default = "default_theme_accent")]
+    pub theme_accent: String,
+    /// 界面信息密度："comfortable" | "compact"
+    #[serde(default = "default_ui_density")]
+    pub ui_density: String,
+    /// 配额条样式（参考 CodexBar）："continuous" | "segmented" | "dots"
+    #[serde(default = "default_quota_bar_style")]
+    pub quota_bar_style: String,
+    /// 配额着色模式："status" | "accent" | "mono"
+    #[serde(default = "default_quota_color_mode")]
+    pub quota_color_mode: String,
+    /// 重置时间展示格式："countdown" | "clock" | "both"
+    #[serde(default = "default_quota_reset_format")]
+    pub quota_reset_format: String,
+    /// macOS 菜单栏配额标题模式（参考 CodexBar）："off" | "compact" | "dual"
+    #[serde(default = "default_tray_title_mode")]
+    pub tray_title_mode: String,
+    /// 全局界面缩放百分比（80..=150，默认 100；经 GPUI `set_rem_size` 等比缩放文字、图标与布局）
+    #[serde(default = "default_ui_zoom_pct")]
+    pub ui_zoom_pct: u16,
+    /// 是否只读联动本机 AgyFloatingHud settings.json 主题（默认关闭，仅在用户开启时跟随）
+    #[serde(default)]
+    pub sync_floating_hud_theme: bool,
+    /// 上次关闭或调整后记忆的主窗口几何信息
+    #[serde(default)]
+    pub window_bounds: Option<SavedWindowBounds>,
     /// 一键遮蔽账号隐私模式（开启后桌面端全界面自动脱敏账号邮箱、头像、备注及日志内嵌邮箱）
     #[serde(default)]
     pub privacy_mask_accounts: bool,
+    /// 账号看板排序模式："smart" | "custom" | "reset_5h" | "reset_weekly"
+    #[serde(default = "default_account_sort_mode")]
+    pub account_sort_mode: String,
+    /// 账号看板排序方向："asc"（升序/最快刷新优先）| "desc"（降序/最晚刷新优先）
+    #[serde(default = "default_account_sort_dir")]
+    pub account_sort_dir: String,
+    /// 账号看板手动自定义顺位（独立于自动换号队列 `auto_switch_order`）
+    #[serde(default)]
+    pub account_custom_order: Vec<String>,
     /// 切换冷却提示阈值（分钟）
     pub switch_cooldown_minutes: u32,
     /// 本地回环控制端口（单实例唤醒 + CLI 协同）
@@ -768,6 +1040,24 @@ pub struct AppSettings {
     /// 定时巡检范围："non_banned"（全部已绑非封禁，含待验证）| "healthy"（仅健康）| "paid"（仅 Ultra/Pro）
     #[serde(default = "default_quota_auto_refresh_scope")]
     pub quota_auto_refresh_scope: String,
+    /// 固定刷新周额（默认关闭）：经各号独立隔离代理发极小推理请求，防止周额重置后因未使用导致刷新延期
+    #[serde(default)]
+    pub weekly_anchor_enabled: bool,
+    /// 周额唤醒模式："on_reset"（周额重置未使用时唤醒）| "weekly"（每周固定时刻）| "both"（两者结合）
+    #[serde(default = "default_weekly_anchor_mode")]
+    pub weekly_anchor_mode: String,
+    /// 每周固定唤醒星期（ISO 1=周一 .. 7=周日）
+    #[serde(default = "default_weekly_anchor_weekday")]
+    pub weekly_anchor_weekday: u8,
+    /// 每周固定唤醒时间（本机时区 HH:MM，默认 "09:00"）
+    #[serde(default = "default_weekly_anchor_time")]
+    pub weekly_anchor_time: String,
+    /// 周额唤醒范围："paid"（仅 Ultra/Pro，默认）| "starred"（仅收藏）| "healthy"（仅健康）| "non_banned"（全部非封禁）
+    #[serde(default = "default_weekly_anchor_scope")]
+    pub weekly_anchor_scope: String,
+    /// 是否同时唤醒 3P/Claude 周额桶（默认关闭，仅唤醒 Gemini 轻量模型）
+    #[serde(default)]
+    pub weekly_anchor_include_3p: bool,
     /// IDE 动态路由 (:18921) 出站模式："split"（Google 生态走账号代理，其余分流）| "global"（全局走账号代理）
     #[serde(default = "default_ide_route_mode")]
     pub ide_route_mode: String,
@@ -801,12 +1091,33 @@ pub struct AppSettings {
     /// 启动 cloudflared 隧道时是否复用本地代理出站（默认关闭直连 Cloudflare Edge，直连受阻时可开启）
     #[serde(default)]
     pub gemini_bridge_use_proxy_for_tunnel: bool,
+    /// Gemini Bridge 公网接入隧道模式（CF 临时 / CF 固定域名 / 自定义反代）
+    #[serde(default)]
+    pub gemini_bridge_tunnel_mode: GeminiBridgeTunnelMode,
     /// 可选 Cloudflare Named Tunnel 固定公网 HTTPS Origin（如 https://bridge.example.com）
     #[serde(default)]
     pub gemini_bridge_named_origin: String,
     /// 可选 Cloudflare Named Tunnel Token（仅本机保存，不在日志或 UI 明文回显）
     #[serde(default)]
     pub gemini_bridge_tunnel_token: String,
+    /// 自定义反代 / 自建固定公网 HTTPS Origin（如 https://mcp.example.com，完全脱离 cloudflared）
+    #[serde(default)]
+    pub gemini_bridge_custom_origin: String,
+    /// 自定义反代模式下，是否由本机托管一条纯客户端 `ssh -N -R` 反向转发隧道（绝不修改远端 VPS 文件）
+    #[serde(default)]
+    pub gemini_bridge_ssh_tunnel_enabled: bool,
+    /// 本机 SSH 反向隧道目标（支持 ~/.ssh/config 别名或 user@host）
+    #[serde(default)]
+    pub gemini_bridge_ssh_target: String,
+    /// 本机 SSH 反向隧道端口（默认 22）
+    #[serde(default = "default_gemini_bridge_ssh_port")]
+    pub gemini_bridge_ssh_port: u16,
+    /// 远端 VPS 回环转发监听端口（默认 14764，仅绑定 127.0.0.1，供 VPS Caddy/Nginx 反代）
+    #[serde(default = "default_gemini_bridge_ssh_remote_port")]
+    pub gemini_bridge_ssh_remote_port: u16,
+    /// 可选 SSH 私钥路径（留空则自动复用系统默认私钥或 ~/.ssh/config）
+    #[serde(default)]
+    pub gemini_bridge_ssh_identity_file: String,
     /// Web 桥接多账号接力持棒总开关（Plan 006；关闭时不下发任何策略，行为与旧版一致）
     #[serde(default)]
     pub gemini_bridge_relay_enabled: bool,
@@ -840,7 +1151,20 @@ impl Default for AppSettings {
             cli_override_agy: false,
             close_action: "tray".to_string(),
             theme: "light".to_string(),
+            theme_preset: default_theme_preset(),
+            theme_accent: default_theme_accent(),
+            ui_density: default_ui_density(),
+            quota_bar_style: default_quota_bar_style(),
+            quota_color_mode: default_quota_color_mode(),
+            quota_reset_format: default_quota_reset_format(),
+            tray_title_mode: default_tray_title_mode(),
+            ui_zoom_pct: default_ui_zoom_pct(),
+            sync_floating_hud_theme: false,
+            window_bounds: None,
             privacy_mask_accounts: false,
+            account_sort_mode: default_account_sort_mode(),
+            account_sort_dir: default_account_sort_dir(),
+            account_custom_order: Vec::new(),
             switch_cooldown_minutes: 30,
             control_port: 18920,
             ide_router_port: DEFAULT_IDE_ROUTER_PORT,
@@ -872,6 +1196,12 @@ impl Default for AppSettings {
             quota_auto_refresh_enabled: true,
             quota_auto_refresh_interval_mins: DEFAULT_QUOTA_AUTO_REFRESH_INTERVAL_MINS,
             quota_auto_refresh_scope: default_quota_auto_refresh_scope(),
+            weekly_anchor_enabled: false,
+            weekly_anchor_mode: default_weekly_anchor_mode(),
+            weekly_anchor_weekday: default_weekly_anchor_weekday(),
+            weekly_anchor_time: default_weekly_anchor_time(),
+            weekly_anchor_scope: default_weekly_anchor_scope(),
+            weekly_anchor_include_3p: false,
             ide_route_mode: default_ide_route_mode(),
             ide_split_fallback: default_ide_split_fallback(),
             ide_split_extra_account_domains: String::new(),
@@ -883,8 +1213,15 @@ impl Default for AppSettings {
             gemini_bridge_approval_wait_secs: DEFAULT_GEMINI_BRIDGE_APPROVAL_WAIT_SECS,
             gemini_bridge_auto_inject_addon: true,
             gemini_bridge_use_proxy_for_tunnel: false,
+            gemini_bridge_tunnel_mode: GeminiBridgeTunnelMode::CloudflareQuick,
             gemini_bridge_named_origin: String::new(),
             gemini_bridge_tunnel_token: String::new(),
+            gemini_bridge_custom_origin: String::new(),
+            gemini_bridge_ssh_tunnel_enabled: false,
+            gemini_bridge_ssh_target: String::new(),
+            gemini_bridge_ssh_port: DEFAULT_GEMINI_BRIDGE_SSH_PORT,
+            gemini_bridge_ssh_remote_port: DEFAULT_GEMINI_BRIDGE_SSH_REMOTE_PORT,
+            gemini_bridge_ssh_identity_file: String::new(),
             gemini_bridge_relay_enabled: false,
             gemini_bridge_relay_auto_switch: true,
             gemini_bridge_relay_observer_read: default_gemini_bridge_relay_observer_read(),
@@ -1024,11 +1361,145 @@ mod tests {
         }"#;
         let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy json");
         assert!(!parsed.privacy_mask_accounts);
+        assert_eq!(parsed.account_sort_mode, "smart");
+        assert_eq!(parsed.account_sort_dir, "asc");
+        assert!(parsed.account_custom_order.is_empty());
 
         let mut masked = parsed;
         masked.privacy_mask_accounts = true;
+        masked.account_sort_mode = "reset_5h".into();
+        masked.account_sort_dir = "desc".into();
+        masked.account_custom_order = vec!["a-2".into(), "a-1".into()];
         let encoded = serde_json::to_string(&masked).expect("serialize");
         let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize");
         assert!(decoded.privacy_mask_accounts);
+        assert_eq!(decoded.account_sort_mode, "reset_5h");
+        assert_eq!(decoded.account_sort_dir, "desc");
+        assert_eq!(decoded.account_custom_order, vec!["a-2", "a-1"]);
+        assert!(!decoded.weekly_anchor_enabled);
+        assert_eq!(decoded.weekly_anchor_mode, "on_reset");
+        assert_eq!(decoded.weekly_anchor_scope, "paid");
+        assert!(!decoded.weekly_anchor_include_3p);
+        assert_eq!(decoded.theme_preset, "zinc");
+        assert_eq!(decoded.theme_accent, "neutral");
+        assert_eq!(decoded.ui_density, "comfortable");
+        assert_eq!(decoded.quota_bar_style, "continuous");
+        assert_eq!(decoded.quota_color_mode, "status");
+        assert_eq!(decoded.quota_reset_format, "countdown");
+        assert_eq!(decoded.tray_title_mode, "compact");
+        assert_eq!(decoded.ui_zoom_pct, 100);
+        assert!(!decoded.sync_floating_hud_theme);
+        assert!(decoded.window_bounds.is_none());
+
+        let mut themed = decoded;
+        themed.theme = "system".into();
+        themed.theme_preset = "graphite".into();
+        themed.theme_accent = "indigo".into();
+        themed.ui_density = "compact".into();
+        themed.quota_bar_style = "segmented".into();
+        themed.quota_color_mode = "accent".into();
+        themed.quota_reset_format = "both".into();
+        themed.tray_title_mode = "dual".into();
+        themed.ui_zoom_pct = 120;
+        themed.sync_floating_hud_theme = true;
+        themed.window_bounds = Some(SavedWindowBounds {
+            x: 120.0,
+            y: 80.0,
+            width: 1440.0,
+            height: 900.0,
+            maximized: false,
+        });
+        let encoded2 = serde_json::to_string(&themed).expect("serialize themed");
+        let decoded2: AppSettings = serde_json::from_str(&encoded2).expect("deserialize themed");
+        assert_eq!(decoded2.theme, "system");
+        assert_eq!(decoded2.theme_preset, "graphite");
+        assert_eq!(decoded2.theme_accent, "indigo");
+        assert_eq!(decoded2.ui_density, "compact");
+        assert_eq!(decoded2.quota_bar_style, "segmented");
+        assert_eq!(decoded2.quota_color_mode, "accent");
+        assert_eq!(decoded2.quota_reset_format, "both");
+        assert_eq!(decoded2.tray_title_mode, "dual");
+        assert_eq!(decoded2.ui_zoom_pct, 120);
+        assert_eq!(clamp_ui_zoom_pct(0), 100);
+        assert_eq!(clamp_ui_zoom_pct(50), 80);
+        assert_eq!(clamp_ui_zoom_pct(200), 150);
+        assert_eq!(step_ui_zoom_pct(100, 1), 110);
+        assert_eq!(step_ui_zoom_pct(100, -1), 90);
+        assert_eq!(step_ui_zoom_pct(150, 1), 150);
+        assert_eq!(step_ui_zoom_pct(80, -1), 80);
+        assert_eq!(step_ui_zoom_pct(105, 1), 110);
+        assert_eq!(step_ui_zoom_pct(105, -1), 100);
+        assert_eq!(decoded2.window_bounds, themed.window_bounds);
+    }
+
+    #[test]
+    fn account_sort_normalizers_handle_unknown_and_duplicates() {
+        assert_eq!(normalize_account_sort_mode("smart"), "smart");
+        assert_eq!(normalize_account_sort_mode(" CUSTOM "), "custom");
+        assert_eq!(normalize_account_sort_mode("reset_5h"), "reset_5h");
+        assert_eq!(normalize_account_sort_mode("reset_weekly"), "reset_weekly");
+        assert_eq!(normalize_account_sort_mode("bogus"), "smart");
+
+        assert_eq!(normalize_account_sort_dir("asc"), "asc");
+        assert_eq!(normalize_account_sort_dir(" DESC "), "desc");
+        assert_eq!(normalize_account_sort_dir("unknown"), "asc");
+
+        let cleaned = normalize_account_custom_order(&[
+            " a1 ".into(),
+            "".into(),
+            "a2".into(),
+            "a1".into(),
+            "   ".into(),
+            "a3".into(),
+        ]);
+        assert_eq!(cleaned, vec!["a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn quota_issue_classification_covers_location_validation_org_and_ban_precedence() {
+        let loc = QuotaSnapshot {
+            ide_ineligible: true,
+            ineligible_reason_code: Some("UNSUPPORTED_LOCATION".into()),
+            ineligible_reason_message: Some(
+                "Your current account is not eligible for Antigravity, because it is not currently available in your location."
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        assert!(loc.is_location_restricted());
+        assert!(!loc.is_validation_required());
+        assert!(!loc.is_banned());
+        assert_eq!(loc.short_issue_badge(), Some("地区受限"));
+
+        let both = QuotaSnapshot {
+            ide_ineligible: true,
+            validation_required: true,
+            ineligible_reason_code: Some("UNSUPPORTED_LOCATION".into()),
+            validation_url: Some("https://accounts.google.com/v3/signin/continue".into()),
+            ..Default::default()
+        };
+        assert!(both.is_location_restricted());
+        assert!(both.is_validation_required());
+        assert_eq!(both.short_issue_badge(), Some("地区受限"));
+
+        let org = QuotaSnapshot {
+            ide_ineligible: true,
+            ineligible_reason_code: Some("RESTRICTED_BY_ADMIN".into()),
+            ..Default::default()
+        };
+        assert!(org.is_org_restricted());
+        assert_eq!(org.short_issue_badge(), Some("组织受限"));
+
+        let banned = QuotaSnapshot {
+            is_forbidden: true,
+            validation_required: true,
+            ineligible_reason_code: Some("TOS_VIOLATION".into()),
+            ..Default::default()
+        };
+        assert!(banned.is_banned());
+        assert!(!banned.is_location_restricted());
+        assert!(!banned.is_validation_required());
+        assert!(!banned.is_org_restricted());
+        assert_eq!(banned.short_issue_badge(), Some("TOS封禁"));
     }
 }

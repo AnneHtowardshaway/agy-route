@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::core::mcp_runner::account_min_effective_quota_pct;
 use crate::core::models::AccountRecord;
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{pill_track, section_card, section_title, status_dot, toggle_switch};
@@ -106,14 +107,14 @@ pub fn render(
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(
                 h_flex()
                     .min_w_0()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(9.))
-                    .py(px(3.5))
+                    .gap(zpx(6.))
+                    .px(zpx(9.))
+                    .py(zpx(3.5))
                     .rounded_lg()
                     .bg(if below_floor {
                         palette.warn_tint
@@ -138,7 +139,7 @@ pub fn render(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_muted)
                             .child(format!("#{}", idx + 1)),
@@ -147,7 +148,7 @@ pub fn render(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(display_name),
@@ -155,7 +156,7 @@ pub fn render(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if below_floor {
                                 palette.status_warn
@@ -169,7 +170,7 @@ pub fn render(
                 el.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_muted)
                         .child(format!("共 {exposed_count} 号")),
                 )
@@ -177,7 +178,7 @@ pub fn render(
     } else {
         h_flex().flex_1().min_w_0().items_center().child(
             div()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child("暂无可用健康账号"),
         )
@@ -186,10 +187,10 @@ pub fn render(
     let mut full_order_list = v_flex()
         .id("mcp-full-order-scroll")
         .w_full()
-        .max_h(px(220.))
+        .max_h(zpx(220.))
         .overflow_y_scroll()
-        .gap(px(4.))
-        .pt(px(8.))
+        .gap(zpx(4.))
+        .pt(zpx(8.))
         .border_t_1()
         .border_color(palette.divider);
     if order_expanded {
@@ -210,8 +211,8 @@ pub fn render(
             full_order_list = full_order_list.child(
                 h_flex()
                     .w_full()
-                    .px(px(10.))
-                    .py(px(5.5))
+                    .px(zpx(10.))
+                    .py(zpx(5.5))
                     .rounded_lg()
                     .bg(if is_current {
                         palette.card_solid_bg
@@ -226,13 +227,13 @@ pub fn render(
                     })
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(zpx(7.))
                             .child(status_dot(
                                 if below_floor {
                                     palette.status_warn
@@ -246,9 +247,9 @@ pub fn render(
                             ))
                             .child(
                                 div()
-                                    .w(px(28.))
+                                    .w(zpx(28.))
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_muted)
                                     .child(format!("#{}", idx + 1)),
@@ -258,7 +259,7 @@ pub fn render(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .font_weight(if is_current {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -272,15 +273,15 @@ pub fn render(
                         h_flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .when(is_current, |el| {
                                 el.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.5))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.5))
                                         .rounded_md()
                                         .bg(palette.ok_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.status_ok)
                                         .child("当前"),
@@ -289,11 +290,11 @@ pub fn render(
                             .when(below_floor, |el| {
                                 el.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.5))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.5))
                                         .rounded_md()
                                         .bg(palette.warn_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.status_warn)
                                         .child("触达止损"),
@@ -301,20 +302,20 @@ pub fn render(
                             })
                             .child(
                                 div()
-                                    .px(px(5.5))
-                                    .py(px(1.5))
+                                    .px(zpx(5.5))
+                                    .py(zpx(1.5))
                                     .rounded_md()
                                     .bg(palette.subtle_bg)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_muted)
                                     .child(acc.tier_label().to_string()),
                             )
                             .child(
                                 div()
-                                    .w(px(34.))
+                                    .w(zpx(34.))
                                     .text_right()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if below_floor {
                                         palette.status_warn
@@ -344,8 +345,8 @@ pub fn render(
         floor_pills = floor_pills.child(
             div()
                 .id(("mcp-floor-pill", idx))
-                .px(px(9.))
-                .py(px(4.))
+                .px(zpx(9.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
@@ -353,7 +354,7 @@ pub fn render(
                     Hsla::transparent_black()
                 })
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -394,8 +395,8 @@ pub fn render(
         };
         h_flex()
             .w_full()
-            .px(px(12.))
-            .py(px(9.))
+            .px(zpx(12.))
+            .py(zpx(9.))
             .rounded_xl()
             .bg(if legacy_upgrade {
                 palette.warn_tint
@@ -412,13 +413,13 @@ pub fn render(
             })
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(zpx(12.))
             .child(
                 h_flex()
                     .min_w_0()
                     .flex_1()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(zpx(9.))
                     .child(status_dot(
                         if installed {
                             palette.status_ok
@@ -434,10 +435,10 @@ pub fn render(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(1.5))
+                            .gap(zpx(1.5))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(if installed {
@@ -450,7 +451,7 @@ pub fn render(
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .text_color(if legacy_upgrade {
                                         palette.status_warn
                                     } else {
@@ -465,12 +466,12 @@ pub fn render(
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         div()
                             .id(SharedString::from(format!("mcp-install-{id_prefix}")))
-                            .px(px(10.))
-                            .py(px(5.))
+                            .px(zpx(10.))
+                            .py(zpx(5.))
                             .rounded_lg()
                             .bg(if legacy_upgrade {
                                 palette.status_warn.opacity(0.16)
@@ -485,7 +486,7 @@ pub fn render(
                             })
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.88))
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if legacy_upgrade {
                                 palette.status_warn
@@ -511,15 +512,15 @@ pub fn render(
                         el.child(
                             div()
                                 .id(SharedString::from(format!("mcp-remove-{id_prefix}")))
-                                .px(px(9.))
-                                .py(px(5.))
+                                .px(zpx(9.))
+                                .py(zpx(5.))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .cursor_pointer()
                                 .hover(|s| s.border_color(palette.status_err))
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .text_color(palette.text_muted)
                                 .on_click(move |_, _, cx| {
                                     let _ = this_rm.update(cx, |w, _| {
@@ -544,15 +545,15 @@ pub fn render(
     let active_snip_text = snippet_tabs[active_snip_idx].1.clone();
     let this_copy_snip = this.clone();
 
-    let mut snip_tab_bar = h_flex().flex_wrap().items_center().gap(px(4.));
+    let mut snip_tab_bar = h_flex().flex_wrap().items_center().gap(zpx(4.));
     for (idx, (label, _)) in snippet_tabs.iter().enumerate() {
         let active = idx == active_snip_idx;
         let this_t = this.clone();
         snip_tab_bar = snip_tab_bar.child(
             div()
                 .id(("mcp-snip-tab", idx))
-                .px(px(9.))
-                .py(px(4.))
+                .px(zpx(9.))
+                .py(zpx(4.))
                 .rounded_lg()
                 .bg(if active {
                     palette.indigo_tint
@@ -560,7 +561,7 @@ pub fn render(
                     palette.subtle_bg
                 })
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -591,34 +592,34 @@ pub fn render(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
-        .pr(px(4.))
-        .pb(px(16.))
+        .gap(zpx(14.))
+        .pr(zpx(4.))
+        .pb(zpx(16.))
         // 页头：标题 + 极简状态
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("MCP"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(palette.indigo_tint)
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.accent_indigo)
                                 .child(format!("{exposed_count}/{total_healthy} 可用")),
@@ -626,11 +627,11 @@ pub fn render(
                         .when(protected_count > 0, |el| {
                             el.child(
                                 div()
-                                    .px(px(8.))
-                                    .py(px(2.))
+                                    .px(zpx(8.))
+                                    .py(zpx(2.))
                                     .rounded_full()
                                     .bg(palette.warn_tint)
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.status_warn)
                                     .child(format!("{protected_count} 触发止损")),
@@ -646,17 +647,17 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .child("当前账号"),
@@ -667,13 +668,13 @@ pub fn render(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .when(!exposed_accounts.is_empty(), |el| {
                                     el.child(
                                         div()
                                             .id("mcp-toggle-full-order")
-                                            .px(px(9.))
-                                            .py(px(4.))
+                                            .px(zpx(9.))
+                                            .py(zpx(4.))
                                             .rounded_lg()
                                             .bg(if order_expanded {
                                                 palette.card_solid_bg
@@ -688,7 +689,7 @@ pub fn render(
                                             })
                                             .cursor_pointer()
                                             .hover(|s| s.border_color(palette.border_strong))
-                                            .text_size(px(11.))
+                                            .text_size(zpx(11.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if order_expanded {
                                                 palette.text_primary
@@ -711,15 +712,15 @@ pub fn render(
                                 .child(
                                     div()
                                         .id("mcp-go-accounts")
-                                        .px(px(9.))
-                                        .py(px(4.))
+                                        .px(zpx(9.))
+                                        .py(zpx(4.))
                                         .rounded_lg()
                                         .bg(palette.subtle_bg)
                                         .border_1()
                                         .border_color(palette.border)
                                         .cursor_pointer()
                                         .hover(|s| s.border_color(palette.border_strong))
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .on_click(move |_, window, cx| {
@@ -739,15 +740,15 @@ pub fn render(
                     el.child(
                         h_flex()
                             .w_full()
-                            .pt(px(8.))
+                            .pt(zpx(8.))
                             .border_t_1()
                             .border_color(palette.divider)
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .text_color(palette.status_warn)
                                     .child(format!(
                                         "当前沿用旧版白名单（仅暴露 {exposed_count} 个号）"
@@ -756,12 +757,12 @@ pub fn render(
                             .child(
                                 div()
                                     .id("mcp-reset-follow-accounts")
-                                    .px(px(9.))
-                                    .py(px(4.))
+                                    .px(zpx(9.))
+                                    .py(zpx(4.))
                                     .rounded_lg()
                                     .bg(palette.indigo_tint)
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.accent_indigo)
                                     .on_click(move |_, _, cx| {
@@ -788,10 +789,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("额度止损线"),
@@ -803,10 +804,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("允许写入模式"),
@@ -835,7 +836,7 @@ pub fn render(
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(client_row(
                             "ag",
                             "antigravity",
@@ -864,28 +865,28 @@ pub fn render(
                 .child(
                     h_flex()
                         .w_full()
-                        .pt(px(8.))
+                        .pt(zpx(8.))
                         .border_t_1()
                         .border_color(palette.divider)
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(snip_tab_bar)
                         .child(
                             h_flex()
                                 .id("mcp-copy-active-snip")
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(5.))
-                                .px(px(10.))
-                                .py(px(4.5))
+                                .gap(zpx(5.))
+                                .px(zpx(10.))
+                                .py(zpx(4.5))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
                                 .border_color(palette.border)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_secondary)
                                 .on_click(move |_, _, cx| {
                                     let s = active_snip_text.clone();
@@ -902,12 +903,12 @@ pub fn render(
                 .child(
                     div()
                         .w_full()
-                        .p(px(11.))
+                        .p(zpx(11.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_primary)
                         .child(snippet_tabs[active_snip_idx].1.clone()),
                 ),

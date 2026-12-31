@@ -12,10 +12,11 @@ use gpui_kit::*;
 use crate::core::mcp_runner::account_min_effective_quota_pct;
 use crate::core::models::AccountRecord;
 use crate::daemon::BackendCmd;
+use crate::ui::layout::zpx;
 use crate::ui::assets::{CatalogIcon, lucide_icon};
 use crate::ui::palette::Palette;
 use crate::ui::widgets::{status_dot, toggle_switch};
-use crate::ui::workspace::{NavTab, ToastKind, Workspace};
+use crate::ui::workspace::{NavTab, SettingsSection, ToastKind, Workspace};
 
 pub fn render(
     ws: &Workspace,
@@ -33,8 +34,8 @@ pub fn render(
     let card_shell = || {
         v_flex()
             .w_full()
-            .p(px(16.))
-            .gap(px(12.))
+            .p(zpx(16.))
+            .gap(zpx(12.))
             .rounded_2xl()
             .bg(palette.card_bg)
             .border_1()
@@ -45,11 +46,11 @@ pub fn render(
     let section_header = |icon: CatalogIcon, title: &'static str| {
         h_flex()
             .items_center()
-            .gap(px(7.))
+            .gap(zpx(7.))
             .child(lucide_icon(icon, 14., palette.accent_indigo))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(zpx(13.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(palette.text_primary)
                     .child(title),
@@ -120,14 +121,14 @@ pub fn render(
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(
                 h_flex()
                     .min_w_0()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(9.))
-                    .py(px(3.5))
+                    .gap(zpx(6.))
+                    .px(zpx(9.))
+                    .py(zpx(3.5))
                     .rounded_lg()
                     .bg(if below_floor {
                         palette.warn_tint
@@ -152,7 +153,7 @@ pub fn render(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_muted)
                             .child(format!("#{}", idx + 1)),
@@ -161,7 +162,7 @@ pub fn render(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(display_name),
@@ -169,7 +170,7 @@ pub fn render(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if below_floor {
                                 palette.status_warn
@@ -183,7 +184,7 @@ pub fn render(
                 el.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_muted)
                         .child(format!("共 {total_healthy} 号")),
                 )
@@ -191,7 +192,7 @@ pub fn render(
     } else {
         h_flex().flex_1().min_w_0().items_center().child(
             div()
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .text_color(palette.text_muted)
                 .child("暂无可用健康账号"),
         )
@@ -201,10 +202,10 @@ pub fn render(
     let mut full_order_list = v_flex()
         .id("acp-full-order-scroll")
         .w_full()
-        .max_h(px(220.))
+        .max_h(zpx(220.))
         .overflow_y_scroll()
-        .gap(px(4.))
-        .pt(px(8.))
+        .gap(zpx(4.))
+        .pt(zpx(8.))
         .border_t_1()
         .border_color(palette.divider);
     if order_expanded {
@@ -225,8 +226,8 @@ pub fn render(
             full_order_list = full_order_list.child(
                 h_flex()
                     .w_full()
-                    .px(px(10.))
-                    .py(px(5.5))
+                    .px(zpx(10.))
+                    .py(zpx(5.5))
                     .rounded_lg()
                     .bg(if is_current {
                         palette.card_solid_bg
@@ -241,13 +242,13 @@ pub fn render(
                     })
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(zpx(7.))
                             .child(status_dot(
                                 if below_floor {
                                     palette.status_warn
@@ -261,9 +262,9 @@ pub fn render(
                             ))
                             .child(
                                 div()
-                                    .w(px(28.))
+                                    .w(zpx(28.))
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_muted)
                                     .child(format!("#{}", idx + 1)),
@@ -273,7 +274,7 @@ pub fn render(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .text_size(zpx(11.5))
                                     .font_weight(if is_current {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -287,15 +288,15 @@ pub fn render(
                         h_flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(zpx(6.))
                             .when(is_current, |el| {
                                 el.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.5))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.5))
                                         .rounded_md()
                                         .bg(palette.ok_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.status_ok)
                                         .child("当前"),
@@ -304,11 +305,11 @@ pub fn render(
                             .when(below_floor, |el| {
                                 el.child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(1.5))
+                                        .px(zpx(6.))
+                                        .py(zpx(1.5))
                                         .rounded_md()
                                         .bg(palette.warn_tint)
-                                        .text_size(px(10.))
+                                        .text_size(zpx(10.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.status_warn)
                                         .child("触达止损"),
@@ -316,20 +317,20 @@ pub fn render(
                             })
                             .child(
                                 div()
-                                    .px(px(5.5))
-                                    .py(px(1.5))
+                                    .px(zpx(5.5))
+                                    .py(zpx(1.5))
                                     .rounded_md()
                                     .bg(palette.subtle_bg)
-                                    .text_size(px(10.))
+                                    .text_size(zpx(10.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_muted)
                                     .child(acc.tier_label().to_string()),
                             )
                             .child(
                                 div()
-                                    .w(px(34.))
+                                    .w(zpx(34.))
                                     .text_right()
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if below_floor {
                                         palette.status_warn
@@ -347,24 +348,24 @@ pub fn render(
     let this_strat_seq = this.clone();
     let this_strat_spread = this.clone();
     let strategy_pills = h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.))
+        .gap(zpx(2.))
         .child(
             div()
                 .id("acp-strategy-sequential")
-                .px(px(10.))
-                .py(px(4.))
+                .px(zpx(10.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if is_sequential {
                     palette.card_solid_bg
                 } else {
                     gpui_kit::transparent_black()
                 })
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if is_sequential {
                     FontWeight::SEMIBOLD
                 } else {
@@ -390,15 +391,15 @@ pub fn render(
         .child(
             div()
                 .id("acp-strategy-spread")
-                .px(px(10.))
-                .py(px(4.))
+                .px(zpx(10.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if !is_sequential {
                     palette.card_solid_bg
                 } else {
                     gpui_kit::transparent_black()
                 })
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if !is_sequential {
                     FontWeight::SEMIBOLD
                 } else {
@@ -431,12 +432,12 @@ pub fn render(
         (30, "30%"),
     ];
     let mut floor_pills = h_flex()
-        .p(px(3.))
+        .p(zpx(3.))
         .rounded_lg()
         .bg(palette.subtle_bg)
         .border_1()
         .border_color(palette.border)
-        .gap(px(2.));
+        .gap(zpx(2.));
     for (idx, (val, label)) in floor_opts.iter().enumerate() {
         let active = floor_pct == *val;
         let this_f = this.clone();
@@ -444,15 +445,15 @@ pub fn render(
         floor_pills = floor_pills.child(
             div()
                 .id(("acp-floor-pill", idx))
-                .px(px(9.))
-                .py(px(4.))
+                .px(zpx(9.))
+                .py(zpx(4.))
                 .rounded_md()
                 .bg(if active {
                     palette.card_solid_bg
                 } else {
                     gpui_kit::transparent_black()
                 })
-                .text_size(px(11.5))
+                .text_size(zpx(11.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -490,9 +491,9 @@ pub fn render(
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(12.))
-            .px(px(12.))
-            .py(px(9.))
+            .gap(zpx(12.))
+            .px(zpx(12.))
+            .py(zpx(9.))
             .rounded_xl()
             .bg(palette.subtle_bg)
             .border_1()
@@ -506,7 +507,7 @@ pub fn render(
                     .min_w_0()
                     .flex_1()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(zpx(9.))
                     .child(status_dot(
                         if installed {
                             palette.status_ok
@@ -520,10 +521,10 @@ pub fn render(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .gap(px(1.5))
+                            .gap(zpx(1.5))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(if installed {
@@ -534,7 +535,7 @@ pub fn render(
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(zpx(10.5))
                                     .text_color(palette.text_muted)
                                     .truncate()
                                     .child(path),
@@ -545,17 +546,17 @@ pub fn render(
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         div()
                             .id((id_prefix, 1usize))
-                            .px(px(10.))
-                            .py(px(5.))
+                            .px(zpx(10.))
+                            .py(zpx(5.))
                             .rounded_lg()
                             .bg(palette.indigo_tint)
                             .border_1()
                             .border_color(palette.accent_indigo.opacity(0.38))
-                            .text_size(px(11.5))
+                            .text_size(zpx(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.accent_indigo)
                             .cursor_pointer()
@@ -577,13 +578,13 @@ pub fn render(
                         el.child(
                             div()
                                 .id((id_prefix, 2usize))
-                                .px(px(9.))
-                                .py(px(5.))
+                                .px(zpx(9.))
+                                .py(zpx(5.))
                                 .rounded_lg()
                                 .bg(palette.card_solid_bg)
                                 .border_1()
                                 .border_color(palette.border)
-                                .text_size(px(11.5))
+                                .text_size(zpx(11.5))
                                 .text_color(palette.text_muted)
                                 .cursor_pointer()
                                 .hover(|s| s.border_color(palette.status_err))
@@ -600,34 +601,46 @@ pub fn render(
             )
     };
 
-    // 6. 代码片段 Tab（社区热门客户端 + 启动命令 + AI 配置词）
+    // 6. 代码片段 Tab（社区热门客户端 + Remote SSH + 启动命令 + AI 配置词）
+    let remote_ssh_snippet = "# 1. 本机加密导出同步包并传至另一台 Mac / 远端主机\n\
+agy-route-cli bundle export ./sync.agybundle\n\
+scp ./sync.agybundle user@your-remote-host:~/\n\
+\n\
+# 2. 远端导入并测试 2ACP 连通性（也可启动 `agy-route-cli daemon --web`）\n\
+ssh user@your-remote-host \"agy-route-cli bundle import ~/sync.agybundle && agy-route-cli acp-test\"\n\
+\n\
+# 3. 本地 T3 Code / Zed / OpenClaw 经 SSH 透传 stdio 操控远端 2ACP\n\
+ssh -T -o BatchMode=yes user@your-remote-host \"agy-route-cli acp\""
+        .to_string();
     let snippet_tabs = [
         ("T3 Code", ws.acp_config.t3code_snippet.clone()),
         ("OpenClaw / acpx", ws.acp_config.acpx_snippet.clone()),
         ("Zed", ws.acp_config.zed_snippet.clone()),
+        ("Remote SSH", remote_ssh_snippet),
         ("启动命令", ws.acp_config.command_line_preview.clone()),
         ("AI 配置词", ws.acp_config.ai_setup_prompt.clone()),
     ];
     let active_snip_idx = ws.acp_snippet_tab.min(snippet_tabs.len() - 1);
     let active_snip_text = snippet_tabs[active_snip_idx].1.clone();
     let this_copy_snip = this.clone();
+    let this_open_sync = this.clone();
 
-    let mut snip_tab_bar = h_flex().flex_wrap().items_center().gap(px(4.));
+    let mut snip_tab_bar = h_flex().flex_wrap().items_center().gap(zpx(4.));
     for (idx, (label, _)) in snippet_tabs.iter().enumerate() {
         let active = idx == active_snip_idx;
         let this_t = this.clone();
         snip_tab_bar = snip_tab_bar.child(
             div()
                 .id(("acp-snip-tab", idx))
-                .px(px(9.))
-                .py(px(4.))
+                .px(zpx(9.))
+                .py(zpx(4.))
                 .rounded_lg()
                 .bg(if active {
                     palette.indigo_tint
                 } else {
                     palette.subtle_bg
                 })
-                .text_size(px(11.))
+                .text_size(zpx(11.))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -650,7 +663,7 @@ pub fn render(
     }
 
     // 7. 在线活跃会话（仅在有外部客户端连入时显示）
-    let mut live_list = v_flex().w_full().gap(px(6.));
+    let mut live_list = v_flex().w_full().gap(zpx(6.));
     for (idx, snap) in ws.acp_live_sessions.iter().enumerate() {
         let client_label = if snap.client_name.trim().is_empty() {
             "ACP 客户端".to_string()
@@ -660,20 +673,20 @@ pub fn render(
             format!("{} v{}", snap.client_name, snap.client_version)
         };
         let uptime_s = (now - snap.started_at).max(0);
-        let mut backend_chips = h_flex().flex_wrap().gap(px(6.));
+        let mut backend_chips = h_flex().flex_wrap().gap(zpx(6.));
         for b in &snap.active_backends {
             let name = ws.display_short_label(&b.account_alias, &b.account_email);
             backend_chips = backend_chips.child(
                 div()
-                    .px(px(7.))
-                    .py(px(2.))
+                    .px(zpx(7.))
+                    .py(zpx(2.))
                     .rounded_md()
                     .bg(if b.rate_limited {
                         palette.warn_tint
                     } else {
                         palette.indigo_tint
                     })
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .text_color(if b.rate_limited {
                         palette.status_warn
                     } else {
@@ -691,9 +704,9 @@ pub fn render(
             v_flex()
                 .id(("acp-live-proc", idx))
                 .w_full()
-                .px(px(11.))
-                .py(px(9.))
-                .gap(px(6.))
+                .px(zpx(11.))
+                .py(zpx(9.))
+                .gap(zpx(6.))
                 .rounded_xl()
                 .bg(palette.subtle_bg)
                 .border_1()
@@ -705,11 +718,11 @@ pub fn render(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(zpx(7.))
                                 .child(status_dot(palette.status_ok, true, 7.))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(format!("{client_label} (PID {})", snap.pid)),
@@ -717,7 +730,7 @@ pub fn render(
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .text_color(palette.text_muted)
                                 .child(format!("{} 会话 · {}s", snap.total_sessions, uptime_s)),
                         ),
@@ -738,38 +751,38 @@ pub fn render(
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
-        .pr(px(4.))
-        .pb(px(16.))
+        .gap(zpx(14.))
+        .pr(zpx(4.))
+        .pb(zpx(16.))
         // 页头：标题 + 状态 + 唯一「自检」按钮
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(zpx(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(palette.text_primary)
                                 .child("ACP"),
                         )
                         .child(
                             div()
-                                .px(px(8.))
-                                .py(px(2.))
+                                .px(zpx(8.))
+                                .py(zpx(2.))
                                 .rounded_full()
                                 .bg(if acp_enabled {
                                     palette.ok_tint
                                 } else {
                                     palette.subtle_bg
                                 })
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if acp_enabled {
                                     palette.status_ok
@@ -781,11 +794,11 @@ pub fn render(
                         .when(live_procs > 0, |el| {
                             el.child(
                                 div()
-                                    .px(px(8.))
-                                    .py(px(2.))
+                                    .px(zpx(8.))
+                                    .py(zpx(2.))
                                     .rounded_full()
                                     .bg(palette.indigo_tint)
-                                    .text_size(px(11.))
+                                    .text_size(zpx(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.accent_indigo)
                                     .child(format!(
@@ -798,9 +811,9 @@ pub fn render(
                     h_flex()
                         .id("acp-hdr-selftest")
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(12.))
-                        .py(px(6.))
+                        .gap(zpx(5.))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
                         .rounded_xl()
                         .bg(if acp_enabled {
                             palette.primary_bg
@@ -809,7 +822,7 @@ pub fn render(
                         })
                         .when(acp_enabled, |el| el.shadow(palette.button_shadow()))
                         .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(zpx(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if acp_enabled {
                             palette.primary_fg
@@ -851,11 +864,11 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(9.))
+                                .gap(zpx(9.))
                                 .child(status_dot(
                                     if acp_enabled {
                                         palette.status_ok
@@ -867,14 +880,14 @@ pub fn render(
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .text_size(zpx(13.5))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(palette.text_primary)
                                         .child("ACP 聚合服务"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(zpx(11.5))
                                         .text_color(palette.text_muted)
                                         .child(if acp_enabled {
                                             format!(
@@ -905,22 +918,22 @@ pub fn render(
                 .child(
                     h_flex()
                         .w_full()
-                        .pt(px(10.))
+                        .pt(zpx(10.))
                         .border_t_1()
                         .border_color(palette.divider)
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(zpx(8.))
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(12.))
+                                        .text_size(zpx(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .child("当前账号"),
@@ -931,13 +944,13 @@ pub fn render(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .when(!healthy_accounts.is_empty(), |el| {
                                     el.child(
                                         div()
                                             .id("acp-toggle-full-order")
-                                            .px(px(9.))
-                                            .py(px(4.))
+                                            .px(zpx(9.))
+                                            .py(zpx(4.))
                                             .rounded_lg()
                                             .bg(if order_expanded {
                                                 palette.card_solid_bg
@@ -952,7 +965,7 @@ pub fn render(
                                             })
                                             .cursor_pointer()
                                             .hover(|s| s.border_color(palette.border_strong))
-                                            .text_size(px(11.))
+                                            .text_size(zpx(11.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if order_expanded {
                                                 palette.text_primary
@@ -975,15 +988,15 @@ pub fn render(
                                 .child(
                                     div()
                                         .id("acp-go-accounts")
-                                        .px(px(9.))
-                                        .py(px(4.))
+                                        .px(zpx(9.))
+                                        .py(zpx(4.))
                                         .rounded_lg()
                                         .bg(palette.subtle_bg)
                                         .border_1()
                                         .border_color(palette.border)
                                         .cursor_pointer()
                                         .hover(|s| s.border_color(palette.border_strong))
-                                        .text_size(px(11.))
+                                        .text_size(zpx(11.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .on_click(move |_, window, cx| {
@@ -1019,15 +1032,15 @@ pub fn render(
                         h_flex()
                             .w_full()
                             .items_start()
-                            .gap(px(8.))
-                            .px(px(11.))
-                            .py(px(8.))
+                            .gap(zpx(8.))
+                            .px(zpx(11.))
+                            .py(zpx(8.))
                             .rounded_xl()
                             .bg(if ok { palette.ok_tint } else { palette.err_tint })
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .pt(px(1.5))
+                                    .pt(zpx(1.5))
                                     .child(lucide_icon(
                                         if ok {
                                             CatalogIcon::CircleCheck
@@ -1046,8 +1059,8 @@ pub fn render(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.))
+                                    .text_size(zpx(11.5))
+                                    .line_height(zpx(17.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if ok {
                                         palette.status_ok
@@ -1063,13 +1076,13 @@ pub fn render(
                     el.child(
                         v_flex()
                             .w_full()
-                            .pt(px(10.))
-                            .gap(px(8.))
+                            .pt(zpx(10.))
+                            .gap(zpx(8.))
                             .border_t_1()
                             .border_color(palette.divider)
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(zpx(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_secondary)
                                     .child("在线会话"),
@@ -1087,10 +1100,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("调度策略"),
@@ -1102,10 +1115,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("额度耗尽无缝切换"),
@@ -1131,10 +1144,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("额度止损线"),
@@ -1146,10 +1159,10 @@ pub fn render(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(zpx(12.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(zpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("跳过工具审批"),
@@ -1179,7 +1192,7 @@ pub fn render(
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(client_row(
                             "acp-cli-t3code",
                             "T3 Code",
@@ -1216,50 +1229,89 @@ pub fn render(
                 .child(
                     h_flex()
                         .w_full()
-                        .pt(px(8.))
+                        .pt(zpx(8.))
                         .border_t_1()
                         .border_color(palette.divider)
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(snip_tab_bar)
                         .child(
                             h_flex()
-                                .id("acp-copy-active-snip")
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(5.))
-                                .px(px(10.))
-                                .py(px(4.5))
-                                .rounded_lg()
-                                .bg(palette.card_solid_bg)
-                                .border_1()
-                                .border_color(palette.border)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_bg))
-                                .text_size(px(11.))
-                                .text_color(palette.text_secondary)
-                                .on_click(move |_, _, cx| {
-                                    let s = active_snip_text.clone();
-                                    let _ = this_copy_snip.update(cx, |w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                                        w.set_toast(ToastKind::Ok, "已复制");
-                                        cx.notify();
-                                    });
-                                })
-                                .child(lucide_icon(CatalogIcon::Copy, 11.5, palette.text_muted))
-                                .child("复制"),
+                                .gap(zpx(6.))
+                                .child(
+                                    h_flex()
+                                        .id("acp-jump-sync-bundle")
+                                        .items_center()
+                                        .gap(zpx(5.))
+                                        .px(zpx(10.))
+                                        .py(zpx(4.5))
+                                        .rounded_lg()
+                                        .bg(palette.indigo_tint)
+                                        .border_1()
+                                        .border_color(palette.accent_indigo.opacity(0.35))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .text_size(zpx(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.accent_indigo)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_open_sync.update(cx, |w, cx| {
+                                                w.settings_section = SettingsSection::Sync;
+                                                w.switch_tab(NavTab::Settings, window, cx);
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::RefreshCw,
+                                            11.,
+                                            palette.accent_indigo,
+                                        ))
+                                        .child("加密同步"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("acp-copy-active-snip")
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(zpx(5.))
+                                        .px(zpx(10.))
+                                        .py(zpx(4.5))
+                                        .rounded_lg()
+                                        .bg(palette.card_solid_bg)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.subtle_bg))
+                                        .text_size(zpx(11.))
+                                        .text_color(palette.text_secondary)
+                                        .on_click(move |_, _, cx| {
+                                            let s = active_snip_text.clone();
+                                            let _ = this_copy_snip.update(cx, |w, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(s));
+                                                w.set_toast(ToastKind::Ok, "已复制");
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::Copy,
+                                            11.5,
+                                            palette.text_muted,
+                                        ))
+                                        .child("复制"),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .w_full()
-                        .p(px(11.))
+                        .p(zpx(11.))
                         .rounded_xl()
                         .bg(palette.subtle_bg)
                         .border_1()
                         .border_color(palette.border)
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .text_color(palette.text_primary)
                         .child(snippet_tabs[active_snip_idx].1.clone()),
                 ),

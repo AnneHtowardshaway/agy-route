@@ -593,7 +593,8 @@ pub async fn fetch_single_account_quota_light(
     .await
 }
 
-async fn fetch_single_account_quota_with_options(
+/// 完整配额拉取（可选附带单号数据面验封复检；仅在显式复检或对已标封禁账号手动点「刷额度」时开启）。
+pub async fn fetch_single_account_quota_with_options(
     access_token: &str,
     cached_project_id: Option<&str>,
     local_port: u16,
@@ -1393,10 +1394,28 @@ pub async fn probe_single_account_ban_with_client(
     project_id: Option<&str>,
     hub_user_agent: &str,
 ) -> Result<BanProbeResult> {
+    send_minimal_inference_request_with_client(
+        client,
+        access_token,
+        project_id,
+        "gemini-3.5-flash-lite",
+        hub_user_agent,
+    )
+    .await
+}
+
+/// 经已绑定本地代理的 HTTP 客户端发送单次极小 `generateContent` 请求（供显式验封探针与「固定刷新周额」窗口唤醒共用）。
+pub async fn send_minimal_inference_request_with_client(
+    client: &reqwest::Client,
+    access_token: &str,
+    project_id: Option<&str>,
+    model: &str,
+    hub_user_agent: &str,
+) -> Result<BanProbeResult> {
     let req_id = format!("agent-{}", uuid::Uuid::new_v4());
     let payload = json!({
         "project": project_id.unwrap_or(""),
-        "model": "gemini-3.5-flash-lite",
+        "model": model,
         "requestId": req_id,
         "userAgent": "antigravity",
         "request": {
@@ -1675,6 +1694,7 @@ mod tests {
             last_used_at: None,
             notes: String::new(),
             cli_alias: String::new(),
+            starred: false,
         }
     }
 

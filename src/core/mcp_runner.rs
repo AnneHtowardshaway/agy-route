@@ -46,7 +46,7 @@ pub const DEFAULT_WORKER_TIMEOUT_SECS: u64 = 300;
 /// 启动前要求 access_token 至少剩余 50 分钟，否则先经专属端口预刷新为满血 60 分钟。
 pub const FRESH_TOKEN_MIN_REMAINING_SECS: i64 = 3000;
 /// 等待 `agy.exe` 启动完成 OAuth 认证握手的超时时间（实测正常约 1.5s）。
-const AUTH_HANDSHAKE_TIMEOUT_MS: u64 = 14_000;
+pub(crate) const AUTH_HANDSHAKE_TIMEOUT_MS: u64 = 14_000;
 
 /// MCP 调用方传入的 `agy` 执行请求。
 #[derive(Clone, Debug, Deserialize)]
@@ -1091,7 +1091,7 @@ fn resolve_mcp_target_account(
     resolve_account_query(store, q)
 }
 
-async fn wait_for_target_auth_handshake(
+pub(crate) async fn wait_for_target_auth_handshake(
     child: &mut tokio::process::Child,
     log_path: &Path,
     expected_email: &str,
@@ -1256,6 +1256,7 @@ mod tests {
             last_used_at: None,
             notes: String::new(),
             cli_alias: "w1".into(),
+            starred: false,
         };
 
         let mut settings = AppSettings::default();
@@ -1344,6 +1345,7 @@ mod tests {
             last_used_at: None,
             notes: String::new(),
             cli_alias: "m1".into(),
+            starred: false,
         };
 
         let err = preflight_mcp_proxy_port(&store, &acc, &proxy, closed_port)
